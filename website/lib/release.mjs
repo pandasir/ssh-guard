@@ -3,6 +3,27 @@ export const LATEST_RELEASE_API =
 export const RELEASES_URL = "https://github.com/pandasir/ssh-guard/releases";
 export const LATEST_RELEASE_PAGE = `${RELEASES_URL}/latest`;
 
+const TRUSTED_RELEASE_ORIGIN = "https://github.com";
+const TRUSTED_RELEASE_PATH_PREFIX = "/pandasir/ssh-guard/releases/";
+
+export function isTrustedReleaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.origin === TRUSTED_RELEASE_ORIGIN &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.pathname.startsWith(TRUSTED_RELEASE_PATH_PREFIX)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const RELEASE_ASSET_NAMES = {
   macos: "SSH-Guard-macOS-arm64.dmg",
   "windows-installer": "SSH-Guard-Windows-amd64-installer.exe",
@@ -25,7 +46,7 @@ export function normalizeRelease(input) {
         (asset) =>
           asset &&
           typeof asset.name === "string" &&
-          typeof asset.browser_download_url === "string",
+          isTrustedReleaseUrl(asset.browser_download_url),
       )
     : [];
   if (!tagName) {
@@ -33,10 +54,9 @@ export function normalizeRelease(input) {
   }
   return {
     tagName: tagName.startsWith("v") ? tagName : `v${tagName}`,
-    pageUrl:
-      typeof input.html_url === "string" && input.html_url
-        ? input.html_url
-        : LATEST_RELEASE_PAGE,
+    pageUrl: isTrustedReleaseUrl(input.html_url)
+      ? input.html_url
+      : LATEST_RELEASE_PAGE,
     assets,
   };
 }
@@ -48,15 +68,20 @@ export function selectReleaseAsset(release, kind) {
     return null;
   }
 
-  const exact = release.assets.find((asset) => asset.name === exactName);
+  const validAssets = release.assets.filter(
+    (asset) =>
+      asset &&
+      typeof asset.name === "string" &&
+      isTrustedReleaseUrl(asset.browser_download_url),
+  );
+
+  const exact = validAssets.find((asset) => asset.name === exactName);
   if (exact) return exact;
 
   return (
-    release.assets.find((asset) => suffix.test(asset.name)) ||
-    release.assets.find(
-      (asset) =>
-        asset.name.toLowerCase().endsWith(exactName.toLowerCase()) &&
-        asset.browser_download_url,
+    validAssets.find((asset) => suffix.test(asset.name)) ||
+    validAssets.find((asset) =>
+      asset.name.toLowerCase().endsWith(exactName.toLowerCase()),
     ) ||
     null
   );

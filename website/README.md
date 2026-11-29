@@ -6,6 +6,7 @@ The public Chinese-first product homepage for SSH-Guard. It is a no-build static
 
 - `index.html`: page structure and locked product copy.
 - `styles.css`: design tokens, responsive layout, and reduced-motion rules.
+- `boot.js`: marks `<html>` with `.js` synchronously before paint without inline scripts.
 - `main.js`: platform selection, latest-release lookup, section navigation, and the static command-guard demo.
 - `lib/platform.mjs`: pure platform-detection and primary-action helpers.
 - `lib/release.mjs`: pure GitHub release normalization and asset matching.

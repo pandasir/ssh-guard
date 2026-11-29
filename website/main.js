@@ -6,6 +6,7 @@ import {
 import {
   LATEST_RELEASE_PAGE,
   fetchLatestRelease,
+  isTrustedReleaseUrl,
   resolveReleaseLinks,
 } from "./lib/release.mjs";
 
@@ -48,7 +49,11 @@ function prefersReducedMotion() {
 }
 
 function setHref(element, href) {
-  if (element && href && element.getAttribute("href") !== href) {
+  if (
+    element &&
+    isTrustedReleaseUrl(href) &&
+    element.getAttribute("href") !== href
+  ) {
     element.setAttribute("href", href);
   }
 }

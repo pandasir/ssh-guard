@@ -2,12 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  LATEST_RELEASE_PAGE,
   fetchLatestRelease,
   formatVersion,
+  isTrustedReleaseUrl,
   normalizeRelease,
   resolveReleaseLinks,
   selectReleaseAsset,
 } from "../lib/release.mjs";
+
+const RELEASE_DOWNLOAD_BASE =
+  "https://github.com/pandasir/ssh-guard/releases/download/v0.8.0";
 
 const releasePayload = {
   tag_name: "v0.8.0",
@@ -15,17 +20,20 @@ const releasePayload = {
   assets: [
     {
       name: "SSH-Guard-macOS-arm64.dmg",
-      browser_download_url: "https://example.test/mac.dmg",
+      browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-macOS-arm64.dmg`,
     },
     {
       name: "SSH-Guard-Windows-amd64-installer.exe",
-      browser_download_url: "https://example.test/setup.exe",
+      browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-installer.exe`,
     },
     {
       name: "SSH-Guard-Windows-amd64-portable.exe",
-      browser_download_url: "https://example.test/portable.exe",
+      browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
     },
-    { name: "SHA256SUMS.txt", browser_download_url: "https://example.test/sums.txt" },
+    {
+      name: "SHA256SUMS.txt",
+      browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SHA256SUMS.txt`,
+    },
   ],
 };
 
@@ -39,14 +47,17 @@ test("normalizes valid release metadata", () => {
 
 test("prefers exact release asset names", () => {
   const release = normalizeRelease(releasePayload);
-  assert.equal(selectReleaseAsset(release, "macos").browser_download_url, "https://example.test/mac.dmg");
+  assert.equal(
+    selectReleaseAsset(release, "macos").browser_download_url,
+    `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-macOS-arm64.dmg`,
+  );
   assert.equal(
     selectReleaseAsset(release, "windows-installer").browser_download_url,
-    "https://example.test/setup.exe",
+    `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-installer.exe`,
   );
   assert.equal(
     selectReleaseAsset(release, "windows-portable").browser_download_url,
-    "https://example.test/portable.exe",
+    `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
   );
 });
 
@@ -56,22 +67,82 @@ test("falls back to suffix matching when release asset names are versioned", () 
     assets: [
       {
         name: "SSH-Guard-v0.8.0-macOS-arm64.dmg",
-        browser_download_url: "https://example.test/versioned-mac.dmg",
+        browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-v0.8.0-macOS-arm64.dmg`,
       },
       {
         name: "SSH-Guard-v0.8.0-Windows-amd64-installer.exe",
-        browser_download_url: "https://example.test/versioned-setup.exe",
+        browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-v0.8.0-Windows-amd64-installer.exe`,
       },
     ],
   });
   assert.equal(
     selectReleaseAsset(release, "macos").browser_download_url,
-    "https://example.test/versioned-mac.dmg",
+    `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-v0.8.0-macOS-arm64.dmg`,
   );
   assert.equal(
     selectReleaseAsset(release, "windows-installer").browser_download_url,
-    "https://example.test/versioned-setup.exe",
+    `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-v0.8.0-Windows-amd64-installer.exe`,
   );
+});
+
+test("rejects untrusted release and asset URLs", () => {
+  assert.equal(
+    isTrustedReleaseUrl("https://github.com/pandasir/ssh-guard/releases/latest"),
+    true,
+  );
+  assert.equal(isTrustedReleaseUrl("javascript:alert(1)"), false);
+  assert.equal(
+    isTrustedReleaseUrl("http://github.com/pandasir/ssh-guard/releases/latest"),
+    false,
+  );
+  assert.equal(
+    isTrustedReleaseUrl("https://evil.example/pandasir/ssh-guard/releases/download/v0.8.0/mac.dmg"),
+    false,
+  );
+  assert.equal(
+    isTrustedReleaseUrl("https://github.com/other/repo/releases/download/v0.8.0/mac.dmg"),
+    false,
+  );
+  assert.equal(
+    isTrustedReleaseUrl("https://github.com/pandasir/ssh-guard/releases/../../other/repo/evil.dmg"),
+    false,
+  );
+  assert.equal(
+    isTrustedReleaseUrl("https://user:pass@github.com/pandasir/ssh-guard/releases/latest"),
+    false,
+  );
+
+  const untrustedRelease = {
+    tag_name: "v0.8.0",
+    html_url: "javascript:alert(1)",
+    assets: [
+      {
+        name: "SSH-Guard-macOS-arm64.dmg",
+        browser_download_url: "javascript:alert(1)",
+      },
+      {
+        name: "SSH-Guard-Windows-amd64-installer.exe",
+        browser_download_url: "https://evil.example/setup.exe",
+      },
+      {
+        name: "SSH-Guard-Windows-amd64-portable.exe",
+        browser_download_url: `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
+      },
+    ],
+  };
+
+  const normalized = normalizeRelease(untrustedRelease);
+  assert.equal(normalized.pageUrl, LATEST_RELEASE_PAGE);
+  assert.equal(normalized.assets.length, 1);
+  assert.deepEqual(resolveReleaseLinks(normalized), {
+    macos: null,
+    "windows-installer": null,
+    "windows-portable": `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
+  });
+
+  // Also verify direct calls that bypass normalizeRelease
+  assert.equal(selectReleaseAsset(untrustedRelease, "macos"), null);
+  assert.equal(selectReleaseAsset(untrustedRelease, "windows-installer"), null);
 });
 
 test("returns null for missing assets and complete link maps", () => {

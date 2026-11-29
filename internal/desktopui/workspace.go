@@ -69,6 +69,15 @@ func (a *App) renderWorkspace(c *ui.Context) {
 							a.restartLocalTerminal(active)
 						}
 					}
+					if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
+						label := "远程文件"
+						if active.remoteFiles != nil {
+							label = "关闭文件面板"
+						}
+						if subtleButton(c, label, 5, 11).Clicked() {
+							a.toggleRemoteFiles(active)
+						}
+					}
 					if active != nil {
 						actionLabel := "断开连接"
 						if active.kind == tabKindLocal {
@@ -157,6 +166,9 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			ui.Box(c).Grow(1).FillWidth().Padding(6).Background(colCanvasBg).Children(func() {
 				terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill().AutoFocus()
 			})
+		}
+		if active != nil {
+			a.renderRemoteFiles(c, active)
 		}
 	})
 }

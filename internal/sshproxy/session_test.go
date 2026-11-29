@@ -31,6 +31,8 @@ type mockSSHServer struct {
 	receivedIn   []byte
 	resizeEvents [][2]int
 	emitStderr   string
+	sftpHandler  func(ssh.Channel)
+	sftpStall    bool
 }
 
 func newMockSSHServer(t *testing.T, password, stderrMsg string) *mockSSHServer {
@@ -113,6 +115,20 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 			defer ch.Close()
 			for req := range in {
 				switch req.Type {
+				case "subsystem":
+					var name struct{ Name string }
+					if ssh.Unmarshal(req.Payload, &name) != nil || name.Name != "sftp" {
+						_ = req.Reply(false, nil)
+						continue
+					}
+					if s.sftpStall {
+						continue
+					}
+					_ = req.Reply(s.sftpHandler != nil, nil)
+					if s.sftpHandler != nil {
+						s.sftpHandler(ch)
+						return
+					}
 				case "pty-req":
 					_ = req.Reply(true, nil)
 				case "window-change":

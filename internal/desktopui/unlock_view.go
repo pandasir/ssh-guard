@@ -57,6 +57,10 @@ func (a *App) submitUnlock() {
 	}
 
 	a.unlocked = true
+	for _, message := range a.sftpNotices {
+		a.pushToast("SFTP 文件传输", message, "error")
+	}
+	a.sftpNotices = nil
 	if err := a.loadHosts(); err != nil {
 		a.pushToast("加载主机列表失败", err.Error(), "error")
 	}

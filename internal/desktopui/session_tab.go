@@ -210,6 +210,12 @@ func (tc *TabConn) Resize(cols, rows int) error {
 	return nil
 }
 
+func (tc *TabConn) liveSession() *sshproxy.LiveSession {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.live
+}
+
 func (tc *TabConn) Close() error {
 	tc.closeOnce.Do(func() {
 		tc.mu.Lock()
@@ -245,8 +251,9 @@ type SessionTab struct {
 	status     string // "connecting", "connected", "error", "idle"
 	statusText string
 
-	dialCancel context.CancelFunc
-	closing    bool
+	dialCancel  context.CancelFunc
+	closing     bool
+	remoteFiles *remoteFilePanel
 
 	localGen    uint64
 	localClosed *atomic.Bool
@@ -515,6 +522,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		tab.dialCancel()
 		tab.dialCancel = nil
 	}
+	tab.remoteFiles = nil
 	tab.conn.Detach()
 	tab.status = "connecting"
 	tab.statusText = fmt.Sprintf("正在重连 %s (%s@%s:%d)", tab.host.Name, tab.host.Username, tab.host.Address, tab.host.Port)
@@ -622,7 +630,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			tc.WriteLocal("\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n")
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
-				if cur == nil || cur.closing {
+				if cur == nil || cur.closing || ctx.Err() != nil {
 					return
 				}
 				if cur.status != "error" {
@@ -681,6 +689,7 @@ func (a *App) closeTabByID(id int) {
 		tab.dialCancel = nil
 	}
 	a.removeTofuForTab(tab.id)
+	awaitSFTPCleanup([]*SessionTab{tab})
 	if tab.conn != nil {
 		_ = tab.conn.Close()
 	}
@@ -719,6 +728,7 @@ func (a *App) closeAllTabs() {
 	a.tabs = nil
 	a.activeTab = 0
 	a.nextLocalSeq = 0
+	awaitSFTPCleanup(tabs)
 	for _, tab := range tabs {
 		tab.closing = true
 		if tab.kind == tabKindLocal && tab.localClosed != nil {

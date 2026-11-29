@@ -128,8 +128,11 @@ type LiveSession struct {
 	recorder *CastRecorder
 	out      *memStream
 
-	done      chan struct{}
-	closeOnce sync.Once
+	done        chan struct{}
+	closeOnce   sync.Once
+	sftpMu      sync.Mutex
+	sftpActive  *sftpOperation
+	sftpClosing bool
 }
 
 // DialSession decrypts host credentials just-in-time for the SSH handshake,
@@ -432,14 +435,15 @@ func (s *LiveSession) Resize(cols, rows int) error {
 // Close releases all network, PTY, recording, and audit resources exactly once.
 func (s *LiveSession) Close() error {
 	s.closeOnce.Do(func() {
+		s.CancelSFTP()
+		if s.client != nil {
+			_ = s.client.Close()
+		}
 		if s.stdin != nil {
 			_ = s.stdin.Close()
 		}
 		if s.session != nil {
 			_ = s.session.Close()
-		}
-		if s.client != nil {
-			_ = s.client.Close()
 		}
 		_ = s.out.Close()
 

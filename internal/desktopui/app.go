@@ -127,6 +127,7 @@ type App struct {
 
 	// Thread-safe toast queue drained on the UI frame.
 	pendingToasts []ui.Toast
+	sftpNotices   []string // pending transfer notices held until the vault is unlocked
 }
 
 // ResolveDataDir resolves the desktop data directory from SSH_GUARD_DATA_DIR

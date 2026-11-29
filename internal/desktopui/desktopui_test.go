@@ -101,8 +101,9 @@ func (c *testPipeConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *testPipeConn) SetWriteDeadline(time.Time) error { return nil }
 
 type testSSHServer struct {
-	pubKey ssh.PublicKey
-	cfg    *ssh.ServerConfig
+	pubKey       ssh.PublicKey
+	cfg          *ssh.ServerConfig
+	sftpRequests chan struct{}
 }
 
 func newTestSSHServer(t *testing.T, password string) *testSSHServer {
@@ -149,6 +150,12 @@ func (s *testSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 				defer ch.Close()
 				for req := range in {
 					switch req.Type {
+					case "subsystem":
+						if s.sftpRequests != nil {
+							s.sftpRequests <- struct{}{}
+							continue
+						}
+						_ = req.Reply(false, nil)
 					case "pty-req", "window-change":
 						if req.Type == "window-change" && len(req.Payload) >= 8 {
 							_ = binary.BigEndian.Uint32(req.Payload[0:4])

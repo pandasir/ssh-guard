@@ -1,0 +1,494 @@
+package sshproxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"ssh-guard/internal/store"
+
+	"net"
+	"testing"
+
+	"github.com/pkg/sftp"
+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
+)
+
+// newSFTPTestClient serves the actual SFTP protocol over an in-memory transport.
+func newSFTPTestClient(t *testing.T) *sftp.Client {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn, sftp.WithServerWorkingDirectory(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		_ = server.Serve()
+	}()
+	client, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		_ = clientConn.Close()
+		<-serverDone
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = clientConn.Close()
+		<-serverDone
+	})
+	return client
+}
+
+func TestSFTPTestServer(t *testing.T) {
+	client := newSFTPTestClient(t)
+	if _, err := client.RealPath("."); err != nil {
+		t.Fatalf("resolve server working directory: %v", err)
+	}
+}
+
+func connectSFTPTest(t *testing.T, handler func(ssh.Channel), stall bool) (*LiveSession, string) {
+	t.Helper()
+	server := newMockSSHServer(t, "testpass", "")
+	server.sftpHandler = handler
+	server.sftpStall = stall
+	st, vault, host, recordings := newTestStoreVaultHost(t, "testpass", false)
+	cfg := BridgeConfig{Store: st, Vault: vault, Host: host, RecordingsDir: recordings}
+	calls := 0
+	cfg.DialConn = func(ctx context.Context, addr string) (net.Conn, error) {
+		calls++
+		return server.dial(ctx, addr)
+	}
+	_, err := DialSession(context.Background(), cfg)
+	var untrusted *HostKeyUntrustedError
+	if !errors.As(err, &untrusted) {
+		t.Fatalf("expected TOFU, got %v", err)
+	}
+	if err := st.UpsertKnownHost(&store.KnownHost{HostID: host.ID, KeyType: untrusted.KeyType, Fingerprint: untrusted.Fingerprint, PublicKeyBase64: untrusted.PublicKeyBase64}); err != nil {
+		t.Fatal(err)
+	}
+	live, err := DialSession(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = live.Close()
+		if calls != 2 {
+			t.Errorf("SSH dials = %d, want 2 (TOFU and verified connection)", calls)
+		}
+	})
+	return live, recordings
+}
+
+func TestSFTPRoundTrip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires a server filesystem that reports POSIX staging permissions")
+	}
+	for _, backend := range []string{"in-process", "openssh"} {
+		t.Run(backend, func(t *testing.T) {
+			dir := t.TempDir()
+			if backend == "openssh" && runtime.GOOS != "darwin" {
+				t.Skip("OpenSSH sftp-server fixture uses the macOS system path")
+			}
+			live, recordings := connectSFTPTest(t, func(ch ssh.Channel) {
+				if backend == "openssh" {
+					cmd := exec.Command("/usr/libexec/sftp-server", "-d", dir)
+					cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
+					_ = cmd.Run()
+					return
+				}
+				server, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(dir))
+				if err == nil {
+					_ = server.Serve()
+				}
+			}, false)
+			ctx := context.Background()
+			listing, err := live.ListRemoteFiles(ctx, "")
+			if err != nil || len(listing.Entries) != 0 {
+				t.Fatalf("initial listing: %#v, %v", listing, err)
+			}
+			target, err := RemoteFilePath(listing.Path, "remote.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			localDir := t.TempDir()
+			src := filepath.Join(localDir, "source.txt")
+			dst := filepath.Join(localDir, "download.txt")
+			content := bytes.Repeat([]byte("transfer-data-not-terminal-output\n"), 90_000)
+			if err := os.WriteFile(src, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var transferred int64
+			if err := live.UploadFile(ctx, src, target, false, func(n, _ int64) { transferred = n }); err != nil {
+				t.Fatal(err)
+			}
+			if transferred != int64(len(content)) {
+				t.Fatalf("progress = %d", transferred)
+			}
+			if info, err := os.Stat(filepath.Join(dir, "remote.txt")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+				t.Fatalf("remote permissions: %v, %v", info, err)
+			}
+			listing, err = live.ListRemoteFiles(ctx, listing.Path)
+			if err != nil || len(listing.Entries) != 1 || listing.Entries[0].Name() != "remote.txt" {
+				t.Fatalf("listing: %#v, %v", listing, err)
+			}
+			assertContent := func(p string, want []byte) {
+				t.Helper()
+				got, err := os.ReadFile(p)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s: got %d bytes, want %d, error %v", p, len(got), len(want), err)
+				}
+			}
+			if err := live.DownloadFile(ctx, target, dst, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertContent(dst, content)
+			if err := live.UploadFile(ctx, src, target, false, nil); !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("expected conflict, got %v", err)
+			}
+			replacement := []byte("replacement payload")
+			if err := os.WriteFile(src, replacement, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := live.UploadFile(ctx, src, target, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := live.DownloadFile(ctx, target, dst, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertContent(dst, replacement)
+			emptyDir := filepath.Join(dir, "subdir")
+			if err := os.Mkdir(emptyDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			subdir, _ := RemoteFilePath(listing.Path, "subdir")
+			child, err := live.ListRemoteFiles(ctx, subdir)
+			if err != nil || child.Path != subdir || len(child.Entries) != 0 {
+				t.Fatalf("directory navigation: %#v, %v", child, err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "remote.txt"), filepath.Join(dir, "link.txt")); err == nil {
+				parent, err := live.ListRemoteFiles(ctx, path.Dir(child.Path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var linkListed bool
+				for _, entry := range parent.Entries {
+					if entry.Name() == "link.txt" {
+						linkListed = entry.Mode()&fs.ModeSymlink != 0 && !IsRegularTransferFile(entry)
+					}
+				}
+				if !linkListed {
+					t.Fatal("listing did not identify the symbolic link")
+				}
+				link, err := RemoteFilePath(listing.Path, "link.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := live.DownloadFile(ctx, link, dst, true, nil); err == nil {
+					t.Fatal("link transfer succeeded")
+				}
+				assertContent(dst, replacement)
+			}
+			if err := live.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recording, err := os.ReadFile(filepath.Join(recordings, live.SessionID()+".cast"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(recording, []byte("transfer-data-not-terminal-output")) || bytes.Contains(recording, replacement) {
+				t.Fatal("recording contains transferred data")
+			}
+		})
+	}
+}
+
+func TestSFTPMissingSubsystemPreservesTerminal(t *testing.T) {
+	live, _ := connectSFTPTest(t, nil, false)
+	if _, err := live.ListRemoteFiles(context.Background(), ""); err == nil {
+		t.Fatal("expected subsystem rejection")
+	}
+	if _, err := live.Write([]byte("hello\n")); err != nil {
+		t.Fatalf("terminal write after SFTP rejection: %v", err)
+	}
+	select {
+	case <-live.Done():
+		t.Fatal("terminal closed after SFTP rejection")
+	default:
+	}
+}
+
+func TestSFTPCancelStalledSubsystem(t *testing.T) {
+	live, _ := connectSFTPTest(t, nil, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := live.ListRemoteFiles(ctx, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if time.Since(started) > SFTPCleanupBudget+time.Second {
+		t.Fatal("cancellation exceeded its deadline")
+	}
+	select {
+	case <-live.Done():
+		t.Fatal("SFTP cancellation closed the shell")
+	default:
+	}
+}
+
+// sftpTestResponder can alter only the server's announcement or withhold a
+// response after the fixture has successfully published the new file.
+type sftpTestResponder struct {
+	ssh.Channel
+	withoutExtensions bool
+	dropAfterPublish  string
+	collideAtPublish  string
+}
+
+func (s *sftpTestResponder) Write(packet []byte) (int, error) {
+	if s.withoutExtensions && len(packet) >= 9 && packet[4] == byte(sshfx.PacketTypeVersion) {
+		version := sshfx.VersionPacket{Version: 3}
+		data, err := version.MarshalBinary()
+		if err != nil {
+			return 0, err
+		}
+		if _, err = s.Channel.Write(data); err != nil {
+			return 0, err
+		}
+		return len(packet), nil
+	}
+	if s.collideAtPublish != "" && len(packet) >= 13 && packet[4] == byte(sshfx.PacketTypeStatus) &&
+		binary.BigEndian.Uint32(packet[9:13]) == uint32(sshfx.StatusNoSuchFile) {
+		staged, _ := filepath.Glob(filepath.Join(filepath.Dir(s.collideAtPublish), ".ssh-guard-*.part"))
+		if len(staged) == 1 {
+			if err := os.WriteFile(s.collideAtPublish, []byte("concurrent file"), 0o600); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if s.dropAfterPublish != "" {
+		if _, err := os.Stat(s.dropAfterPublish); err == nil {
+			_ = s.Close()
+			return 0, io.ErrClosedPipe
+		}
+	}
+	return s.Channel.Write(packet)
+}
+
+func TestSFTPRejectsUnsupportedUploadBeforeCopy(t *testing.T) {
+	dir := t.TempDir()
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		server, err := sftp.NewServer(&sftpTestResponder{Channel: ch, withoutExtensions: true}, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	ctx := context.Background()
+	listing, err := live.ListRemoteFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := RemoteFilePath(listing.Path, "new")
+	err = live.UploadFile(ctx, filepath.Join(t.TempDir(), "missing-local-source"), target, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "hardlink@openssh.com") {
+		t.Fatalf("expected extension error before opening local source, got %v", err)
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("remote staging unexpectedly changed: %v %v", items, err)
+	}
+}
+
+func TestSFTPLostPublicationAcknowledgement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires a server filesystem that reports POSIX staging permissions")
+	}
+	dir := t.TempDir()
+	localTarget := filepath.Join(dir, "published")
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		server, err := sftp.NewServer(&sftpTestResponder{Channel: ch, dropAfterPublish: localTarget}, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	ctx := context.Background()
+	listing, err := live.ListRemoteFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := RemoteFilePath(listing.Path, "published")
+	src := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(src, []byte("committed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = live.UploadFile(ctx, src, target, false, nil)
+	var unknown *UnknownPublicationError
+	if !errors.As(err, &unknown) || unknown.Destination != target {
+		t.Fatalf("expected unknown outcome for %q, got %v", target, err)
+	}
+	b, err := os.ReadFile(localTarget)
+	if err != nil || string(b) != "committed" {
+		t.Fatalf("fixture lost published data: %q %v", b, err)
+	}
+}
+
+func TestSFTPCancelDuringCopyPreservesTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires a server filesystem that reports POSIX staging permissions")
+	}
+	dir := t.TempDir()
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		server, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	targetOnDisk := filepath.Join(dir, "existing")
+	if err := os.WriteFile(targetOnDisk, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listing, err := live.ListRemoteFiles(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := RemoteFilePath(listing.Path, "existing")
+	src := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(src, make([]byte, 256*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = live.UploadFile(ctx, src, target, true, func(_, _ int64) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	b, err := os.ReadFile(targetOnDisk)
+	if err != nil || string(b) != "original" {
+		t.Fatalf("existing target changed: %q %v", b, err)
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("temporary file not cleaned: %v %v", items, err)
+	}
+}
+
+func TestSFTPLocalPublication(t *testing.T) {
+	dir := t.TempDir()
+	staging := filepath.Join(dir, "staging")
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := createPrivateLocal(staging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("replacement"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(staging)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("non-private staging file: %v, %v", info, err)
+		}
+	}
+	if err := publishLocal(staging, target, false); err == nil {
+		t.Fatal("publication without permission replaced an existing file")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("no-replace left %q: %v", data, err)
+	}
+	if err := publishLocal(staging, target, true); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(target)
+	if err != nil || string(data) != "replacement" {
+		t.Fatalf("confirmed replacement left %q: %v", data, err)
+	}
+}
+
+func TestSFTPNoReplaceAtPublication(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires POSIX staging permissions")
+	}
+	dir := t.TempDir()
+	concurrent := filepath.Join(dir, "created-during-publish")
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		server, err := sftp.NewServer(&sftpTestResponder{Channel: ch, collideAtPublish: concurrent}, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	ctx := context.Background()
+	listing, err := live.ListRemoteFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := RemoteFilePath(listing.Path, filepath.Base(concurrent))
+	local := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(local, []byte("upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.UploadFile(ctx, local, target, false, nil); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected collision, got %v", err)
+	}
+	data, err := os.ReadFile(concurrent)
+	if err != nil || string(data) != "concurrent file" {
+		t.Fatalf("concurrent target changed: %q, %v", data, err)
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected only concurrent target: %v, %v", items, err)
+	}
+}
+
+func TestSFTPOpenSSHPublicationWithCleanupRefused(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("OpenSSH sftp-server fixture uses the macOS system path")
+	}
+	dir := t.TempDir()
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		cmd := exec.Command("/usr/libexec/sftp-server", "-d", dir, "-P", "remove")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
+		_ = cmd.Run()
+	}, false)
+	ctx := context.Background()
+	listing, err := live.ListRemoteFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := RemoteFilePath(listing.Path, "published")
+	local := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(local, []byte("upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = live.UploadFile(ctx, local, target, false, nil)
+	var cleanup *StagingCleanupError
+	if !errors.As(err, &cleanup) || !cleanup.Published || cleanup.Path == "" {
+		t.Fatalf("expected confirmed publication with cleanup warning, got %v", err)
+	}
+	for _, name := range []string{"published", path.Base(cleanup.Path)} {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(content) != "upload" {
+			t.Fatalf("expected published data at %s: %q %v", name, content, err)
+		}
+	}
+}

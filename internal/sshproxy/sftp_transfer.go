@@ -1,0 +1,323 @@
+package sshproxy
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"time"
+
+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
+)
+
+type UnknownPublicationError struct {
+	Destination string
+	Staging     string
+	Cause       error
+}
+
+func (e *UnknownPublicationError) Error() string {
+	if e.Staging != "" {
+		return fmt.Sprintf("写入结果未知。请重新连接并检查目标 %q，临时文件 %q 可能仍存在", e.Destination, e.Staging)
+	}
+	return fmt.Sprintf("写入结果未知。请重新连接并检查目标 %q", e.Destination)
+}
+
+func (e *UnknownPublicationError) Unwrap() error { return e.Cause }
+
+const sftpPublishReplyTimeout = 15 * time.Second
+
+type TransferProgress func(copied, total int64)
+
+func RemoteFilePath(dir, name string) (string, error) {
+	if !path.IsAbs(dir) || !validRemoteName(name) {
+		return "", errors.New("无效的远程文件名或目录")
+	}
+	return path.Join(dir, name), nil
+}
+
+func (s *LiveSession) RemoteTargetExists(ctx context.Context, target string) (bool, error) {
+	var exists bool
+	err := s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+		var err error
+		exists, err = regularTarget(access.client.lstat, target)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func LocalTargetExists(target string) (bool, error) {
+	return regularTarget(os.Lstat, target)
+}
+
+func regularTarget(stat func(string) (fs.FileInfo, error), target string) (bool, error) {
+	meta, err := stat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !IsRegularTransferFile(meta) {
+		return false, fmt.Errorf("目标 %q 不是普通文件", target)
+	}
+	return true, nil
+}
+
+// IsRegularTransferFile rejects remote metadata without a confirmed type.
+func IsRegularTransferFile(info fs.FileInfo) bool {
+	if attrs, ok := info.Sys().(*sshfx.Attributes); ok {
+		return attrs.HasPermissions() && attrs.Permissions.IsRegular()
+	}
+	return info.Mode().IsRegular()
+}
+
+func checkTarget(stat func(string) (fs.FileInfo, error), target string, overwrite bool) error {
+	exists, err := regularTarget(stat, target)
+	if err != nil {
+		return err
+	}
+	if exists != overwrite {
+		return fmt.Errorf("目标 %q 的状态已变化，请刷新后重试: %w", target, fs.ErrExist)
+	}
+	return nil
+}
+
+func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, overwrite bool, progress TransferProgress) error {
+	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
+		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
+			return err
+		}
+		extension := "hardlink@openssh.com"
+		if overwrite {
+			extension = "posix-rename@openssh.com"
+		}
+		if a.extensions[extension] != "1" {
+			return fmt.Errorf("服务器缺少 %s v1，无法安全写入 %q", extension, remote)
+		}
+		src, err := openLocalRegular(local)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		info, err := src.Stat()
+		if err != nil {
+			return err
+		}
+		staging := path.Join(path.Dir(remote), newStagingName())
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		a.operation.setStaging(staging)
+		dst, err := a.client.open(staging, true)
+		if err != nil {
+			var status *sshfx.StatusPacket
+			if !errors.As(err, &status) {
+				return fmt.Errorf("临时文件创建未确认，可能保留在 %q: %w", staging, err)
+			}
+			return err
+		}
+		removeStaging := true
+		defer func() {
+			if removeStaging {
+				result = cleanupStaging(result, staging, a.client.remove)
+			}
+		}()
+		meta, err := dst.Stat()
+		if err == nil && (!IsRegularTransferFile(meta) || meta.Mode().Perm()&0o177 != 0 || meta.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0) {
+			err = errors.New("服务器未按要求创建私有临时文件")
+		}
+		if err == nil {
+			err = copyTransfer(ctx, dst, src, info.Size(), progress)
+		}
+		if err := errors.Join(err, dst.Close()); err != nil {
+			return transferError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
+			return transferError(ctx, err)
+		}
+		if err := a.operation.beginPublish(ctx, remote); err != nil {
+			return err
+		}
+		replyDeadline := time.AfterFunc(sftpPublishReplyTimeout, a.operation.cancel)
+		err = a.client.publish(staging, remote, overwrite)
+		replyDeadline.Stop()
+		if err != nil {
+			var status *sshfx.StatusPacket
+			if !errors.As(err, &status) || status.StatusCode == sshfx.StatusConnectionLost || status.StatusCode == sshfx.StatusNoConnection {
+				return &UnknownPublicationError{Destination: remote, Cause: err}
+			}
+			a.operation.finishPublish(false)
+			if !overwrite && ctx.Err() == nil {
+				if _, targetErr := a.client.lstat(remote); targetErr == nil {
+					return fmt.Errorf("同名远程目标已存在，请刷新后重试: %w", fs.ErrExist)
+				}
+			}
+			return fmt.Errorf("服务器拒绝写入目标 %q: %w", remote, err)
+		}
+		a.operation.finishPublish(true)
+		removeStaging = !overwrite
+		return nil
+	})
+}
+
+func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, overwrite bool, progress TransferProgress) error {
+	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
+		if err := checkTarget(os.Lstat, local, overwrite); err != nil {
+			return err
+		}
+		info, err := a.client.lstat(remote)
+		if err != nil {
+			return err
+		}
+		if !IsRegularTransferFile(info) {
+			return fmt.Errorf("远程源 %q 不是普通文件", remote)
+		}
+		src, err := a.client.open(remote, false)
+		if err != nil {
+			return err
+		}
+		staging := filepath.Join(filepath.Dir(local), newStagingName())
+		err = func() (result error) {
+			defer func() { result = errors.Join(result, src.Close()) }()
+			opened, err := src.Stat()
+			if err != nil {
+				return err
+			}
+			if !IsRegularTransferFile(opened) {
+				return fmt.Errorf("远程源 %q 不是普通文件", remote)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dst, err := createPrivateLocal(staging)
+			if err != nil {
+				return err
+			}
+			a.operation.setStaging(staging)
+			err = copyTransfer(ctx, dst, src, opened.Size(), progress)
+			return errors.Join(err, dst.Close())
+		}()
+		a.operation.mu.Lock()
+		hasStaged := a.operation.staging != ""
+		a.operation.mu.Unlock()
+		if hasStaged {
+			defer func() { result = cleanupStaging(result, staging, os.Remove) }()
+		}
+		if err != nil {
+			return transferError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkTarget(os.Lstat, local, overwrite); err != nil {
+			return err
+		}
+		return publishLocal(staging, local, overwrite)
+	})
+}
+
+func newStagingName() string { return ".ssh-guard-" + rand.Text() + ".part" }
+
+func (o *sftpOperation) setStaging(path string) {
+	o.mu.Lock()
+	o.staging = path
+	o.mu.Unlock()
+}
+
+func (o *sftpOperation) beginPublish(ctx context.Context, target string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	o.commit = target
+	return nil
+}
+
+func (o *sftpOperation) finishPublish(published bool) {
+	o.mu.Lock()
+	o.commit = ""
+	o.published = published
+	o.mu.Unlock()
+}
+
+type StagingCleanupError struct {
+	Path      string
+	Cause     error
+	Published bool
+}
+
+func (e *StagingCleanupError) Error() string {
+	if e.Published {
+		return fmt.Sprintf("传输已完成，但未能清理临时文件 %q: %v", e.Path, e.Cause)
+	}
+	return fmt.Sprintf("未能清理临时文件 %q: %v", e.Path, e.Cause)
+}
+func (e *StagingCleanupError) Unwrap() error { return e.Cause }
+
+func cleanupStaging(result error, staging string, remove func(string) error) error {
+	if err := remove(staging); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(result, &StagingCleanupError{Path: staging, Cause: err, Published: result == nil})
+	}
+	return result
+}
+
+func transferError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("传输已取消: %w", ctx.Err())
+	}
+	return err
+}
+
+func copyTransfer(ctx context.Context, dst io.Writer, src io.Reader, total int64, progress TransferProgress) error {
+	buffer := make([]byte, 32*1024)
+	var copied int64
+	var last time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := src.Read(buffer)
+		if n > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			written, werr := dst.Write(buffer[:n])
+			copied += int64(written)
+			if werr != nil {
+				return werr
+			}
+			if written != n {
+				return io.ErrShortWrite
+			}
+			if progress != nil && time.Since(last) >= 100*time.Millisecond {
+				progress(copied, total)
+				last = time.Now()
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return rerr
+			}
+			if copied != total {
+				return fmt.Errorf("源文件大小在传输期间发生变化（预期 %d 字节，实际 %d 字节）", total, copied)
+			}
+			if progress != nil {
+				progress(copied, total)
+			}
+			return nil
+		}
+	}
+}

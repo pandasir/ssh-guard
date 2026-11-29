@@ -198,6 +198,15 @@ go tool mygo dev
 
 After unlocking the vault, use **">_ Open local terminal"** in an empty workspace or **"+ Terminal"** on the right side of the tab bar to open multiple independent local login shells in the same Ghostty tab panel (numbered stably as `#1 / #2 / ...`, with the shell title shown in the status bar and "Restart terminal" available in place after exit). Local terminals do not write `.cast` recordings, produce SSH audit entries, or participate in TOFU and the dangerous-command guard. They close automatically when you lock the vault or quit the app.
 
+#### Remote files over SFTP
+
+On macOS (Apple Silicon) or Windows (x64), connect to an SSH host with SFTP enabled and choose **远程文件** (Remote files) in the tab's status bar. Browse the remote directory, upload one local file into it, or download a selected regular file to a location you choose.
+
+- Uploading a new file requires OpenSSH's `hardlink@openssh.com` v1. Replacing a file requires `posix-rename@openssh.com` v1. The app reports an error if the server or filesystem rejects safe publication.
+- Replacing a file requires confirmation. The new file uses private permissions, which may change ownership, permissions, or ACLs. The app rejects links and special files it observes. SFTP v3 cannot guarantee that a remote path stays unchanged after validation.
+- A cancellation or disconnect may leave a temporary file. If the server does not acknowledge the final write, reconnect and check the destination shown in the message. File contents are excluded from terminal recordings.
+
+
 ## Build & packaging
 
 ### macOS (Apple Silicon) one-command build

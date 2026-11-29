@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 0.9.0
+
+- 升级高危命令防误操作守卫：重写终端行编辑状态机（支持方向键、Home/End、Ctrl+A/E/K/U/W、Bracketed Paste 与 Tab 补全保守校验，修复 SS3 方向键残留字符问题）
+- 引入轻量级 Shell 语法分析器：覆盖长参数、`~`/`$HOME`、`cd` 上下文、`sudo`/`env`/`bash -c`/`eval` 包装、`find -delete`、`mv`、`wipefs`、`systemctl reboot`、`nft flush ruleset` 与多行 heredoc
+- 新增全屏切屏感知（`ESC[?1049h/l`）：在 `vim`、`less`、`top` 等全屏程序中自动暂停守卫避免误拦；多行粘贴命中时先安全转发前置正常命令再阻断高危行
+
 ## 0.8.0
 
 - 全新深海暗夜原生桌面端视觉重构：升级午夜蓝主画布、高光渐变按钮、细描边层次与静态 SVG 矢量图标体系

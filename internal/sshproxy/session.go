@@ -282,13 +282,17 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 
 	// 5. Pump both stdout and stderr into the unified output stream + recorder.
 	var pumpWG sync.WaitGroup
-	pumpOutput := func(r io.Reader) {
+	pumpOutput := func(r io.Reader, observe bool) {
 		defer pumpWG.Done()
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := r.Read(buf)
 			if n > 0 {
 				slice := buf[:n]
+				if observe {
+					// Track alternate-screen switches (vim/less/top) for the guard.
+					ls.guard.ObserveOutput(slice)
+				}
 				if ls.recorder != nil {
 					ls.recorder.RecordOutput(slice)
 				}
@@ -302,8 +306,8 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		}
 	}
 	pumpWG.Add(2)
-	go pumpOutput(stdout)
-	go pumpOutput(stderr)
+	go pumpOutput(stdout, true)
+	go pumpOutput(stderr, false)
 
 	// Wait until remote shell exits and output pipes drain, then close cleanly.
 	go func() {
@@ -383,7 +387,15 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 	default:
 	}
 
-	if blocked, ruleName, cmd := s.guard.Feed(p); blocked {
+	if res := s.guard.Feed(p); res.Blocked {
+		ruleName, cmd := res.Rule, res.Command
+		// Forward any complete, safe commands that preceded the blocked one in
+		// this chunk (e.g. multi-line paste), then cancel the pending line.
+		if res.Forward > 0 {
+			if _, err := s.stdin.Write(p[:res.Forward]); err != nil {
+				return 0, err
+			}
+		}
 		_, _ = s.stdin.Write([]byte{0x03})
 		if s.store != nil && s.host != nil {
 			s.store.AddAuditLog(

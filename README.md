@@ -69,8 +69,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🚧 高危命令实时守卫</h3>
-      <p>在终端输入层实时解析命令行缓冲，按主机可独立启用高危守卫。命中灾难级操作时自动拦截并发送 <code>Ctrl+C</code>，在终端内联打印红色阻断横幅、记录 <code>BLOCKED_CMD</code> 审计日志并弹出非阻塞告警提示。</p>
+      <h3>🚧 高危命令防误操作守卫</h3>
+      <p>在终端输入层跟踪常见行编辑操作并解析 Shell 命令语法（含引号、包装命令、多行粘贴与 heredoc），同时监听全屏切屏（如 vim/less）以避免编辑器内误拦。命中灾难级操作时拦截提交并发送 <code>Ctrl+C</code>、打印红色横幅、写入 <code>BLOCKED_CMD</code> 审计日志并弹出告警。<br/><em>注：客户端输入层守卫定位为「防手滑」辅助保护，无法感知远端别名、脚本或历史补全，不构成服务端安全边界。</em></p>
     </td>
     <td width="50%" valign="top">
       <h3>🎬 标准录像与流式倍速回放</h3>
@@ -80,18 +80,19 @@
 </table>
 
 <details>
-<summary><strong>点击展开：内置 8 类高危命令实时拦截规则（可按主机单独开关）</strong></summary>
+<summary><strong>点击展开：内置高危命令防误操作规则（可按主机单独开关）</strong></summary>
 
 | 规则类别 | 典型拦截模式示例 |
 | :--- | :--- |
-| **强制递归删除根目录或关键路径** | `rm -rf /`、`rm -rf /*`、`/etc`、`/usr`、`/var`、`/boot`、`/home`、`~` |
-| **格式化磁盘设备** | `mkfs`、`mkfs.ext4`、`mkfs.xfs` 等各类文件系统格式化指令 |
+| **强制递归删除根目录或关键路径** | `rm -rf /`、`rm --recursive --force /`、`rm -rf ~/`、`$HOME`、`cd / && rm -rf *`、`/etc`、`/usr`、`/var/*` 等（支持 `sudo`/`env`/`bash -c` 等包装） |
+| **批量删除 / 移动关键路径** | `find / -delete`、`mv /etc ...` 等对根目录或系统关键路径的破坏性操作 |
+| **格式化或擦除磁盘设备** | `mkfs*`、`wipefs`、`blkdiscard`、`shred`、`mkswap`、`sgdisk -Z`、`parted mklabel` |
 | **底层块设备覆盖** | `dd ... of=/dev/sd*`、`/dev/vd*`、`/dev/nvme*`、`/dev/mmcblk*` |
-| **直接重定向写入磁盘设备** | `> /dev/sda`、`> /dev/nvme0n1` 等原始块设备写入 |
-| **Fork 炸弹** | `:(){ :\|:& };:` 经典进程资源耗尽攻击 |
-| **全局 777 权限递归修改** | `chmod -R 777 /`、`chmod 0777 /` |
-| **关机或重启指令** | `shutdown`、`reboot`、`poweroff`、`halt`、`init 0` / `init 6` |
-| **清空防火墙规则** | `iptables -F` |
+| **直接写入磁盘设备** | `> /dev/sda`、`tee /dev/nvme0n1` 等原始块设备写入 |
+| **Fork 炸弹** | `:(){ :\|:& };:` 及同名递归管道炸弹 |
+| **递归修改关键路径权限或属主** | `chmod -R 777 /`、`chown -R ... /etc` 等 |
+| **关机或重启指令** | `shutdown`、`reboot`、`poweroff`、`halt`、`init 0/6`、`systemctl reboot/poweroff` |
+| **清空防火墙规则** | `iptables -F` / `--flush`、`nft flush ruleset` |
 
 </details>
 

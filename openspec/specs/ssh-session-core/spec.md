@@ -48,11 +48,15 @@ An established SSH session SHALL expose a unified bidirectional stream that deli
 - **THEN** the session forwards a PTY window-change request to the remote SSH server
 
 ### Requirement: High-risk command interception with inline warning and audit trail
-When command guard is enabled for a host, the SSH session core SHALL inspect interactive input lines on newline submission and block commands matching built-in high-risk patterns before execution.
+When command guard is enabled for a host, the SSH session core SHALL provide best-effort client-side fat-finger protection by tracking interactive line edits and analyzing submitted shell commands on newline submission, blocking commands matching built-in high-risk rules before execution while suspending interception inside alternate-screen full-screen programs (such as `vim` or `less`).
 
 #### Scenario: High-risk command is blocked and reported inline
-- **WHEN** a user submits a command matching a high-risk rule (such as `rm -rf /`, `mkfs`, `dd of=/dev/...`, fork bomb, `chmod -R 777 /`, `reboot`/`shutdown`, or `iptables -F`) on a guard-enabled host
-- **THEN** the core sends `0x03` (Ctrl+C) to remote `stdin` instead of executing the submission, records a `WARN` severity `BLOCKED_CMD` audit log entry, writes a visible red warning banner to both the `.cast` recording and the session output stream, and invokes any registered block notification callback with the matched rule name and command
+- **WHEN** a user submits a command matching a high-risk rule (including variants with long flags, path normalization, `~`/`$HOME`, `cd` context, wrappers such as `sudo`/`env`/`bash -c`, `systemctl reboot`, `nft flush ruleset`, or `wipefs`) on a guard-enabled host
+- **THEN** the core forwards any preceding complete safe commands from the same input chunk, sends `0x03` (Ctrl+C) to remote `stdin` instead of executing the blocked submission, records a `WARN` severity `BLOCKED_CMD` audit log entry, writes a visible red warning banner to both the `.cast` recording and the session output stream, and invokes any registered block notification callback with the matched rule name and command
+
+#### Scenario: Alternate-screen applications suspend interception
+- **WHEN** remote PTY output enters an alternate screen buffer (e.g., `ESC[?1049h`)
+- **THEN** the guard suspends input interception until the remote PTY exits the alternate screen buffer so full-screen editors and pagers are not interrupted
 
 #### Scenario: Guard disabled allows input pass-through
 - **WHEN** command guard is disabled for the target host

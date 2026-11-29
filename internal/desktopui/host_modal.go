@@ -298,7 +298,7 @@ func (a *App) renderHostModal(c *ui.Context) {
 				})
 			}
 
-			ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "启用高危命令拦截守卫（自动阻断 rm -rf /、mkfs、dd 覆写磁盘等）")
+			ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "启用高危命令防误操作守卫（客户端辅助拦截 rm -rf /、mkfs、dd 等，非服务端安全边界）")
 
 			ui.Field(c, "备注", func() {
 				ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息")

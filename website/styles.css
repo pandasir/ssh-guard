@@ -1495,6 +1495,7 @@ ol {
 
 .footer-meta {
   display: flex;
+  flex-wrap: wrap;
   margin-top: 34px;
   padding-top: 20px;
   border-top: 1px solid rgba(28, 38, 55, 0.66);

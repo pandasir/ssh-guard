@@ -13,7 +13,7 @@ The public Chinese-first product homepage for SSH-Guard. It is a no-build static
 - `assets/`: product icon and the seeded desktop workspace screenshot.
 - `favicon.ico`: root favicon fallback for browsers that request it directly.
 
-The page intentionally has no cookies, analytics, external font service, account system, or build framework.
+The page intentionally has no cookies, external font service, account system, or build framework. Website traffic is measured with Cloudflare Web Analytics, which is cookie-free and reports only aggregate page views and visits. The app itself has no telemetry. If the analytics script fails to load, the page is unaffected.
 
 ## Local preview
 

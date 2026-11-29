@@ -1390,6 +1390,7 @@ html[lang="ko"] .feature-card h3 {
   font-weight: 630;
   letter-spacing: -0.02em;
   line-height: 1.35;
+  word-break: keep-all;
 }
 
 .download-card-head p {

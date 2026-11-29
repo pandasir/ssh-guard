@@ -9,6 +9,13 @@
 纯 Go 原生桌面端（MyGo + Ghostty · 100% 本地离线）
 
 <p>
+  <strong>简体中文</strong> ·
+  <a href="README.en.md">English</a> ·
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.ko.md">한국어</a>
+</p>
+
+<p>
   <a href="https://github.com/pandasir/ssh-guard/releases">
     <img src="https://img.shields.io/github/v/release/pandasir/ssh-guard?style=flat-square&color=2f81f7&label=Release" alt="Release" />
   </a>

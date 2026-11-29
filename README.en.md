@@ -49,6 +49,10 @@ Pure Go native desktop (MyGo + Ghostty · 100% local, offline)
 
 Built with pure Go, the [`MyGo`](https://github.com/egoist/mygo) native desktop framework, the Ghostty terminal engine (`libghostty-vt`), and pure-Go SQLite, SSH-Guard connects directly to target servers inside its own process without listening on any local network port. This combines native rendering with low resident memory.
 
+![SSH-Guard workspace with a host list and multiple local terminal tabs](website/assets/workspace.png)
+
+<p align="center"><sub>Example workspace: manage SSH hosts and use local terminals in multiple tabs. The screenshot uses demo data.</sub></p>
+
 ## Core features
 
 <table>
@@ -145,11 +149,31 @@ Go to [**GitHub Releases**](https://github.com/pandasir/ssh-guard/releases), dow
 | **Windows 10/11 installer (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | NSIS setup wizard with Start menu shortcuts and an uninstaller (includes `ghostty-vt.dll`) |
 | **Windows 10/11 portable (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% offline single executable; verifies and extracts `ghostty-vt.dll` on first connection |
 
-> [!TIP]
-> **macOS Gatekeeper notice**: If macOS blocks the downloaded `.app` on first launch (the open-source build is not notarized), run the repository script to clear the quarantine attribute and re-verify the local signature:
-> ```bash
-> ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
-> ```
+#### Installation and trust
+
+1. **Download from the official Release**: Download the package for your platform and `SHA256SUMS.txt` from the same [GitHub Release](https://github.com/pandasir/ssh-guard/releases). On macOS, open the disk image and drag the app to Applications. On Windows, choose the installer or portable version.
+2. **Verify the download**: Run the appropriate command in your download directory and compare the output hash character by character with the entry for the same filename in `SHA256SUMS.txt`. The Windows example uses the portable version; replace the filename for the installer.
+
+   ```bash
+   # macOS
+   shasum -a 256 SSH-Guard-macOS-arm64.dmg
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   Get-FileHash .\SSH-Guard-Windows-amd64-portable.exe -Algorithm SHA256
+   ```
+
+   If the hashes differ, do not run the file; download it again from the official Release. A checksum verifies that the file matches the list; it does not establish the publisher's identity if both the file and list are replaced.
+3. **First launch on macOS**: The current open-source build is not notarized by Apple, so Gatekeeper may block it. After checking the download source and checksum, review the notice under System Settings → Privacy & Security and choose to open it. If it still cannot be opened, you can inspect and run [`scripts/fix-mac-gatekeeper.sh`](scripts/fix-mac-gatekeeper.sh) from the downloaded or cloned repository:
+
+   ```bash
+   ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
+   ```
+
+   The script removes the app's quarantine attributes, signs it locally again, and checks signature integrity. It uses an ad-hoc signature by default; **it does not obtain Apple notarization or verify the publisher's identity**. Read the script before running it.
+
+The app has no usage telemetry. Update checks are initiated manually and retrieve update information over HTTPS; SSH sessions connect to the servers you specify. SSH recordings are stored locally and may contain sensitive terminal output, so keep them secure.
 
 ### Option 2: Run from source
 

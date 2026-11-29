@@ -49,6 +49,10 @@
 
 순수 Go, [`MyGo`](https://github.com/egoist/mygo) 네이티브 데스크톱 프레임워크, Ghostty 터미널 엔진(`libghostty-vt`), 순수 Go SQLite로 구축되었습니다. 세션은 프로세스 내부에서 대상 서버에 직접 연결하며 로컬 네트워크 포트를 수신하지 않습니다. 네이티브 렌더링과 낮은 상주 메모리를 함께 제공합니다.
 
+![SSH-Guard 작업 공간: 호스트 목록과 여러 로컬 터미널 탭](website/assets/workspace.png)
+
+<p align="center"><sub>작업 공간 예시: SSH 호스트를 관리하고 여러 탭에서 로컬 터미널을 사용합니다. 스크린샷에는 데모 데이터를 사용했습니다.</sub></p>
+
 ## 핵심 기능
 
 <table>
@@ -145,11 +149,31 @@ flowchart TB
 | **Windows 10/11 설치 프로그램 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | 시작 메뉴 바로 가기와 제거 프로그램이 포함된 NSIS 설치 마법사 (`ghostty-vt.dll` 내장) |
 | **Windows 10/11 포터블 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% 오프라인 설치 불필요 단일 파일. 첫 연결 시 `ghostty-vt.dll`을 검증하고 추출 |
 
-> [!TIP]
-> **macOS Gatekeeper 안내**: 다운로드한 `.app`의 첫 실행이 macOS에서 차단되는 경우(공증되지 않은 오픈 소스 빌드), 저장소의 스크립트로 격리 속성을 제거하고 로컬 서명을 다시 검증할 수 있습니다:
-> ```bash
-> ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
-> ```
+#### 설치 및 신뢰 안내
+
+1. **공식 Release에서 다운로드**: 같은 [GitHub Release](https://github.com/pandasir/ssh-guard/releases) 페이지에서 플랫폼에 맞는 패키지와 `SHA256SUMS.txt`를 다운로드합니다. macOS에서는 디스크 이미지를 열고 앱을 응용 프로그램 폴더로 드래그합니다. Windows에서는 설치 프로그램 또는 포터블 버전을 선택할 수 있습니다.
+2. **다운로드 검증**: 다운로드 디렉터리에서 해당 명령을 실행하고 출력된 해시값을 `SHA256SUMS.txt`의 동일한 파일 이름에 적힌 값과 한 글자씩 비교합니다. Windows 예시는 포터블 버전이며, 설치 프로그램을 사용할 때는 파일 이름을 바꾸세요.
+
+   ```bash
+   # macOS
+   shasum -a 256 SSH-Guard-macOS-arm64.dmg
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   Get-FileHash .\SSH-Guard-Windows-amd64-portable.exe -Algorithm SHA256
+   ```
+
+   값이 다르면 파일을 실행하지 말고 공식 Release에서 다시 다운로드하세요. 체크섬은 파일이 목록과 일치하는지 확인합니다. 파일과 목록이 모두 교체된 경우 체크섬만으로 배포자의 신원을 증명할 수는 없습니다.
+3. **macOS 첫 실행**: 현재 오픈 소스 빌드는 Apple의 공증을 받지 않아 Gatekeeper가 실행을 차단할 수 있습니다. 다운로드 출처와 체크섬을 확인한 후 시스템 설정의 「개인정보 보호 및 보안」에서 안내를 확인하고 열기를 선택할 수 있습니다. 그래도 열리지 않으면 다운로드하거나 클론한 저장소의 [`scripts/fix-mac-gatekeeper.sh`](scripts/fix-mac-gatekeeper.sh)를 확인한 뒤 실행할 수도 있습니다:
+
+   ```bash
+   ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
+   ```
+
+   이 스크립트는 앱의 격리 속성을 제거하고 로컬에서 다시 서명한 뒤 서명 무결성을 확인합니다. 기본적으로 ad-hoc 서명을 사용하며, **Apple 공증을 받거나 배포자의 신원을 검증하지 않습니다**. 실행 전에 스크립트 내용을 읽어 보세요.
+
+앱에는 사용 현황 텔레메트리가 없습니다. 업데이트 확인은 사용자가 수동으로 시작하며 HTTPS로 업데이트 정보를 가져옵니다. SSH 세션은 사용자가 지정한 서버에 연결합니다. SSH 녹화는 로컬에 저장되며 터미널 출력에 민감한 정보가 포함될 수 있으므로 안전하게 보관하세요.
 
 ### 방법 2: 소스에서 실행
 

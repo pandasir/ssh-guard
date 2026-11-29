@@ -49,6 +49,10 @@
 
 应用基于纯 Go 语言、[`MyGo`](https://github.com/egoist/mygo) 原生桌面框架、Ghostty 终端引擎（`libghostty-vt`）与纯 Go SQLite 构建，会话在进程内直接连通目标服务器，不监听本机网络端口，兼顾原生渲染体验与低内存常驻。
 
+![SSH-Guard 工作区：主机列表与多标签本地终端](website/assets/workspace.png)
+
+<p align="center"><sub>工作区示例：管理 SSH 主机，并在多个标签中使用本地终端。截图使用演示数据。</sub></p>
+
 ---
 
 ## 核心特性
@@ -151,11 +155,32 @@ flowchart TB
 | **Windows 10/11 安装版 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | NSIS 安装向导，含快捷方式与卸载程序（内置 `ghostty-vt.dll`） |
 | **Windows 10/11 绿色版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% 离线免安装单文件，首次连接按需校验并释放 `ghostty-vt.dll` |
 
-> [!TIP]
-> **macOS Gatekeeper 提示**：若下载的 `.app` 在首次打开时被系统拦截（未公证的开源构建），可执行仓库内脚本清除隔离属性并重新本地签名校验：
-> ```bash
-> ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
-> ```
+#### 安装与信任说明
+
+1. **从官方 Release 下载**：在同一个 [GitHub Release](https://github.com/pandasir/ssh-guard/releases) 页面下载适合自己系统的安装包和 `SHA256SUMS.txt`。macOS 镜像打开后，将应用拖入「应用程序」文件夹；Windows 可选择安装版或免安装绿色版。
+2. **校验下载文件**：在下载目录中执行对应命令，将输出的哈希值与 `SHA256SUMS.txt` 中同名文件的值逐字比较。Windows 示例以绿色版为例，安装版请替换文件名。
+
+   ```bash
+   # macOS
+   shasum -a 256 SSH-Guard-macOS-arm64.dmg
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   Get-FileHash .\SSH-Guard-Windows-amd64-portable.exe -Algorithm SHA256
+   ```
+
+   两者不一致时不要运行，请重新从官方 Release 下载。校验和用于检查文件是否与清单一致；如果文件和清单都被替换，校验和本身不能证明发布者身份。
+3. **macOS 首次打开**：当前开源构建未经过 Apple 公证，Gatekeeper 可能阻止启动。确认下载来源和校验值后，可以在系统设置的「隐私与安全性」中查看提示并选择允许打开。如果仍无法打开，也可检查并运行仓库的 [`scripts/fix-mac-gatekeeper.sh`](scripts/fix-mac-gatekeeper.sh)：
+
+   ```bash
+   # 在已下载或克隆的仓库目录中执行
+   ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
+   ```
+
+   该脚本会移除应用的隔离属性、重新进行本地签名并校验签名完整性；默认使用临时（ad-hoc）签名，**不会让应用获得 Apple 公证，也不能验证发布者身份**。执行前可阅读脚本内容。
+
+应用不包含使用遥测；检查更新需要用户手动触发，并通过 HTTPS 获取更新信息。SSH 会话会连接你指定的服务器。SSH 录像保存在本地，可能包含终端输出中的敏感信息，请妥善保管。
 
 ---
 

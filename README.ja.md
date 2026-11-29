@@ -49,6 +49,10 @@
 
 純粋な Go、[`MyGo`](https://github.com/egoist/mygo) ネイティブデスクトップフレームワーク、Ghostty ターミナルエンジン（`libghostty-vt`）、純 Go の SQLite で構築されています。セッションはプロセス内で対象サーバーへ直接接続し、ローカルネットワークポートを待ち受けません。ネイティブ描画と低メモリ常駐を両立します。
 
+![SSH-Guard のワークスペース：ホスト一覧と複数のローカルターミナルタブ](website/assets/workspace.png)
+
+<p align="center"><sub>ワークスペースの例：SSH ホストを管理し、複数のタブでローカルターミナルを使用できます。画像にはデモデータを使用しています。</sub></p>
+
 ## 主な機能
 
 <table>
@@ -145,11 +149,31 @@ flowchart TB
 | **Windows 10/11 インストーラー (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | スタートメニューのショートカットとアンインストーラーを含む NSIS セットアップウィザード（`ghostty-vt.dll` を内蔵） |
 | **Windows 10/11 ポータブル版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% オフラインのインストール不要単一ファイル。初回接続時に `ghostty-vt.dll` を検証して展開 |
 
-> [!TIP]
-> **macOS Gatekeeper の通知**：ダウンロードした `.app` の初回起動が macOS にブロックされる場合（未公証のオープンソースビルド）、リポジトリ内のスクリプトで隔離属性を解除し、ローカル署名を再検証できます：
-> ```bash
-> ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
-> ```
+#### インストールと信頼性について
+
+1. **公式 Release からダウンロード**：同じ [GitHub Release](https://github.com/pandasir/ssh-guard/releases) ページから、環境に合ったパッケージと `SHA256SUMS.txt` をダウンロードします。macOS ではディスクイメージを開き、アプリを「アプリケーション」フォルダにドラッグします。Windows ではインストーラーまたはポータブル版を選択できます。
+2. **ダウンロードを検証**：ダウンロード先のディレクトリで該当するコマンドを実行し、出力されたハッシュ値を `SHA256SUMS.txt` の同じファイル名の値と一文字ずつ比較します。Windows の例はポータブル版です。インストーラーの場合はファイル名を置き換えてください。
+
+   ```bash
+   # macOS
+   shasum -a 256 SSH-Guard-macOS-arm64.dmg
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   Get-FileHash .\SSH-Guard-Windows-amd64-portable.exe -Algorithm SHA256
+   ```
+
+   一致しない場合は実行せず、公式 Release から再度ダウンロードしてください。チェックサムはファイルが一覧と一致することを確認するものです。ファイルと一覧の両方が差し替えられた場合、発行元の身元を証明することはできません。
+3. **macOS での初回起動**：現在のオープンソースビルドは Apple の公証を受けていないため、Gatekeeper に起動を阻止される場合があります。入手元とチェックサムを確認したうえで、システム設定の「プライバシーとセキュリティ」に表示される通知を確認し、開く操作を選択できます。それでも開けない場合は、ダウンロードまたはクローンしたリポジトリの [`scripts/fix-mac-gatekeeper.sh`](scripts/fix-mac-gatekeeper.sh) を確認して実行することもできます：
+
+   ```bash
+   ./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app
+   ```
+
+   このスクリプトはアプリの隔離属性を削除し、ローカルで再署名して署名の整合性を検証します。デフォルトでは ad-hoc 署名を使用し、**Apple の公証を取得することも、発行元の身元を検証することもありません**。実行前にスクリプトの内容を確認してください。
+
+アプリに使用状況のテレメトリーはありません。更新確認はユーザーが手動で開始し、HTTPS で更新情報を取得します。SSH セッションは指定されたサーバーに接続します。SSH 録画はローカルに保存され、端末出力に機密情報が含まれる場合があるため、適切に保管してください。
 
 ### 方法 2：ソースから実行
 

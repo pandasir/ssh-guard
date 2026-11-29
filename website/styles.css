@@ -236,6 +236,10 @@ ol {
   content: "";
 }
 
+.nav-label-short {
+  display: none;
+}
+
 .nav-actions {
   display: flex;
   flex: 0 0 auto;
@@ -2151,5 +2155,17 @@ html[lang="ko"] .feature-card h3 {
 @media (max-width: 359px) {
   .brand span {
     display: none;
+  }
+}
+
+@media (max-width: 374px) {
+  html[lang="en"] .main-nav .nav-label-full,
+  html[lang="ja"] .main-nav .nav-label-full {
+    display: none;
+  }
+
+  html[lang="en"] .main-nav .nav-label-short,
+  html[lang="ja"] .main-nav .nav-label-short {
+    display: inline;
   }
 }

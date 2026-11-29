@@ -16,6 +16,7 @@
     <meta name="theme-color" content="#070a0f" />
     <meta name="color-scheme" content="dark" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
     <meta property="og:url" content="https://pandasir.github.io/ssh-guard/" />
     <meta property="og:title" content="SSH-Guard · 把 SSH 的安全边界，收回本机" />
     <meta
@@ -43,24 +44,46 @@
     <script type="module" src="main.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#main">跳到主要内容</a>
+    <a class="skip-link" href="#main" data-i18n="a11y.skip">跳到主要内容</a>
 
     <header class="site-header" data-header>
       <div class="nav-shell">
-        <a class="brand" href="#top" aria-label="SSH-Guard 首页">
+        <a
+          class="brand"
+          href="#top"
+          aria-label="SSH-Guard 首页"
+          data-i18n-aria-label="a11y.brandHome"
+        >
           <img src="assets/icon.png" width="36" height="36" alt="" />
           <span>SSH-Guard</span>
         </a>
 
-        <nav class="main-nav" aria-label="主导航">
-          <a href="#security">安全模型</a>
-          <a href="#features">产品能力</a>
-          <a href="#fit">适用人群</a>
-          <a href="#download">下载</a>
-          <a href="#faq">FAQ</a>
+        <nav class="main-nav" aria-label="主导航" data-i18n-aria-label="a11y.mainNav">
+          <a href="#security" data-i18n="nav.security">安全模型</a>
+          <a href="#features" data-i18n="nav.features">产品能力</a>
+          <a href="#fit" data-i18n="nav.fit">适用人群</a>
+          <a href="#download" data-i18n="nav.download">下载</a>
+          <a href="#faq" data-i18n="nav.faq">FAQ</a>
         </nav>
 
         <div class="nav-actions">
+          <label class="language-select">
+            <span class="sr-only" data-i18n="a11y.language">切换语言</span>
+            <svg class="language-globe" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.2" />
+              <path d="M2.8 10h14.4M10 2.8c2 2 3 4.4 3 7.2s-1 5.2-3 7.2M10 2.8c-2 2-3 4.4-3 7.2s1 5.2 3 7.2" />
+            </svg>
+            <select
+              data-language-select
+              aria-label="切换语言"
+              data-i18n-aria-label="a11y.language"
+            >
+              <option value="zh" lang="zh-CN">中文</option>
+              <option value="en" lang="en">English</option>
+              <option value="ja" lang="ja">日本語</option>
+              <option value="ko" lang="ko">한국어</option>
+            </select>
+          </label>
           <a
             class="github-link"
             href="https://github.com/pandasir/ssh-guard"
@@ -83,6 +106,7 @@
             class="button button--small"
             href="https://github.com/pandasir/ssh-guard/releases/latest"
             data-primary-download
+            data-i18n="nav.downloadButton"
           >
             下载
           </a>
@@ -96,17 +120,17 @@
           <p class="eyebrow">
             <span class="version-label" data-version>v0.8.0</span>
             <span class="eyebrow-sep">·</span>
-            <span>macOS 13+ Apple Silicon / Windows 10/11 x64</span>
+            <span data-i18n="hero.platform">macOS 13+ Apple Silicon / Windows 10/11 x64</span>
             <span class="eyebrow-sep">·</span>
             <span>MIT</span>
           </p>
 
-          <h1 id="hero-title">
+          <h1 id="hero-title" data-i18n-html="hero.title">
             把 SSH 的安全边界，<br />
             <span>收回本机。</span>
           </h1>
 
-          <p class="hero-lede">
+          <p class="hero-lede" data-i18n="hero.lede">
             SSH-Guard 是一款 100% 离线、零信任的 SSH 原生桌面客户端。
             凭据只存在本机，主机指纹变更立即阻断，高危命令在按下回车前被拦下。
           </p>
@@ -135,20 +159,36 @@
               target="_blank"
               rel="noreferrer"
             >
-              查看源码
+              <span data-i18n="hero.viewSource">查看源码</span>
               <span aria-hidden="true">↗</span>
             </a>
           </div>
 
-          <p class="platform-note" data-platform-note>
+          <p class="platform-note" data-platform-note data-i18n="hero.platformNote">
             当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)
           </p>
 
-          <ul class="trust-strip" aria-label="产品信任信息">
-            <li><span class="status-dot status-dot--green"></span>数据只在本机</li>
-            <li><span class="status-dot"></span>无账号</li>
-            <li><span class="status-dot"></span>无遥测</li>
-            <li><span class="status-dot"></span>无后台联网</li>
+          <ul
+            class="trust-strip"
+            aria-label="产品信任信息"
+            data-i18n-aria-label="a11y.trust"
+          >
+            <li>
+              <span class="status-dot status-dot--green"></span>
+              <span data-i18n="hero.trustLocal">数据只在本机</span>
+            </li>
+            <li>
+              <span class="status-dot"></span>
+              <span data-i18n="hero.trustNoAccount">无账号</span>
+            </li>
+            <li>
+              <span class="status-dot"></span>
+              <span data-i18n="hero.trustNoTelemetry">无遥测</span>
+            </li>
+            <li>
+              <span class="status-dot"></span>
+              <span data-i18n="hero.trustNoBackground">无后台联网</span>
+            </li>
           </ul>
         </div>
 
@@ -158,7 +198,9 @@
               <span class="window-dots">
                 <i></i><i></i><i></i>
               </span>
-              <span class="window-title">SSH-Guard · 原生零信任 SSH 桌面端</span>
+              <span class="window-title" data-i18n="hero.windowTitle"
+                >SSH-Guard · 原生零信任 SSH 桌面端</span
+              >
               <span class="window-mode">LOCAL / NATIVE</span>
             </div>
             <picture>
@@ -169,14 +211,15 @@
                 width="2560"
                 height="1480"
                 alt="SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为两个本地终端标签和终端输出"
+                data-i18n-alt="hero.imageAlt"
                 fetchpriority="high"
                 decoding="async"
               />
             </picture>
           </div>
           <figcaption>
-            <span>原生工作区</span>
-            <span>Ghostty 终端 / 多标签 / 进程内直连</span>
+            <span data-i18n="hero.captionWorkspace">原生工作区</span>
+            <span data-i18n="hero.captionNative">Ghostty 终端 / 多标签 / 进程内直连</span>
           </figcaption>
         </figure>
       </section>
@@ -184,8 +227,8 @@
       <section class="section security-section" id="security" aria-labelledby="security-title">
         <div class="section-heading">
           <p class="section-kicker">01 / SECURITY MODEL</p>
-          <h2 id="security-title">三道防线，守在同一条会话上。</h2>
-          <p>
+          <h2 id="security-title" data-i18n="security.title">三道防线，守在同一条会话上。</h2>
+          <p data-i18n="security.intro">
             多数 SSH 客户端把风险留到连接之后。SSH-Guard 从解锁、握手到命令输入，
             把保护放在每一步之前。
           </p>
@@ -194,9 +237,9 @@
         <ol class="defense-flow">
           <li class="defense-card" data-reveal>
             <div class="step-marker" aria-hidden="true">01</div>
-            <p class="card-eyebrow">解锁时</p>
-            <h3>凭据只在本机</h3>
-            <p>
+            <p class="card-eyebrow" data-i18n="security.unlockEyebrow">解锁时</p>
+            <h3 data-i18n="security.unlockTitle">凭据只在本机</h3>
+            <p data-i18n="security.unlockBody">
               主密码只在内存中经 Argon2id 派生 KEK，永不落盘。每条主机密码、私钥与口令
               都使用独立 256-bit DEK + AES-256-GCM 信封加密；握手完成、手动锁定或超时后
               立即清零。
@@ -216,30 +259,32 @@
 
           <li class="defense-card" data-reveal>
             <div class="step-marker" aria-hidden="true">02</div>
-            <p class="card-eyebrow">连接时</p>
-            <h3>指纹变了，就断开</h3>
-            <p>
+            <p class="card-eyebrow" data-i18n="security.connectEyebrow">连接时</p>
+            <h3 data-i18n="security.connectTitle">指纹变了，就断开</h3>
+            <p data-i18n-html="security.connectBody">
               首次连接暂停握手，核对服务器 SHA-256 主机指纹。后续检测到指纹变更时立即
               阻断会话，并写入 <code>CRITICAL</code> 级 <code>MITM_ALERT</code> 审计记录。
             </p>
             <div class="ui-fragment tofu-fragment" aria-hidden="true">
               <div class="fragment-bar fragment-bar--danger">
-                <span>主机指纹已变更</span>
+                <span data-i18n="security.fingerprintChanged">主机指纹已变更</span>
                 <span class="pill pill--red">BLOCKED</span>
               </div>
               <div class="fragment-body">
                 <span class="fingerprint">SHA256:7d2b…f91c</span>
                 <span class="fingerprint fingerprint--muted">expected: 41ab…0e73</span>
-                <span class="audit-status">已写入 MITM_ALERT · CRITICAL</span>
+                <span class="audit-status" data-i18n="security.auditRecorded"
+                  >已写入 MITM_ALERT · CRITICAL</span
+                >
               </div>
             </div>
           </li>
 
           <li class="defense-card" data-reveal>
             <div class="step-marker" aria-hidden="true">03</div>
-            <p class="card-eyebrow">输入时</p>
-            <h3>按下回车前先拦下</h3>
-            <p>
+            <p class="card-eyebrow" data-i18n="security.inputEyebrow">输入时</p>
+            <h3 data-i18n="security.inputTitle">按下回车前先拦下</h3>
+            <p data-i18n-html="security.inputBody">
               终端输入层实时匹配高危命令。命中后发送 <code>Ctrl+C</code>，在终端内打印红色阻断横幅，
               并记录 <code>BLOCKED_CMD</code> 审计日志。内置 8 类规则，可按主机独立启用。
             </p>
@@ -254,15 +299,34 @@
                   <span class="guard-command" data-guard-command></span>
                   <span class="guard-cursor" aria-hidden="true"></span>
                 </p>
-                <p class="guard-banner" data-guard-banner hidden>
+                <p
+                  class="guard-banner"
+                  data-guard-banner
+                  data-i18n="security.guardBanner"
+                  hidden
+                >
                   [SSH-GUARD] 已阻断高危命令：递归删除根目录
                 </p>
                 <p class="guard-status" data-guard-status aria-live="polite"></p>
               </div>
               <div class="guard-actions">
-                <button class="mini-button" type="button" data-guard-run>执行示例</button>
-                <button class="mini-button mini-button--quiet" type="button" data-guard-reset>重置</button>
-                <span>模拟演示，不会执行任何命令</span>
+                <button
+                  class="mini-button"
+                  type="button"
+                  data-guard-run
+                  data-i18n="security.guardRun"
+                >
+                  执行示例
+                </button>
+                <button
+                  class="mini-button mini-button--quiet"
+                  type="button"
+                  data-guard-reset
+                  data-i18n="security.guardReset"
+                >
+                  重置
+                </button>
+                <span data-i18n="security.guardDisclaimer">模拟演示，不会执行任何命令</span>
               </div>
             </div>
           </li>
@@ -272,8 +336,8 @@
       <section class="section evidence-section" id="features" aria-labelledby="features-title">
         <div class="section-heading section-heading--wide">
           <p class="section-kicker">02 / NATIVE EVIDENCE</p>
-          <h2 id="features-title">原生的，能感觉到。</h2>
-          <p>
+          <h2 id="features-title" data-i18n="features.title">原生的，能感觉到。</h2>
+          <p data-i18n="features.intro">
             不套 WebView，不监听本机端口，不把凭据交给云端。
             界面、终端和会话都在一个原生进程里完成。
           </p>
@@ -290,13 +354,16 @@
                   width="2560"
                   height="1480"
                   alt="SSH-Guard 工作区展示主机侧边栏、多个终端标签和原生命令输出"
+                  data-i18n-alt="features.workspaceAlt"
                   loading="lazy"
                   decoding="async"
                 />
               </picture>
             </div>
             <div class="feature-card-footer">
-              <span>原生 Ghostty 终端 / 多标签 SSH / 进程内直连</span>
+              <span data-i18n="features.workspaceFooter"
+                >原生 Ghostty 终端 / 多标签 SSH / 进程内直连</span
+              >
               <span aria-hidden="true">LOCAL-FIRST</span>
             </div>
           </article>
@@ -310,8 +377,8 @@
               </svg>
             </div>
             <p class="card-eyebrow">VAULT</p>
-            <h3>每条凭据，独立信封</h3>
-            <p>
+            <h3 data-i18n="features.vaultTitle">每条凭据，独立信封</h3>
+            <p data-i18n="features.vaultBody">
               主机密码、私钥与口令分别使用独立 DEK 加密；主密码不落盘，锁定时 KEK 与会话一起清零。
             </p>
             <div class="key-chain" aria-hidden="true">
@@ -328,8 +395,8 @@
               </svg>
             </div>
             <p class="card-eyebrow">COMMAND GUARD</p>
-            <h3>灾难操作，先于回车</h3>
-            <p>
+            <h3 data-i18n="features.guardTitle">灾难操作，先于回车</h3>
+            <p data-i18n-html="features.guardBody">
               实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 8 类高危命令，命中即发送
               <code>Ctrl+C</code>。
             </p>
@@ -343,8 +410,8 @@
               </svg>
             </div>
             <p class="card-eyebrow">TOFU / MITM</p>
-            <h3>TOFU 不是弹窗装饰</h3>
-            <p>
+            <h3 data-i18n="features.tofuTitle">TOFU 不是弹窗装饰</h3>
+            <p data-i18n="features.tofuBody">
               首次核对 SHA-256 指纹，后续变更立即阻断。并发连接会排队确认，不会互相覆盖。
             </p>
           </article>
@@ -357,8 +424,8 @@
               </svg>
             </div>
             <p class="card-eyebrow">REPLAY</p>
-            <h3>录下来，也能流式看完</h3>
-            <p>
+            <h3 data-i18n="features.replayTitle">录下来，也能流式看完</h3>
+            <p data-i18n-html="features.replayBody">
               会话自动写入标准 asciinema v2 <code>.cast</code> 文件，内置播放器支持暂停与
               1x / 2x / 4x 倍速。
             </p>
@@ -372,8 +439,8 @@
               </svg>
             </div>
             <p class="card-eyebrow">LOCAL SHELL</p>
-            <h3>同一个主机，多个会话</h3>
-            <p>
+            <h3 data-i18n="features.localShellTitle">同一个主机，多个会话</h3>
+            <p data-i18n="features.localShellBody">
               多标签同时连接 SSH；也可不创建主机，直接打开多个本地登录 Shell。
             </p>
           </article>
@@ -387,48 +454,52 @@
               </svg>
             </div>
             <p class="card-eyebrow">NATIVE RUNTIME</p>
-            <h3>低内存不是口号</h3>
-            <p>
+            <h3 data-i18n="features.memoryTitle">低内存不是口号</h3>
+            <p data-i18n="features.memoryBody">
               原生渲染、懒加载终端引擎与 256 KiB 单标签回滚上限，配合默认 28 MiB 稳态内存预算。
             </p>
           </article>
         </div>
       </section>
 
-      <section class="local-first-statement" aria-label="本地优先架构声明">
-        <p>本地优先不是功能，<span>是架构。</span></p>
+      <section
+        class="local-first-statement"
+        aria-label="本地优先架构声明"
+        data-i18n-aria-label="a11y.localFirst"
+      >
+        <p data-i18n-html="statement.html">本地优先不是功能，<span>是架构。</span></p>
       </section>
 
       <section class="section fit-section" id="fit" aria-labelledby="fit-title">
         <div class="section-heading">
           <p class="section-kicker">03 / FIT</p>
-          <h2 id="fit-title">它适合把服务器当工作台的人。</h2>
-          <p>先把边界说清楚，再决定是否下载。</p>
+          <h2 id="fit-title" data-i18n="fit.title">它适合把服务器当工作台的人。</h2>
+          <p data-i18n="fit.intro">先把边界说清楚，再决定是否下载。</p>
         </div>
 
         <div class="fit-grid">
           <article class="fit-card fit-card--yes" data-reveal>
             <p class="fit-label">
               <span class="fit-mark" aria-hidden="true">+</span>
-              适合你，如果你：
+              <span data-i18n="fit.yesLabel">适合你，如果你：</span>
             </p>
             <ul>
-              <li>经常通过 SSH 进入生产或预发环境</li>
-              <li>在意凭据只留在这台电脑</li>
-              <li>想要原生终端与低内存常驻</li>
-              <li>接受开源工具，并愿意核对发布产物</li>
+              <li data-i18n="fit.yes1">经常通过 SSH 进入生产或预发环境</li>
+              <li data-i18n="fit.yes2">在意凭据只留在这台电脑</li>
+              <li data-i18n="fit.yes3">想要原生终端与低内存常驻</li>
+              <li data-i18n="fit.yes4">接受开源工具，并愿意核对发布产物</li>
             </ul>
           </article>
 
           <article class="fit-card fit-card--no" data-reveal>
             <p class="fit-label">
               <span class="fit-mark" aria-hidden="true">−</span>
-              暂时不适合你，如果你：
+              <span data-i18n="fit.noLabel">暂时不适合你，如果你：</span>
             </p>
             <ul>
-              <li>需要团队共享主机、SSO 或云端同步</li>
-              <li>需要 Linux 桌面端或 Intel Mac 版本</li>
-              <li>需要浏览器内或 Web 版 SSH 客户端</li>
+              <li data-i18n="fit.no1">需要团队共享主机、SSO 或云端同步</li>
+              <li data-i18n="fit.no2">需要 Linux 桌面端或 Intel Mac 版本</li>
+              <li data-i18n="fit.no3">需要浏览器内或 Web 版 SSH 客户端</li>
             </ul>
           </article>
         </div>
@@ -437,8 +508,8 @@
       <section class="section download-section" id="download" aria-labelledby="download-title">
         <div class="section-heading section-heading--wide">
           <p class="section-kicker">04 / DOWNLOAD</p>
-          <h2 id="download-title">从本机开始，不经过云端。</h2>
-          <p>
+          <h2 id="download-title" data-i18n="download.title">从本机开始，不经过云端。</h2>
+          <p data-i18n="download.intro">
             下载后创建一个只属于这台电脑的保险库。SSH-Guard 不会上传你的凭据、
             主机信息、审计记录或会话录像。
           </p>
@@ -447,21 +518,36 @@
         <div class="download-toolbar">
           <p class="release-meta" data-release-meta>
             <span class="status-dot status-dot--green"></span>
-            最新版 <strong data-release-version>v0.8.0</strong>
+            <span data-i18n="download.releaseLatest">最新版</span>
+            <strong data-release-version>v0.8.0</strong>
             <span class="release-sep">·</span>
-            <span data-platform-summary>正在识别当前平台…</span>
+            <span data-platform-summary data-i18n="download.platformSummary"
+              >正在识别当前平台…</span
+            >
           </p>
           <div class="toolbar-actions">
             <label class="platform-select">
-              <span>手动选择</span>
+              <span data-i18n="download.selectLabel">手动选择</span>
               <select data-platform-select>
-                <option value="auto">自动识别</option>
+                <option value="auto" data-i18n="download.auto">自动识别</option>
                 <option value="macos">macOS Apple Silicon</option>
-                <option value="windows-installer">Windows 安装版</option>
-                <option value="windows-portable">Windows 绿色版</option>
+                <option value="windows-installer" data-i18n="download.windowsInstaller"
+                  >Windows 安装版</option
+                >
+                <option value="windows-portable" data-i18n="download.windowsPortable"
+                  >Windows 绿色版</option
+                >
               </select>
             </label>
-            <button class="text-button" type="button" data-release-retry hidden>重试</button>
+            <button
+              class="text-button"
+              type="button"
+              data-release-retry
+              data-i18n="download.retry"
+              hidden
+            >
+              重试
+            </button>
           </div>
         </div>
 
@@ -480,13 +566,23 @@
                 <h3>macOS</h3>
                 <p>macOS 13+ · Apple Silicon</p>
               </div>
-              <span class="recommend-badge" data-recommend data-platform-choice="macos" hidden>推荐</span>
+              <span
+                class="recommend-badge"
+                data-recommend
+                data-platform-choice="macos"
+                data-i18n="download.recommend"
+                hidden
+                >推荐</span
+              >
             </div>
-            <p class="download-copy">原生 <code>.app</code> 安装镜像，内置签名 <code>libghostty-vt.dylib</code></p>
+            <p class="download-copy" data-i18n-html="download.macCardCopy">
+              原生 <code>.app</code> 安装镜像，内置签名 <code>libghostty-vt.dylib</code>
+            </p>
             <a
               class="button button--secondary button--full"
               href="https://github.com/pandasir/ssh-guard/releases/latest"
               data-download-link="macos"
+              data-i18n="download.downloadDmg"
             >
               下载 .dmg
             </a>
@@ -500,22 +596,26 @@
                 </svg>
               </span>
               <div>
-                <h3>Windows 安装版</h3>
+                <h3 data-i18n="download.windowsInstaller">Windows 安装版</h3>
                 <p>Windows 10 (1809+) / 11 · x64</p>
               </div>
               <span
                 class="recommend-badge"
                 data-recommend
                 data-platform-choice="windows-installer"
+                data-i18n="download.recommend"
                 hidden
                 >推荐</span
               >
             </div>
-            <p class="download-copy">NSIS 向导，含开始菜单快捷方式与卸载程序</p>
+            <p class="download-copy" data-i18n="download.windowsInstallerCopy">
+              NSIS 向导，含开始菜单快捷方式与卸载程序
+            </p>
             <a
               class="button button--secondary button--full"
               href="https://github.com/pandasir/ssh-guard/releases/latest"
               data-download-link="windows-installer"
+              data-i18n="download.downloadInstaller"
             >
               下载安装包
             </a>
@@ -529,35 +629,42 @@
                 </svg>
               </span>
               <div>
-                <h3>Windows 绿色版</h3>
+                <h3 data-i18n="download.windowsPortable">Windows 绿色版</h3>
                 <p>Windows 10 (1809+) / 11 · x64</p>
               </div>
               <span
                 class="recommend-badge"
                 data-recommend
                 data-platform-choice="windows-portable"
+                data-i18n="download.recommend"
                 hidden
                 >推荐</span
               >
             </div>
-            <p class="download-copy">
+            <p class="download-copy" data-i18n="download.windowsPortableCopy">
               100% 离线单文件，首次连接时校验并释放终端运行库
             </p>
             <a
               class="button button--secondary button--full"
               href="https://github.com/pandasir/ssh-guard/releases/latest"
               data-download-link="windows-portable"
+              data-i18n="download.downloadPortable"
             >
               下载便携版
             </a>
           </article>
         </div>
 
-        <div class="download-links" aria-label="下载与校验链接">
+        <div
+          class="download-links"
+          aria-label="下载与校验链接"
+          data-i18n-aria-label="a11y.downloadLinks"
+        >
           <a
             href="https://github.com/pandasir/ssh-guard/releases/latest"
             target="_blank"
             rel="noreferrer"
+            data-i18n="download.verifySums"
           >
             核对 SHA256SUMS.txt
           </a>
@@ -566,6 +673,7 @@
             href="https://github.com/pandasir/ssh-guard/releases"
             target="_blank"
             rel="noreferrer"
+            data-i18n="download.allReleases"
           >
             查看全部版本
           </a>
@@ -574,6 +682,7 @@
             href="https://github.com/pandasir/ssh-guard/blob/main/scripts/fix-mac-gatekeeper.sh"
             target="_blank"
             rel="noreferrer"
+            data-i18n="download.gatekeeperGuide"
           >
             macOS Gatekeeper 修复说明
           </a>
@@ -581,19 +690,21 @@
 
         <div class="install-notes">
           <div>
-            <p class="note-label">macOS 首次打开</p>
-            <p>
+            <p class="note-label" data-i18n="download.macFirstOpenLabel">macOS 首次打开</p>
+            <p data-i18n="download.macFirstOpenBody">
               若首次打开被 Gatekeeper 拦截，可使用仓库内脚本清除隔离属性并重新本地签名：
             </p>
             <pre><code>./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app</code></pre>
           </div>
           <div>
-            <p class="note-label">数据保存位置</p>
-            <p>
+            <p class="note-label" data-i18n="download.dataLocationLabel">数据保存位置</p>
+            <p data-i18n-html="download.dataLocationBody">
               macOS：<code>~/Library/Application Support/SSH-Guard</code><br />
               Windows：<code>%AppData%\SSH-Guard</code>
             </p>
-            <p>保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。</p>
+            <p data-i18n-html="download.dataPermissions">
+              保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。
+            </p>
           </div>
         </div>
       </section>
@@ -601,53 +712,53 @@
       <section class="section faq-section" id="faq" aria-labelledby="faq-title">
         <div class="section-heading">
           <p class="section-kicker">05 / FAQ</p>
-          <h2 id="faq-title">下载前，你可能想知道。</h2>
-          <p>没有账号系统，也没有“联系我们销售”。下面是具体行为。</p>
+          <h2 id="faq-title" data-i18n="faq.title">下载前，你可能想知道。</h2>
+          <p data-i18n="faq.intro">没有账号系统，也没有“联系我们销售”。下面是具体行为。</p>
         </div>
 
         <div class="faq-list">
           <details>
-            <summary>SSH-Guard 会把我的凭据上传吗？</summary>
-            <p>
+            <summary data-i18n="faq.q1">SSH-Guard 会把我的凭据上传吗？</summary>
+            <p data-i18n="faq.a1">
               不会。保险库、主机指纹、审计记录与会话录像都保存在本机数据目录。应用没有账号系统，也没有遥测。
             </p>
           </details>
           <details>
-            <summary>为什么应用和官网都不需要登录？</summary>
-            <p>
+            <summary data-i18n="faq.q2">为什么应用和官网都不需要登录？</summary>
+            <p data-i18n="faq.a2">
               SSH-Guard 是本地优先工具。没有云端保险库，就没有可被集中窃取的账号与主机清单。
             </p>
           </details>
           <details>
-            <summary>主机指纹变化时会怎样？</summary>
-            <p>
+            <summary data-i18n="faq.q3">主机指纹变化时会怎样？</summary>
+            <p data-i18n-html="faq.a3">
               会话会被立即阻断，不会继续握手；同时写入 <code>CRITICAL</code> 级
               <code>MITM_ALERT</code> 审计记录。只有当你在核对后明确重新信任新指纹，连接才会恢复。
             </p>
           </details>
           <details>
-            <summary>高危命令守卫会不会替代人工判断？</summary>
-            <p>
+            <summary data-i18n="faq.q4">高危命令守卫会不会替代人工判断？</summary>
+            <p data-i18n="faq.a4">
               不会。它拦截的是明确的灾难级模式，例如递归删除根目录、格式化磁盘、覆盖块设备。
               它降低误操作风险，但不能代替权限控制、变更流程或备份。
             </p>
           </details>
           <details>
-            <summary>更新会在后台联网吗？</summary>
-            <p>
+            <summary data-i18n="faq.q5">更新会在后台联网吗？</summary>
+            <p data-i18n="faq.a5">
               不会。只有你手动点击「检查更新」时才会访问 GitHub Releases，并通过内置 Ed25519 公钥验签。
             </p>
           </details>
           <details>
-            <summary>数据保存在哪里？</summary>
-            <p>
+            <summary data-i18n="faq.q6">数据保存在哪里？</summary>
+            <p data-i18n-html="faq.a6">
               macOS 默认在 <code>~/Library/Application Support/SSH-Guard</code>；Windows 默认在
               <code>%AppData%\SSH-Guard</code>。可在应用侧边栏点击「数据目录」直接定位。
             </p>
           </details>
           <details>
-            <summary>为什么 macOS 首次打开会提示无法验证开发者？</summary>
-            <p>
+            <summary data-i18n="faq.q7">为什么 macOS 首次打开会提示无法验证开发者？</summary>
+            <p data-i18n-html="faq.a7">
               当前开源构建未经过 Apple 公证。可先核对 <code>SHA256SUMS.txt</code>，再使用仓库内
               <code>scripts/fix-mac-gatekeeper.sh</code> 清除隔离属性并重新本地签名。
             </p>
@@ -662,10 +773,10 @@
           <img src="assets/icon.png" width="44" height="44" alt="" />
           <div>
             <strong>SSH-Guard</strong>
-            <p>本地优先的 SSH 原生桌面客户端。</p>
+            <p data-i18n="footer.tagline">本地优先的 SSH 原生桌面客户端。</p>
           </div>
         </div>
-        <nav aria-label="页脚导航">
+        <nav aria-label="页脚导航" data-i18n-aria-label="a11y.footerNav">
           <a href="https://github.com/pandasir/ssh-guard" target="_blank" rel="noreferrer">GitHub</a>
           <a
             href="https://github.com/pandasir/ssh-guard/releases"
@@ -696,12 +807,12 @@
       <div class="footer-meta">
         <span>Built in Go. No WebView. No app telemetry.</span>
         <span>© <span data-year>2026</span> SSH-Guard</span>
-        <span>网站使用无 Cookie 的 Cloudflare Web Analytics。</span>
+        <span data-i18n="footer.analytics">网站使用无 Cookie 的 Cloudflare Web Analytics。</span>
       </div>
     </footer>
 
     <noscript>
-      <div class="noscript-note">
+      <div class="noscript-note" data-i18n="noscript">
         未启用 JavaScript。自动平台识别和版本信息更新不可用，但所有下载会前往 GitHub
         Releases 最新版本页面。
       </div>

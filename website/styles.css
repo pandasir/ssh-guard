@@ -21,7 +21,9 @@
   --warning: #e5a93c;
 
   --font-sans: Geist, "IBM Plex Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans",
+    "Yu Gothic", "Noto Sans JP", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic",
+    sans-serif;
   --font-mono: "JetBrains Mono", SFMono-Regular, "Cascadia Code", ui-monospace, Menlo,
     Consolas, monospace;
 
@@ -130,6 +132,18 @@ ol {
   outline-offset: 3px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+  white-space: nowrap;
+}
+
 .skip-link {
   position: fixed;
   top: 12px;
@@ -195,6 +209,7 @@ ol {
 .main-nav a {
   position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   min-width: 44px;
   min-height: 44px;
   padding: 6px 0;
@@ -226,6 +241,81 @@ ol {
   flex: 0 0 auto;
   align-items: center;
   gap: 18px;
+}
+
+.language-select {
+  position: relative;
+  display: inline-flex;
+  min-height: 44px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.language-select:hover {
+  border-color: rgba(40, 54, 75, 0.72);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+}
+
+.language-select:focus-within {
+  border-color: rgba(77, 143, 248, 0.62);
+  box-shadow: 0 0 0 2px rgba(47, 115, 245, 0.16);
+  color: var(--text);
+}
+
+.language-globe {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.25;
+}
+
+.language-select select {
+  max-width: 84px;
+  padding: 0 14px 0 0;
+  border: 0;
+  appearance: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+}
+
+.language-select select:focus-visible {
+  outline: none;
+}
+
+.language-select select option {
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.language-select::after {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  pointer-events: none;
+  transform: translateY(-68%) rotate(45deg);
 }
 
 .github-link {
@@ -390,6 +480,30 @@ ol {
 
 .hero h1 span {
   color: var(--accent-soft);
+}
+
+html[lang="en"] .hero h1 {
+  font-size: clamp(2.75rem, 4.7vw, 4.3rem);
+}
+
+html[lang="ja"] .hero h1,
+html[lang="ko"] .hero h1 {
+  font-size: clamp(2.7rem, 4.5vw, 4.1rem);
+  letter-spacing: -0.035em;
+  line-height: 1.14;
+}
+
+html[lang="ja"] .section h2,
+html[lang="ko"] .section h2 {
+  letter-spacing: -0.032em;
+  line-height: 1.2;
+}
+
+html[lang="ko"] .hero h1,
+html[lang="ko"] .section h2,
+html[lang="ko"] .defense-card h3,
+html[lang="ko"] .feature-card h3 {
+  word-break: keep-all;
 }
 
 .hero-lede {
@@ -1642,8 +1756,16 @@ ol {
     font-size: clamp(2.8rem, 5.5vw, 4rem);
   }
 
+  .nav-shell {
+    gap: 12px;
+  }
+
   .main-nav {
-    gap: 20px;
+    gap: 10px;
+  }
+
+  .nav-actions {
+    gap: 12px;
   }
 
   .defense-flow {
@@ -1832,6 +1954,35 @@ ol {
     display: none;
   }
 
+  .nav-actions {
+    gap: 8px;
+  }
+
+  .language-select {
+    min-height: 40px;
+    padding: 0 4px;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .language-globe {
+    width: 13px;
+    height: 13px;
+  }
+
+  .language-select select {
+    max-width: 66px;
+    padding-right: 12px;
+  }
+
+  .language-select::after {
+    right: 6px;
+  }
+
+  .nav-actions .button--small {
+    padding: 0 13px;
+  }
+
   .hero {
     padding-top: 38px;
   }
@@ -1860,6 +2011,17 @@ ol {
   .trust-strip {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .trust-strip li {
+    align-items: flex-start;
+    white-space: normal;
+    line-height: 1.5;
+  }
+
+  .trust-strip .status-dot {
+    flex: 0 0 auto;
+    margin-top: 0.55em;
   }
 
   .window-bar {
@@ -1981,5 +2143,11 @@ ol {
   .footer-meta {
     flex-direction: column;
     gap: 6px;
+  }
+}
+
+@media (max-width: 359px) {
+  .brand span {
+    display: none;
   }
 }

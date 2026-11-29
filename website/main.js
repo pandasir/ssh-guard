@@ -9,6 +9,13 @@ import {
   isTrustedReleaseUrl,
   resolveReleaseLinks,
 } from "./lib/release.mjs";
+import {
+  LOCALE_META,
+  LOCALE_STORAGE_KEY,
+  normalizeLocale,
+  resolveLocale,
+  t,
+} from "./lib/i18n.mjs";
 
 const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 const command = "rm -rf /";
@@ -18,8 +25,10 @@ let platformOverride = "auto";
 let latestRelease = null;
 let latestLinks = {};
 let releaseLoading = false;
+let releaseFailed = false;
 let guardRunning = false;
 let guardTimers = [];
+let locale = "zh";
 
 const elements = {
   primaryDownloads: document.querySelectorAll("[data-primary-download]"),
@@ -34,6 +43,7 @@ const elements = {
   recommendBadges: document.querySelectorAll("[data-recommend]"),
   releaseRetry: document.querySelector("[data-release-retry]"),
   releaseMeta: document.querySelector("[data-release-meta]"),
+  languageSelect: document.querySelector("[data-language-select]"),
   guardDemo: document.querySelector("[data-guard-demo]"),
   guardScreen: document.querySelector("[data-guard-screen]"),
   guardCommand: document.querySelector("[data-guard-command]"),
@@ -46,6 +56,117 @@ const elements = {
 
 function prefersReducedMotion() {
   return reduceMotionQuery.matches;
+}
+
+function readStoredLocale() {
+  try {
+    return window.localStorage.getItem(LOCALE_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function storeLocale(nextLocale) {
+  try {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, nextLocale);
+  } catch {
+    // Language switching still works when storage is unavailable.
+  }
+}
+
+function detectInitialLocale() {
+  return resolveLocale({
+    search: window.location.search,
+    stored: readStoredLocale(),
+    languages:
+      navigator.languages?.length > 0
+        ? navigator.languages
+        : [navigator.language || ""],
+  });
+}
+
+function updateLocaleUrl(nextLocale) {
+  const url = new URL(window.location.href);
+  if (nextLocale === "zh") {
+    url.searchParams.delete("lang");
+  } else {
+    url.searchParams.set("lang", nextLocale);
+  }
+  window.history.replaceState(window.history.state, "", url);
+}
+
+function applyDocumentCopy() {
+  const meta = LOCALE_META[locale];
+  document.documentElement.lang = meta.htmlLang;
+  document.documentElement.dataset.locale = locale;
+  document.title = t(locale, "meta.title");
+
+  const description = document.querySelector('meta[name="description"]');
+  const ogTitle = document.querySelector('meta[property="og:title"]');
+  const ogDescription = document.querySelector('meta[property="og:description"]');
+  const ogLocale = document.querySelector('meta[property="og:locale"]');
+
+  if (description) description.setAttribute("content", t(locale, "meta.description"));
+  if (ogTitle) ogTitle.setAttribute("content", t(locale, "meta.ogTitle"));
+  if (ogDescription) {
+    ogDescription.setAttribute("content", t(locale, "meta.ogDescription"));
+  }
+  if (ogLocale) ogLocale.setAttribute("content", meta.ogLocale);
+}
+
+function applyTranslations() {
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    const key = node.getAttribute("data-i18n");
+    if (key) node.textContent = t(locale, key);
+  }
+  for (const node of document.querySelectorAll("[data-i18n-html]")) {
+    const key = node.getAttribute("data-i18n-html");
+    if (key) node.innerHTML = t(locale, key);
+  }
+  for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
+    const key = node.getAttribute("data-i18n-aria-label");
+    if (key) node.setAttribute("aria-label", t(locale, key));
+  }
+  for (const node of document.querySelectorAll("[data-i18n-alt]")) {
+    const key = node.getAttribute("data-i18n-alt");
+    if (key) node.setAttribute("alt", t(locale, key));
+  }
+}
+
+function applyReleaseErrorState() {
+  if (elements.releaseRetry) {
+    elements.releaseRetry.hidden = !releaseFailed;
+    elements.releaseRetry.title = releaseFailed
+      ? t(locale, "download.releaseErrorRetry")
+      : "";
+  }
+  if (elements.releaseMeta) {
+    if (releaseFailed) {
+      elements.releaseMeta.title = t(locale, "download.releaseErrorMeta");
+    } else {
+      elements.releaseMeta.removeAttribute("title");
+    }
+  }
+}
+
+function applyLocale(nextLocale, { persist = false, updateUrl = false } = {}) {
+  const normalized = normalizeLocale(nextLocale) || "zh";
+  locale = normalized;
+  if (persist) storeLocale(normalized);
+  if (updateUrl) updateLocaleUrl(normalized);
+
+  if (elements.languageSelect) elements.languageSelect.value = normalized;
+  applyDocumentCopy();
+  applyTranslations();
+  applyPlatformState();
+  applyReleaseErrorState();
+  resetGuardDemo();
+}
+
+function setLocale(nextLocale) {
+  const normalized = normalizeLocale(nextLocale);
+  if (!normalized || normalized === locale) return;
+  applyLocale(normalized, { persist: true, updateUrl: true });
 }
 
 function setHref(element, href) {
@@ -72,7 +193,7 @@ function applyDownloadLinks() {
 }
 
 function applyPlatformState() {
-  const copy = platformCopy(detectedPlatform, platformOverride);
+  const copy = platformCopy(detectedPlatform, platformOverride, locale);
   if (elements.platformSummary) elements.platformSummary.textContent = copy.summary;
   if (elements.platformNote) elements.platformNote.textContent = copy.note;
   if (elements.platformBanner) elements.platformBanner.textContent = copy.banner;
@@ -81,6 +202,7 @@ function applyPlatformState() {
     detectedPlatform,
     platformOverride,
     Boolean(latestRelease),
+    locale,
   );
   const primaryHref =
     action.kind && !action.useReleasePage
@@ -151,21 +273,12 @@ async function loadLatestRelease() {
     latestLinks = resolveReleaseLinks(latestRelease);
     updateVersionLabels(latestRelease.tagName);
     applyDownloadLinks();
+    releaseFailed = false;
     applyPlatformState();
-    if (elements.releaseMeta) {
-      elements.releaseMeta.removeAttribute("title");
-    }
-    if (elements.releaseRetry) {
-      elements.releaseRetry.removeAttribute("title");
-    }
+    applyReleaseErrorState();
   } catch {
-    if (elements.releaseRetry) {
-      elements.releaseRetry.hidden = false;
-      elements.releaseRetry.title = "无法获取最新版本信息，重试不会影响现有下载链接";
-    }
-    if (elements.releaseMeta) {
-      elements.releaseMeta.title = "无法获取最新版本信息；下载仍会前往 GitHub Releases。";
-    }
+    releaseFailed = true;
+    applyReleaseErrorState();
   } finally {
     window.clearTimeout(timeout);
     releaseLoading = false;
@@ -191,19 +304,19 @@ function resetGuardDemo() {
   if (elements.guardScreen) elements.guardScreen.classList.remove("is-blocked");
   if (elements.guardRun) {
     elements.guardRun.disabled = false;
-    elements.guardRun.textContent = "执行示例";
+    elements.guardRun.textContent = t(locale, "security.guardRun");
   }
 }
 
 function finishGuardDemo() {
   if (!elements.guardBanner || !elements.guardStatus) return;
   elements.guardBanner.hidden = false;
-  elements.guardStatus.textContent = "已发送 Ctrl+C · 已记录 BLOCKED_CMD";
+  elements.guardStatus.textContent = t(locale, "security.guardStatusBlocked");
   elements.guardScreen?.classList.add("is-blocked");
   guardRunning = false;
   if (elements.guardRun) {
     elements.guardRun.disabled = false;
-    elements.guardRun.textContent = "再次演示";
+    elements.guardRun.textContent = t(locale, "security.guardRunAgain");
   }
 }
 
@@ -229,7 +342,7 @@ function runGuardDemo() {
   guardRunning = true;
   if (elements.guardRun) {
     elements.guardRun.disabled = true;
-    elements.guardRun.textContent = "匹配中…";
+    elements.guardRun.textContent = t(locale, "security.guardStatusRunning");
   }
   typeGuardCommand(0);
 }
@@ -306,6 +419,9 @@ function setupFaqEscape() {
 }
 
 function bindEvents() {
+  elements.languageSelect?.addEventListener("change", (event) => {
+    setLocale(event.target.value);
+  });
   elements.platformSelect?.addEventListener("change", (event) => {
     platformOverride = event.target.value;
     applyPlatformState();
@@ -317,12 +433,12 @@ function bindEvents() {
 
 function init() {
   if (elements.year) elements.year.textContent = String(new Date().getFullYear());
+  locale = detectInitialLocale();
   bindEvents();
+  applyLocale(locale);
   setupRevealAnimations();
   setupSectionNavigation();
   setupFaqEscape();
-  resetGuardDemo();
-  applyPlatformState();
 
   detectVisitorPlatform();
   loadLatestRelease();

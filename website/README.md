@@ -1,16 +1,17 @@
 # SSH-Guard Homepage
 
-The public Chinese-first product homepage for SSH-Guard. It is a no-build static site: open `index.html` from a local HTTP server, and deploy the `website/` directory directly.
+The public product homepage for SSH-Guard, available in Chinese, English, Japanese, and Korean. It is a no-build static site: open `index.html` from a local HTTP server, and deploy the `website/` directory directly.
 
 ## Files
 
 - `index.html`: page structure and locked product copy.
 - `styles.css`: design tokens, responsive layout, and reduced-motion rules.
-- `boot.js`: marks `<html>` with `.js` synchronously before paint without inline scripts.
-- `main.js`: platform selection, latest-release lookup, section navigation, and the static command-guard demo.
+- `boot.js`: marks `<html>` with `.js` and applies a stored/query locale before paint without inline scripts.
+- `main.js`: locale switching, platform selection, latest-release lookup, section navigation, and the static command-guard demo.
 - `lib/platform.mjs`: pure platform-detection and primary-action helpers.
 - `lib/release.mjs`: pure GitHub release normalization and asset matching.
-- `tests/`: Node built-in tests for the two pure modules.
+- `lib/i18n.mjs`: locale normalization, browser-preference resolution, and all four copy catalogs.
+- `tests/`: Node built-in tests for the pure modules and translation-key coverage.
 - `assets/`: product icon and the seeded desktop workspace screenshot.
 - `favicon.ico`: root favicon fallback for browsers that request it directly.
 
@@ -24,11 +25,34 @@ python3 -m http.server 8080 --directory website
 
 Open `http://127.0.0.1:8080/`. If port 8080 is occupied, use another port and keep the `--directory website` flag.
 
+Open a specific language directly:
+
+```text
+http://127.0.0.1:8080/?lang=en
+http://127.0.0.1:8080/?lang=ja
+http://127.0.0.1:8080/?lang=ko
+```
+
 Run the pure-function tests with:
 
 ```bash
 node --test website/tests/*.test.mjs
 ```
+
+## Localization behavior
+
+The page supports `zh`, `en`, `ja`, and `ko`. The initial locale is resolved in this order:
+
+1. `?lang=` query parameter
+2. `ssh-guard.locale` in `localStorage`
+3. The first matching browser language from `navigator.languages`
+4. Chinese
+
+Changing the selector updates the page without a reload, stores the preference locally, and uses `history.replaceState` to add `?lang=en`, `?lang=ja`, or `?lang=ko` to the URL. Chinese removes the `lang` parameter.
+
+Each visible string is marked with `data-i18n`, `data-i18n-html`, `data-i18n-aria-label`, or `data-i18n-alt`. Keep the Chinese fallback in `index.html` so the page remains complete without JavaScript. When adding or editing copy, update all four catalogs in `lib/i18n.mjs`; the test suite fails if a locale is missing a key or if `index.html` references an unknown key.
+
+The translation catalogs are served with the site. Language selection makes no extra network request and sets no cookie.
 
 ## Download behavior
 
@@ -105,9 +129,9 @@ The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom do
 - Recheck every product claim against the README, OpenSpec specs, and shipped app behavior.
 - Re-capture the workspace screenshot after any material desktop UI redesign.
 - Run `node --test website/tests/*.test.mjs`.
-- Preview at 375, 768, 1120, and 1440 CSS pixels; confirm no horizontal page scroll, clipped headings, or hidden download action.
+- Preview Chinese, English, Japanese, and Korean at 375, 768, 1120, and 1440 CSS pixels; confirm no horizontal page scroll, clipped headings, or hidden download action.
 - Verify keyboard focus, reduced-motion behavior, and the no-JavaScript download fallback.
 
 ## Privacy boundary
 
-The only outbound request made by the site is the public GitHub latest-release lookup. The release request sends no SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies.
+The only outbound request made by the site is the public GitHub latest-release lookup. The release request sends no SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies. The selected language is stored only in local browser storage.

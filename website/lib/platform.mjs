@@ -1,3 +1,5 @@
+import { normalizeLocale, t } from "./i18n.mjs";
+
 const MOBILE_PATTERN = /iPhone|iPad|iPod|Android|Mobile|Windows Phone/i;
 const WINDOWS_PATTERN = /Windows/i;
 const MAC_PATTERN = /Macintosh|Mac OS X|MacIntel|macOS/i;
@@ -118,35 +120,47 @@ export function downloadKindForOverride(override) {
   return null;
 }
 
-export function primaryActionFor(platform, override = "auto", hasLatestRelease = true) {
+export function primaryActionFor(
+  platform,
+  override = "auto",
+  hasLatestRelease = true,
+  locale = "zh",
+) {
+  const lang = normalizeLocale(locale) || "zh";
   const overrideKind = downloadKindForOverride(override);
   const kind = overrideKind || platform.downloadKind;
 
   if (!kind) {
     return {
       kind: null,
-      label: "查看全部版本",
+      label: t(lang, "platform.downloadAll"),
       useReleasePage: true,
     };
   }
 
   return {
     kind,
-    label: kind === "macos" ? "下载 macOS 版" : "下载 Windows 版",
+    label: t(
+      lang,
+      kind === "macos" ? "platform.downloadMac" : "platform.downloadWindows",
+    ),
     useReleasePage: !hasLatestRelease,
   };
 }
 
-export function platformCopy(platform, override = "auto") {
+export function platformCopy(platform, override = "auto", locale = "zh") {
+  const lang = normalizeLocale(locale) || "zh";
+  const tr = (key) => t(lang, key);
+
   if (downloadKindForOverride(override)) {
     return {
       summary:
         override === "macos"
-          ? "手动选择：macOS Apple Silicon"
+          ? tr("platform.overrideMac")
           : override === "windows-portable"
-            ? "手动选择：Windows 绿色版"
-            : "手动选择：Windows 安装版",
-      note: "当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)",
+            ? tr("platform.overrideWindowsPortable")
+            : tr("platform.overrideWindowsInstaller"),
+      note: tr("platform.supportedNote"),
       banner: "",
     };
   }
@@ -154,47 +168,47 @@ export function platformCopy(platform, override = "auto") {
   switch (platform.reason) {
     case "linux":
       return {
-        summary: "已识别：Linux（暂不支持）",
-        note: "当前版本暂不支持 Linux 桌面端，可前往 GitHub Releases 查看全部产物。",
-        banner: "当前版本暂不支持 Linux 桌面端，可前往 GitHub Releases 查看全部产物。",
+        summary: tr("platform.linuxSummary"),
+        note: tr("platform.linuxNote"),
+        banner: tr("platform.linuxNote"),
       };
     case "macos-intel":
       return {
-        summary: "已识别：Intel Mac（暂不支持）",
-        note: "当前版本暂不支持 Intel Mac，可前往 GitHub Releases 查看全部产物。",
-        banner: "当前版本暂不支持 Intel Mac，可前往 GitHub Releases 查看全部产物。",
+        summary: tr("platform.macIntelSummary"),
+        note: tr("platform.macIntelNote"),
+        banner: tr("platform.macIntelNote"),
       };
     case "macos-unknown":
       return {
-        summary: "macOS：无法确认芯片架构",
-        note: "无法确认 Mac 芯片架构，请选择 Apple Silicon 版本；Intel Mac 暂不支持。",
-        banner: "无法确认这台 Mac 的芯片架构。请选择 Apple Silicon 版本；Intel Mac 暂不支持。",
+        summary: tr("platform.macUnknownSummary"),
+        note: tr("platform.macUnknownNote"),
+        banner: tr("platform.macUnknownNote"),
       };
     case "windows-arm64":
       return {
-        summary: "已识别：Windows ARM64（暂不支持）",
-        note: "当前版本仅支持 Windows x64，可前往 GitHub Releases 查看全部产物。",
-        banner: "当前版本仅支持 Windows x64，可前往 GitHub Releases 查看全部产物。",
+        summary: tr("platform.windowsArmSummary"),
+        note: tr("platform.windowsArmNote"),
+        banner: tr("platform.windowsArmNote"),
       };
     case "mobile":
       return {
-        summary: "已识别：移动设备",
-        note: "请在 macOS 或 Windows 电脑上打开本页下载桌面端。",
-        banner: "请在 macOS 或 Windows 电脑上打开本页下载桌面端。",
+        summary: tr("platform.mobileSummary"),
+        note: tr("platform.mobileNote"),
+        banner: tr("platform.mobileNote"),
       };
     case "unknown":
       return {
-        summary: "无法自动识别当前平台",
-        note: "请选择下方对应平台下载，或前往 GitHub Releases 查看全部产物。",
-        banner: "无法自动识别当前平台。请选择下方对应平台下载，或前往 GitHub Releases 查看全部产物。",
+        summary: tr("platform.unknownSummary"),
+        note: tr("platform.unknownNote"),
+        banner: tr("platform.unknownNote"),
       };
     default:
       return {
         summary:
           platform.id === "macos-arm64"
-            ? "已识别：macOS Apple Silicon"
-            : "已识别：Windows x64",
-        note: "当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)",
+            ? tr("platform.macArmSummary")
+            : tr("platform.windowsX64Summary"),
+        note: tr("platform.supportedNote"),
         banner: "",
       };
   }

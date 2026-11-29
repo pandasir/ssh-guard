@@ -1,0 +1,91 @@
+export const LATEST_RELEASE_API =
+  "https://api.github.com/repos/pandasir/ssh-guard/releases/latest";
+export const RELEASES_URL = "https://github.com/pandasir/ssh-guard/releases";
+export const LATEST_RELEASE_PAGE = `${RELEASES_URL}/latest`;
+
+export const RELEASE_ASSET_NAMES = {
+  macos: "SSH-Guard-macOS-arm64.dmg",
+  "windows-installer": "SSH-Guard-Windows-amd64-installer.exe",
+  "windows-portable": "SSH-Guard-Windows-amd64-portable.exe",
+};
+
+const SUFFIX_PATTERNS = {
+  macos: /macos[-_. ]?arm64.*\.dmg$/i,
+  "windows-installer": /windows[-_. ]?(?:amd64|x64).*installer\.exe$/i,
+  "windows-portable": /windows[-_. ]?(?:amd64|x64).*portable\.exe$/i,
+};
+
+export function normalizeRelease(input) {
+  if (!input || typeof input !== "object") {
+    throw new Error("Release metadata is not an object");
+  }
+  const tagName = typeof input.tag_name === "string" ? input.tag_name.trim() : "";
+  const assets = Array.isArray(input.assets)
+    ? input.assets.filter(
+        (asset) =>
+          asset &&
+          typeof asset.name === "string" &&
+          typeof asset.browser_download_url === "string",
+      )
+    : [];
+  if (!tagName) {
+    throw new Error("Release metadata is missing tag_name");
+  }
+  return {
+    tagName: tagName.startsWith("v") ? tagName : `v${tagName}`,
+    pageUrl:
+      typeof input.html_url === "string" && input.html_url
+        ? input.html_url
+        : LATEST_RELEASE_PAGE,
+    assets,
+  };
+}
+
+export function selectReleaseAsset(release, kind) {
+  const exactName = RELEASE_ASSET_NAMES[kind];
+  const suffix = SUFFIX_PATTERNS[kind];
+  if (!exactName || !suffix || !release || !Array.isArray(release.assets)) {
+    return null;
+  }
+
+  const exact = release.assets.find((asset) => asset.name === exactName);
+  if (exact) return exact;
+
+  return (
+    release.assets.find((asset) => suffix.test(asset.name)) ||
+    release.assets.find(
+      (asset) =>
+        asset.name.toLowerCase().endsWith(exactName.toLowerCase()) &&
+        asset.browser_download_url,
+    ) ||
+    null
+  );
+}
+
+export function resolveReleaseLinks(release) {
+  const links = {};
+  for (const kind of Object.keys(RELEASE_ASSET_NAMES)) {
+    links[kind] = selectReleaseAsset(release, kind)?.browser_download_url || null;
+  }
+  return links;
+}
+
+export async function fetchLatestRelease(fetchImpl = globalThis.fetch, signal) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Fetch is unavailable");
+  }
+  const response = await fetchImpl(LATEST_RELEASE_API, {
+    headers: { Accept: "application/vnd.github+json" },
+    signal,
+  });
+  if (!response || !response.ok) {
+    throw new Error(`GitHub release lookup failed (${response?.status || "unknown"})`);
+  }
+  return normalizeRelease(await response.json());
+}
+
+export function formatVersion(tagName) {
+  const text = String(tagName || "").trim();
+  if (!text) return "";
+  return text.startsWith("v") ? text : `v${text}`;
+}

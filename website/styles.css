@@ -1829,7 +1829,7 @@ html[lang="ko"] .feature-card h3 {
   .main-nav {
     grid-column: 1 / -1;
     grid-row: 2;
-    gap: 4px;
+    gap: 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -1839,8 +1839,9 @@ html[lang="ko"] .feature-card h3 {
   }
 
   .main-nav a {
-    padding: 7px 10px;
+    padding: 7px 5px;
     border-radius: 6px;
+    font-size: 12px;
     white-space: nowrap;
   }
 

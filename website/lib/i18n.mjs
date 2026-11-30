@@ -100,6 +100,9 @@ const MESSAGES = {
     "features.memoryTitle": "低内存不是口号",
     "features.memoryBody":
       "原生渲染、懒加载终端引擎与 256 KiB 单标签回滚上限，配合默认 28 MiB 稳态内存预算。",
+    "features.sftpTitle": "右侧抽屉，随手传文件",
+    "features.sftpBody":
+      "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持面包屑直达、过滤排序、拖放上传、新建目录与安全重命名。",
     "statement.html": "本地优先不是功能，<span>是架构。</span>",
     "statement.main": "本地优先不是功能，",
     "statement.accent": "是架构。",
@@ -293,6 +296,9 @@ const MESSAGES = {
     "features.memoryTitle": "Low memory is not a slogan",
     "features.memoryBody":
       "Native rendering, a lazy-loaded terminal engine, a 256 KiB scrollback cap per tab, and a default 28 MiB steady-state memory budget.",
+    "features.sftpTitle": "Right-side SFTP drawer, always at hand",
+    "features.sftpBody":
+      "Reuse the active SSH session in a resizable side drawer with breadcrumbs, instant filtering, drag-and-drop uploads, new folders, and safe rename.",
     "statement.html":
       "Local-first is not a feature. <span>It's the architecture.</span>",
     "statement.main": "Local-first is not a feature.",
@@ -492,6 +498,9 @@ const MESSAGES = {
     "features.memoryTitle": "低メモリはスローガンではない",
     "features.memoryBody":
       "ネイティブ描画、遅延読み込みのターミナルエンジン、タブあたり 256 KiB のスクロールバック上限、既定 28 MiB の定常メモリ予算。",
+    "features.sftpTitle": "右側 SFTP ドロワーでそのまま転送",
+    "features.sftpBody":
+      "既存の SSH 接続を再利用し、幅調整可能なドロワーでパンくず移動、絞り込み、ドラッグ＆ドロップ転送、フォルダ作成と安全な名前変更を行えます。",
     "statement.html":
       "ローカルファーストは機能ではなく、<span>アーキテクチャです。</span>",
     "statement.main": "ローカルファーストは機能ではなく、",
@@ -693,6 +702,9 @@ const MESSAGES = {
     "features.memoryTitle": "낮은 메모리는 구호가 아닙니다",
     "features.memoryBody":
       "네이티브 렌더링, 지연 로드 터미널 엔진, 탭당 256 KiB 스크롤백 상한, 기본 28 MiB 정상 상태 메모리 예산.",
+    "features.sftpTitle": "오른쪽 SFTP 드로어로 바로 전송",
+    "features.sftpBody":
+      "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 브레드크럼 이동, 실시간 필터, 드래그 앤 드롭 업로드, 새 폴더 및 안전한 이름 변경을 지원합니다.",
     "statement.html":
       "로컬 우선은 기능이 아니라 <span>아키텍처입니다.</span>",
     "statement.main": "로컬 우선은 기능이 아니라",

@@ -220,6 +220,14 @@ func (p *sftpProtocol) remove(name string) error {
 	return p.status(&sshfx.RemovePacket{Path: name})
 }
 
+func (p *sftpProtocol) mkdir(name string) error {
+	return p.status(&sshfx.MkdirPacket{Path: name})
+}
+
+func (p *sftpProtocol) rename(oldPath, newPath string) error {
+	return p.status(&sshfx.RenamePacket{OldPath: oldPath, NewPath: newPath})
+}
+
 func (p *sftpProtocol) publish(staging, target string, overwrite bool) error {
 	if overwrite {
 		return p.status(&openssh.POSIXRenameExtendedPacket{OldPath: staging, NewPath: target})

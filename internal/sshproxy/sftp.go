@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -232,4 +233,67 @@ func (s *LiveSession) ListRemoteFiles(ctx context.Context, dir string) (result R
 
 func validRemoteName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
+}
+
+// ValidateRemoteEntryName checks a user-entered single-segment remote file or
+// directory name before sending any SFTP request.
+func ValidateRemoteEntryName(name string) error {
+	if !validRemoteName(name) {
+		return errors.New("名称不能为空，且不能为 .、.. 或包含 /")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return errors.New("名称不能包含控制字符")
+		}
+	}
+	return nil
+}
+
+func (s *LiveSession) CreateRemoteDir(ctx context.Context, dir, name string) (string, error) {
+	if err := ValidateRemoteEntryName(name); err != nil {
+		return "", err
+	}
+	target, err := RemoteFilePath(dir, name)
+	if err != nil {
+		return "", err
+	}
+	err = s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+		return access.client.mkdir(target)
+	})
+	if err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (s *LiveSession) RenameRemoteEntry(ctx context.Context, dir, oldName, newName string) (string, error) {
+	if err := ValidateRemoteEntryName(oldName); err != nil {
+		return "", err
+	}
+	if err := ValidateRemoteEntryName(newName); err != nil {
+		return "", err
+	}
+	if oldName == newName {
+		return "", errors.New("新名称与原名称相同")
+	}
+	oldPath, err := RemoteFilePath(dir, oldName)
+	if err != nil {
+		return "", err
+	}
+	newPath, err := RemoteFilePath(dir, newName)
+	if err != nil {
+		return "", err
+	}
+	err = s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+		if _, statErr := access.client.lstat(newPath); statErr == nil {
+			return fmt.Errorf("目标 %q 已存在，无法覆盖重命名: %w", newName, fs.ErrExist)
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return statErr
+		}
+		return access.client.rename(oldPath, newPath)
+	})
+	if err != nil {
+		return "", err
+	}
+	return newPath, nil
 }

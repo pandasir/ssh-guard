@@ -105,6 +105,7 @@ type App struct {
 	nextLocalSeq  int
 	termFontSize  float32
 	sidebarHidden bool
+	sftpSplitPct  float32
 	aboutOpen     bool
 	update        updateState
 

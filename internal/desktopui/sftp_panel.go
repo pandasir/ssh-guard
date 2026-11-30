@@ -5,27 +5,89 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"ssh-guard/internal/sshproxy"
 )
 
+const defaultSFTPSplitPct float32 = 68
+
+type sftpSortField uint8
+
+const (
+	sftpSortName sftpSortField = iota
+	sftpSortSize
+	sftpSortModTime
+)
+
+type activeTransfer struct {
+	upload     bool
+	fileName   string
+	copied     int64
+	total      int64
+	cancelling bool
+}
+
+type pathSegment struct {
+	label    string
+	fullPath string
+}
+
 type remoteFilePanel struct {
-	live    *sshproxy.LiveSession
-	list    sshproxy.RemoteDirectory
-	page    int
-	busy    bool
-	cancel  context.CancelFunc
-	pending *fileTransfer
-	status  string
-	failed  bool
+	live         *sshproxy.LiveSession
+	list         sshproxy.RemoteDirectory
+	listGen      uint64
+	homeDir      string
+	listState    ui.ListState
+	selectedName string
+
+	// Path bar edit state
+	editingPath bool
+	pathDraft   string
+
+	// In-memory filter, hidden toggle, and sort cache
+	filterQuery   string
+	filterFocused bool
+	showHidden    bool
+	sortBy        sftpSortField
+	sortDesc      bool
+	visible       []fs.FileInfo
+	cacheReady    bool
+	cacheGen      uint64
+	cacheQuery    string
+	cacheHidden   bool
+	cacheSort     sftpSortField
+	cacheDesc     bool
+
+	// Operation & transfer state
+	busy        bool
+	cancel      context.CancelFunc
+	pending     *fileTransfer
+	pendingOpen bool
+	transfer    *activeTransfer
+	status      string
+	failed      bool
+
+	// Context menu & modal dialogs
+	contextMenuOpen  bool
+	contextMenuEntry fs.FileInfo
+	newFolderOpen    bool
+	newFolderName    string
+	newFolderErr     string
+	renameOpen       bool
+	renameOldName    string
+	renameNewName    string
+	renameErr        string
 }
 
 type fileTransfer struct {
@@ -33,6 +95,173 @@ type fileTransfer struct {
 	overwrite bool
 	local     string
 	remote    string
+}
+
+func (p *remoteFilePanel) hasActiveInput() bool {
+	if p == nil {
+		return false
+	}
+	return p.editingPath || p.filterFocused || p.pending != nil || p.newFolderOpen || p.renameOpen
+}
+
+func (p *remoteFilePanel) visibleEntries() []fs.FileInfo {
+	if p == nil {
+		return nil
+	}
+	if p.cacheReady &&
+		p.cacheGen == p.listGen &&
+		p.cacheQuery == p.filterQuery &&
+		p.cacheHidden == p.showHidden &&
+		p.cacheSort == p.sortBy &&
+		p.cacheDesc == p.sortDesc {
+		return p.visible
+	}
+
+	q := strings.ToLower(strings.TrimSpace(p.filterQuery))
+	filtered := make([]fs.FileInfo, 0, len(p.list.Entries))
+	for _, entry := range p.list.Entries {
+		name := entry.Name()
+		if !p.showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(name), q) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+
+	slices.SortFunc(filtered, func(a, b fs.FileInfo) int {
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
+				return -1
+			}
+			return 1
+		}
+		var cmp int
+		switch p.sortBy {
+		case sftpSortSize:
+			if a.Size() < b.Size() {
+				cmp = -1
+			} else if a.Size() > b.Size() {
+				cmp = 1
+			}
+		case sftpSortModTime:
+			ta, tb := a.ModTime(), b.ModTime()
+			if ta.Before(tb) {
+				cmp = -1
+			} else if ta.After(tb) {
+				cmp = 1
+			}
+		default:
+			cmp = strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+		}
+		if cmp == 0 {
+			cmp = strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+		}
+		if cmp == 0 {
+			cmp = strings.Compare(a.Name(), b.Name())
+		}
+		if p.sortDesc {
+			return -cmp
+		}
+		return cmp
+	})
+
+	p.visible = filtered
+	p.cacheReady = true
+	p.cacheGen = p.listGen
+	p.cacheQuery = p.filterQuery
+	p.cacheHidden = p.showHidden
+	p.cacheSort = p.sortBy
+	p.cacheDesc = p.sortDesc
+	return p.visible
+}
+
+func formatByteSize(n int64) string {
+	if n < 0 {
+		return "--"
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit && exp < 3; v /= unit {
+		div *= unit
+		exp++
+	}
+	suffixes := [...]string{"KB", "MB", "GB", "TB"}
+	return fmt.Sprintf("%.1f %s", float64(n)/float64(div), suffixes[exp])
+}
+
+func posixPathSegments(raw string) []pathSegment {
+	cleaned := path.Clean(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "." {
+		return nil
+	}
+	if !strings.HasPrefix(cleaned, "/") {
+		return []pathSegment{{label: cleaned, fullPath: cleaned}}
+	}
+	if cleaned == "/" {
+		return []pathSegment{{label: "/", fullPath: "/"}}
+	}
+	parts := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+	segs := make([]pathSegment, 0, len(parts)+1)
+	segs = append(segs, pathSegment{label: "/", fullPath: "/"})
+	cur := ""
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur += "/" + part
+		segs = append(segs, pathSegment{label: part, fullPath: cur})
+	}
+	return segs
+}
+
+func formatEntryTooltip(entry fs.FileInfo) string {
+	kind := "普通文件"
+	switch {
+	case entry.IsDir():
+		kind = "目录"
+	case entry.Mode()&fs.ModeSymlink != 0:
+		kind = "符号链接"
+	case !sshproxy.IsRegularTransferFile(entry):
+		kind = "特殊文件"
+	}
+	parts := []string{entry.Name(), kind}
+	if sshproxy.IsRegularTransferFile(entry) {
+		parts = append(parts, formatByteSize(entry.Size()))
+	}
+	if t := entry.ModTime(); !t.IsZero() && t.After(time.Unix(0, 0)) {
+		parts = append(parts, t.Local().Format("2006-01-02 15:04"))
+	}
+	if entry.Mode() != 0 {
+		parts = append(parts, entry.Mode().String())
+	}
+	return strings.Join(parts, " · ")
+}
+
+func extractDroppedLocalFile(data transfer.Data) (string, error) {
+	files, err := data.Files()
+	if err != nil || len(files) == 0 {
+		return "", errors.New("未识别到可上传的本地文件")
+	}
+	if len(files) > 1 {
+		return "", errors.New("一次仅支持拖放上传单个普通文件")
+	}
+	localPath := strings.TrimSpace(files[0])
+	if localPath == "" {
+		return "", errors.New("未识别到可上传的本地文件")
+	}
+	info, err := os.Lstat(localPath)
+	if err != nil {
+		return "", fmt.Errorf("无法读取拖放的文件: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return "", errors.New("不支持拖放文件夹或特殊文件，仅支持单个普通文件")
+	}
+	return localPath, nil
 }
 
 func (a *App) toggleRemoteFiles(tab *SessionTab) {
@@ -68,6 +297,8 @@ func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir strin
 	a.touchActivity()
 	ctx, cancel := context.WithCancel(context.Background())
 	panel.busy, panel.cancel = true, cancel
+	panel.editingPath = false
+	panel.contextMenuOpen = false
 	panel.status, panel.failed = "正在读取目录…", false
 	go func() {
 		defer cancel()
@@ -83,7 +314,13 @@ func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir strin
 				return
 			}
 			if a.remotePanelConnected(tab, panel) {
-				panel.list, panel.page = listing, 0
+				panel.list = listing
+				panel.listGen++
+				panel.cacheReady = false
+				panel.selectedName = ""
+				if panel.homeDir == "" && listing.Path != "" {
+					panel.homeDir = listing.Path
+				}
 			}
 		})
 	}()
@@ -96,10 +333,10 @@ func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entr
 	a.touchActivity()
 	// Capture the connection and destination before opening the native picker.
 	dir := panel.list.Path
-	transfer := fileTransfer{upload: entry == nil}
+	tr := fileTransfer{upload: entry == nil}
 	if entry != nil {
 		var err error
-		transfer.remote, err = sshproxy.RemoteFilePath(dir, entry.Name())
+		tr.remote, err = sshproxy.RemoteFilePath(dir, entry.Name())
 		if err != nil || !sshproxy.IsRegularTransferFile(entry) {
 			return
 		}
@@ -109,31 +346,31 @@ func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entr
 	parent, hostName := a.win, tab.host.Name
 	go func() {
 		var err error
-		if transfer.upload {
+		if tr.upload {
 			var selected []string
 			selected, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "选择要上传到 " + hostName + " 的文件"})
 			if len(selected) != 0 {
-				transfer.local = selected[0]
+				tr.local = selected[0]
 				if err == nil {
 					var targetErr error
-					transfer.remote, targetErr = sshproxy.RemoteFilePath(dir, filepath.Base(transfer.local))
+					tr.remote, targetErr = sshproxy.RemoteFilePath(dir, filepath.Base(tr.local))
 					err = targetErr
 				}
 			}
 		} else {
 			// The dialog's default is only a suggestion. Never join a server
 			// filename directly into a local destination path.
-			transfer.local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
+			tr.local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
 				Parent:      parent,
 				Title:       "保存下载文件",
 				DefaultPath: localNameSuggestion(entry.Name()),
 			})
 		}
-		a.runUI(func() { a.finishTransferPicker(tab, panel, dir, transfer, err) })
+		a.runUI(func() { a.finishTransferPicker(tab, panel, dir, tr, err) })
 	}()
 }
 
-func (a *App) finishTransferPicker(tab *SessionTab, panel *remoteFilePanel, originalDir string, transfer fileTransfer, err error) {
+func (a *App) finishTransferPicker(tab *SessionTab, panel *remoteFilePanel, originalDir string, tr fileTransfer, err error) {
 	if !a.hasRemotePanel(tab, panel) {
 		return
 	}
@@ -142,14 +379,36 @@ func (a *App) finishTransferPicker(tab *SessionTab, panel *remoteFilePanel, orig
 		panel.status, panel.failed = err.Error(), true
 		return
 	}
-	if transfer.local == "" {
+	if tr.local == "" {
 		return
 	}
 	if !a.remotePanelConnected(tab, panel) || panel.list.Path != originalDir {
 		panel.status, panel.failed = "原会话或目录已变更，请重新选择文件", true
 		return
 	}
-	a.preflightRemoteTransfer(tab, panel, transfer)
+	a.preflightRemoteTransfer(tab, panel, tr)
+}
+
+func (a *App) handleDroppedUpload(tab *SessionTab, panel *remoteFilePanel, data transfer.Data) {
+	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.pending != nil || panel.list.Path == "" {
+		return
+	}
+	a.touchActivity()
+	localPath, err := extractDroppedLocalFile(data)
+	if err != nil {
+		panel.status, panel.failed = err.Error(), true
+		return
+	}
+	remotePath, err := sshproxy.RemoteFilePath(panel.list.Path, filepath.Base(localPath))
+	if err != nil {
+		panel.status, panel.failed = err.Error(), true
+		return
+	}
+	a.preflightRemoteTransfer(tab, panel, fileTransfer{
+		upload: true,
+		local:  localPath,
+		remote: remotePath,
+	})
 }
 
 func localNameSuggestion(name string) string {
@@ -164,43 +423,49 @@ func localNameSuggestion(name string) string {
 	return name
 }
 
-func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, transfer fileTransfer) {
+func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fileTransfer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	panel.busy, panel.cancel = true, cancel
-	panel.status = "正在检查目标文件…"
+	panel.status, panel.failed = "正在检查目标文件…", false
 	go func() {
 		var exists bool
 		var err error
-		if transfer.upload {
-			exists, err = panel.live.RemoteTargetExists(ctx, transfer.remote)
+		if tr.upload {
+			exists, err = panel.live.RemoteTargetExists(ctx, tr.remote)
 		} else {
-			exists, err = sshproxy.LocalTargetExists(transfer.local)
+			exists, err = sshproxy.LocalTargetExists(tr.local)
 		}
 		a.runUI(func() {
 			defer cancel()
-			if !a.hasRemotePanel(tab, panel) {
-				return
-			}
-			panel.busy, panel.cancel = false, nil
-			panel.status, panel.failed = "", err != nil
-			if err != nil {
-				panel.status = err.Error()
-				return
-			}
-			if ctx.Err() != nil || !a.remotePanelConnected(tab, panel) {
-				return
-			}
-			if exists || transfer.upload {
-				transfer.overwrite = exists
-				panel.pending = &transfer
-				return
-			}
-			a.startRemoteTransfer(tab, panel, transfer, false)
+			a.finishPreflightResult(tab, panel, ctx, tr, exists, err)
 		})
 	}()
 }
 
-func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, transfer fileTransfer, overwrite bool) {
+func (a *App) finishPreflightResult(tab *SessionTab, panel *remoteFilePanel, ctx context.Context, tr fileTransfer, exists bool, err error) {
+	if !a.hasRemotePanel(tab, panel) {
+		return
+	}
+	panel.busy, panel.cancel = false, nil
+	panel.status, panel.failed = "", err != nil
+	if err != nil {
+		panel.status = err.Error()
+		return
+	}
+	if ctx.Err() != nil || !a.remotePanelConnected(tab, panel) {
+		return
+	}
+	// Only prompt for confirmation when replacing an existing destination.
+	if exists {
+		tr.overwrite = true
+		panel.pending = &tr
+		panel.pendingOpen = true
+		return
+	}
+	a.startRemoteTransfer(tab, panel, tr, false)
+}
+
+func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fileTransfer, overwrite bool) {
 	if !a.remotePanelConnected(tab, panel) || panel.busy {
 		return
 	}
@@ -208,25 +473,32 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, trans
 	ctx, cancel := context.WithCancel(context.Background())
 	panel.busy, panel.cancel = true, cancel
 	direction := "下载"
-	if transfer.upload {
+	if tr.upload {
 		direction = "上传"
 	}
-	label := direction + " " + path.Base(transfer.remote)
-	panel.status, panel.failed = label+"…", false
+	fileName := path.Base(tr.remote)
+	label := direction + " " + fileName
+	panel.transfer = &activeTransfer{
+		upload:   tr.upload,
+		fileName: fileName,
+		total:    -1,
+	}
+	panel.status, panel.failed = "", false
 	go func() {
 		defer cancel()
 		progress := func(copied, total int64) {
 			a.runUI(func() {
-				if ctx.Err() == nil && panel.busy && a.hasRemotePanel(tab, panel) {
-					panel.status = fmt.Sprintf("%s · %d / %d 字节", label, copied, total)
+				if ctx.Err() == nil && panel.busy && panel.transfer != nil && a.hasRemotePanel(tab, panel) {
+					panel.transfer.copied = copied
+					panel.transfer.total = total
 				}
 			})
 		}
 		var err error
-		if transfer.upload {
-			err = panel.live.UploadFile(ctx, transfer.local, transfer.remote, overwrite, progress)
+		if tr.upload {
+			err = panel.live.UploadFile(ctx, tr.local, tr.remote, overwrite, progress)
 		} else {
-			err = panel.live.DownloadFile(ctx, transfer.remote, transfer.local, overwrite, progress)
+			err = panel.live.DownloadFile(ctx, tr.remote, tr.local, overwrite, progress)
 		}
 		a.runUI(func() {
 			current := a.hasRemotePanel(tab, panel)
@@ -243,20 +515,134 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, trans
 				return
 			}
 			panel.busy, panel.cancel = false, nil
-			panel.status, panel.failed = label+"完成", err != nil
-			if err != nil {
-				panel.status = err.Error()
-			}
+			panel.transfer = nil
+			panel.status, panel.failed = "", err != nil
+			msg := label + "完成"
 			kind := "success"
 			if err != nil {
+				panel.status = err.Error()
+				msg = err.Error()
 				kind = "error"
 			}
-			a.pushToast(label, panel.status, kind)
-			if transfer.upload && (err == nil || (errors.As(err, &cleanup) && cleanup.Published)) {
+			a.pushToast(label, msg, kind)
+			if tr.upload && (err == nil || (errors.As(err, &cleanup) && cleanup.Published)) {
 				a.loadRemoteFiles(tab, panel, panel.list.Path)
 			}
 		})
 	}()
+}
+
+func (a *App) openNewFolderModal(panel *remoteFilePanel) {
+	if panel == nil || panel.busy || panel.pending != nil || panel.list.Path == "" {
+		return
+	}
+	a.touchActivity()
+	panel.contextMenuOpen = false
+	panel.newFolderName = ""
+	panel.newFolderErr = ""
+	panel.newFolderOpen = true
+}
+
+func (a *App) submitNewFolder(tab *SessionTab, panel *remoteFilePanel) {
+	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.list.Path == "" {
+		return
+	}
+	name := strings.TrimSpace(panel.newFolderName)
+	if err := sshproxy.ValidateRemoteEntryName(name); err != nil {
+		panel.newFolderErr = err.Error()
+		return
+	}
+	a.touchActivity()
+	dir := panel.list.Path
+	panel.newFolderOpen = false
+	panel.newFolderErr = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	panel.busy, panel.cancel = true, cancel
+	panel.status, panel.failed = "正在创建文件夹…", false
+	go func() {
+		defer cancel()
+		_, err := panel.live.CreateRemoteDir(ctx, dir, name)
+		a.runUI(func() {
+			if !a.hasRemotePanel(tab, panel) {
+				return
+			}
+			panel.busy, panel.cancel = false, nil
+			if err != nil {
+				panel.status, panel.failed = err.Error(), true
+				a.pushToast("新建文件夹", err.Error(), "error")
+				return
+			}
+			panel.status, panel.failed = "", false
+			a.pushToast("新建文件夹", "已创建 "+name, "success")
+			if a.remotePanelConnected(tab, panel) && panel.list.Path == dir {
+				a.loadRemoteFiles(tab, panel, dir)
+			}
+		})
+	}()
+}
+
+func (a *App) openRenameModal(panel *remoteFilePanel, entry fs.FileInfo) {
+	if panel == nil || entry == nil || panel.busy || panel.pending != nil || panel.list.Path == "" {
+		return
+	}
+	a.touchActivity()
+	panel.contextMenuOpen = false
+	panel.renameOldName = entry.Name()
+	panel.renameNewName = entry.Name()
+	panel.renameErr = ""
+	panel.renameOpen = true
+}
+
+func (a *App) submitRename(tab *SessionTab, panel *remoteFilePanel) {
+	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.list.Path == "" {
+		return
+	}
+	oldName := panel.renameOldName
+	newName := strings.TrimSpace(panel.renameNewName)
+	if err := sshproxy.ValidateRemoteEntryName(newName); err != nil {
+		panel.renameErr = err.Error()
+		return
+	}
+	if newName == oldName {
+		panel.renameErr = "新名称与原名称相同"
+		return
+	}
+	a.touchActivity()
+	dir := panel.list.Path
+	panel.renameOpen = false
+	panel.renameErr = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	panel.busy, panel.cancel = true, cancel
+	panel.status, panel.failed = "正在重命名…", false
+	go func() {
+		defer cancel()
+		_, err := panel.live.RenameRemoteEntry(ctx, dir, oldName, newName)
+		a.runUI(func() {
+			if !a.hasRemotePanel(tab, panel) {
+				return
+			}
+			panel.busy, panel.cancel = false, nil
+			if err != nil {
+				panel.status, panel.failed = err.Error(), true
+				a.pushToast("重命名失败", err.Error(), "error")
+				return
+			}
+			panel.status, panel.failed = "", false
+			a.pushToast("重命名成功", oldName+" → "+newName, "success")
+			if a.remotePanelConnected(tab, panel) && panel.list.Path == dir {
+				a.loadRemoteFiles(tab, panel, dir)
+			}
+		})
+	}()
+}
+
+func (a *App) copyRemoteEntryPath(c *ui.Context, panel *remoteFilePanel, entry fs.FileInfo) {
+	if panel == nil || entry == nil || panel.list.Path == "" {
+		return
+	}
+	fullPath := path.Join(panel.list.Path, entry.Name())
+	c.Services().WriteClipboard(fullPath)
+	a.pushToast("已复制路径", fullPath, "info")
 }
 
 func awaitSFTPCleanup(tabs []*SessionTab) {
@@ -291,108 +677,649 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 	}
 	connected := a.remotePanelConnected(tab, panel)
 	canBrowse := connected && !panel.busy && panel.pending == nil
-	ui.Column(c.Key("remote-files")).Height(280).FillWidth().Padding(8, 12).Gap(6).
-		Background(colCardBg).BorderWidth(1, 0, 0, 0).BorderColor(colDivider).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "远程文件 · "+tab.host.Name).TextColor(colTextPrimary).Bold()
-			ui.Text(c, panel.list.Path).MaxWidth(420).TextColor(colTextSecondary).SingleLine()
-			if canBrowse && panel.list.Path != "" && panel.list.Path != "/" && subtleButton(c, "上一级", 4, 8).Clicked() {
-				a.loadRemoteFiles(tab, panel, path.Dir(panel.list.Path))
-			}
-			if canBrowse && subtleButton(c, "刷新", 4, 8).Clicked() {
-				a.loadRemoteFiles(tab, panel, panel.list.Path)
-			}
-			if canBrowse && panel.list.Path != "" && subtleButton(c, "上传文件", 4, 8).Clicked() {
-				a.chooseRemoteTransfer(tab, panel, nil)
-			}
-			if panel.cancel != nil && subtleButton(c, "取消操作", 4, 8).Clicked() {
-				panel.cancel()
-				panel.status = "正在取消…"
-			}
+	dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
+
+	drawer := ui.Column(c.Key("remote-files")).Fill().Background(colSidebarBg).
+		BorderWidth(0, 0, 0, 1).BorderColor(colBorderStrong)
+	drawer.Children(func() {
+		// 1. Drawer header (keep buttons mounted in disabled state to avoid layout shift)
+		ui.Row(c).Padding(10, 12).Justify(ui.SpaceBetween).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
+				ui.Icon(c, iconFolderSVG).Size(15, 15).TextColor(colAccentText)
+				ui.Text(c, "SFTP · "+tab.host.Name).FontSize(13).Bold().TextColor(colTextPrimary).SingleLine()
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				canMutate := canBrowse && panel.list.Path != ""
+				uploadBtn := glowPrimaryButton(c, "上传", 4, 10)
+				if !canMutate {
+					uploadBtn.Disabled(true).Opacity(0.45)
+				} else if uploadBtn.Clicked() {
+					a.chooseRemoteTransfer(tab, panel, nil)
+				}
+				if iconToolButton(c, iconNewFolderSVG, "新建文件夹", false, !canMutate).Clicked() && canMutate {
+					a.openNewFolderModal(panel)
+				}
+				closeBtn := ui.ButtonBase(c).Label("关闭文件抽屉").Tooltip("关闭文件抽屉").
+					Size(26, 26).Center().Radius(6).Cursor(ui.CursorPointer)
+				closeFg := colTextMuted
+				if closeBtn.Hovered() {
+					closeBtn.Background(colSurfaceBtnHover)
+					closeFg = colTextPrimary
+				}
+				closeBtn.OnClick(func() {
+					a.toggleRemoteFiles(tab)
+				}).Children(func() {
+					ui.Text(c, "×").FontSize(15).TextColor(closeFg)
+				})
+			})
 		})
-		if panel.status != "" {
-			color := colTextSecondary
-			if panel.failed {
-				color = colDanger
-			}
-			ui.Text(c, panel.status).TextColor(color)
-		}
+
 		if !connected {
-			ui.Text(c, "SSH 已断开，请重连后重新打开远程文件。").TextColor(colTextMuted)
+			ui.Column(c).Grow(1).FillWidth().Center().Padding(24).Gap(8).Children(func() {
+				ui.Text(c, "SSH 已断开").FontSize(13).Bold().TextColor(colTextSecondary)
+				ui.Text(c, "请重连会话后重新打开远程文件。").FontSize(12).TextColor(colTextMuted).TextAlign(ui.Center)
+			})
 			return
 		}
-		if transfer := panel.pending; transfer != nil {
-			target := transfer.local
-			if transfer.upload {
-				target = tab.host.Name + ":" + transfer.remote
+
+		// 2. Dual-mode Path Navigation Bar
+		a.renderSFTPPathBar(c, tab, panel, canBrowse)
+
+		// 3. Filter, Hidden-Files Toggle, and Sort Bar
+		a.renderSFTPFilterBar(c, panel)
+
+		// 4. Status / Error / Truncation banner (only when relevant)
+		if panel.status != "" && panel.transfer == nil {
+			bg := ui.RGBA(59, 130, 246, 0.10)
+			fg := colTextSecondary
+			if panel.failed {
+				bg = colDangerBg
+				fg = colDanger
 			}
-			prompt, confirm := "上传到 "+target+"？", "确认上传"
-			if transfer.overwrite {
-				prompt = "覆盖 " + target + "？替换会使用新文件的私有权限，原所有者及访问权限可能改变。目标路径也可能被其他程序修改。"
-				confirm = "确认覆盖"
-			}
-			ui.Text(c, prompt).TextColor(colTextSecondary)
-			ui.Row(c).Gap(8).Children(func() {
-				if subtleButton(c, "取消", 4, 8).Clicked() {
-					panel.pending = nil
-				}
-				if subtleButton(c, confirm, 4, 8).Clicked() {
-					panel.pending = nil
-					a.startRemoteTransfer(tab, panel, *transfer, transfer.overwrite)
+			ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).Background(bg).
+				BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+				ui.Text(c, panel.status).FontSize(11.5).TextColor(fg).Grow(1)
+				if panel.cancel != nil && subtleButton(c, "取消", 2, 8).Clicked() {
+					panel.cancel()
+					panel.status = "正在取消…"
 				}
 			})
-		}
-		if panel.list.Path == "" {
-			return
-		}
-		const pageSize = 50
-		start := panel.page * pageSize
-		end := min(start+pageSize, len(panel.list.Entries))
-		if len(panel.list.Entries) == 0 {
-			ui.Text(c, "空目录").TextColor(colTextMuted)
 		}
 		if panel.list.Truncated {
-			ui.Text(c, "目录过大，仅显示服务器返回的前 2000 项。").TextColor(colTextMuted)
-		}
-		if len(panel.list.Entries) > pageSize {
-			ui.Row(c).Gap(8).Children(func() {
-				if start > 0 && subtleButton(c, "上一页", 3, 6).Clicked() {
-					panel.page--
-				}
-				if end < len(panel.list.Entries) && subtleButton(c, "下一页", 3, 6).Clicked() {
-					panel.page++
-				}
+			ui.Box(c).FillWidth().Padding(5, 12).Background(colWarnBg).
+				BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+				ui.Text(c, "目录过大，仅显示服务器返回的前 2000 项。").FontSize(11).TextColor(colWarn)
 			})
 		}
-		ui.Scroll(c.Key(panel.list.Path)).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Gap(4).Children(func() {
-				for _, entry := range panel.list.Entries[start:end] {
-					ui.Row(c.Key(entry.Name())).Gap(8).AlignItems(ui.Center).Children(func() {
-						kind := "文件"
-						switch {
-						case entry.IsDir():
-							kind = "目录"
-						case entry.Mode()&fs.ModeSymlink != 0:
-							kind = "链接"
-						case !sshproxy.IsRegularTransferFile(entry):
-							kind = "特殊文件"
-						}
-						ui.Text(c, kind+"  "+entry.Name()).TextColor(colTextPrimary).SingleLine()
-						if sshproxy.IsRegularTransferFile(entry) {
-							ui.Text(c, fmt.Sprintf("%d 字节", entry.Size())).TextColor(colTextMuted).SingleLine()
-						}
-						if t := entry.ModTime(); !t.IsZero() && t.After(time.Unix(0, 0)) {
-							ui.Text(c, t.Local().Format("2006-01-02 15:04")).TextColor(colTextMuted).SingleLine()
-						}
-						if canBrowse && entry.IsDir() && subtleButton(c, "打开", 3, 6).Clicked() {
-							a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, entry.Name()))
-						}
-						if canBrowse && sshproxy.IsRegularTransferFile(entry) && subtleButton(c, "下载", 3, 6).Clicked() {
+
+		// 5. Virtualized File List + Native Drop Zone
+		listArea := ui.Box(c.Key("sftp-drop-zone")).Grow(1).FillWidth()
+		dragOver := false
+		if canBrowse && panel.list.Path != "" {
+			if _, ok := ui.DataDragOver(listArea, dropOpts); ok {
+				dragOver = true
+			}
+			if dropped, ok := ui.DropData(listArea, dropOpts); ok {
+				a.handleDroppedUpload(tab, panel, dropped.Data)
+			}
+		}
+		listArea.Children(func() {
+			a.renderSFTPListBody(c, tab, panel, canBrowse)
+			if dragOver {
+				ui.Box(c).Fill().Padding(14).Background(ui.RGBA(7, 12, 24, 0.84)).Children(func() {
+					ui.Column(c).Fill().Center().Gap(8).Radius(10).
+						Background(ui.RGBA(37, 99, 235, 0.14)).
+						Border(1.5, colAccentLight).Children(func() {
+						ui.Icon(c, iconUploadSVG).Size(26, 26).TextColor(colAccentText)
+						ui.Text(c, "松开以上传到当前目录").FontSize(13).Bold().TextColor(colTextPrimary)
+						ui.Text(c, panel.list.Path).FontSize(11.5).TextColor(colAccentText).SingleLine()
+					})
+				})
+			}
+		})
+
+		// 6. Bottom Dock: active transfer progress OR idle summary + drag-drop hint
+		if panel.transfer != nil {
+			a.renderSFTPTransferDock(c, panel)
+		} else if panel.list.Path != "" {
+			a.renderSFTPFooterBar(c, panel)
+		}
+	})
+
+	// 7. Modal dialogs (rendered outside drawer clip via DialogBase)
+	a.renderSFTPOverwriteModal(c, tab, panel)
+	a.renderSFTPNewFolderModal(c, tab, panel)
+	a.renderSFTPRenameModal(c, tab, panel)
+}
+
+func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
+	ui.Row(c).FillWidth().Padding(6, 10).Gap(4).AlignItems(ui.Center).
+		Background(colTopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+		canParent := canBrowse && panel.list.Path != "" && panel.list.Path != "/"
+		if iconToolButton(c, iconParentDirSVG, "上一级", false, !canParent).Clicked() && canParent {
+			a.loadRemoteFiles(tab, panel, path.Dir(panel.list.Path))
+		}
+		canHome := canBrowse && panel.homeDir != ""
+		if iconToolButton(c, iconHomeSVG, "回到初始目录 (~)", panel.list.Path == panel.homeDir && canHome, !canHome).Clicked() && canHome {
+			a.loadRemoteFiles(tab, panel, panel.homeDir)
+		}
+		if iconToolButton(c, iconRefreshSVG, "刷新目录", false, !canBrowse).Clicked() && canBrowse {
+			a.loadRemoteFiles(tab, panel, panel.list.Path)
+		}
+
+		if panel.editingPath {
+			inp := ui.TextInput(c.Key("sftp-path-input"), &panel.pathDraft).
+				Placeholder("输入绝对路径后回车…").Height(26).Grow(1).AutoFocus()
+			if inp.Submitted() {
+				target := strings.TrimSpace(panel.pathDraft)
+				panel.editingPath = false
+				if target != "" {
+					a.loadRemoteFiles(tab, panel, target)
+				}
+			}
+			if inp.Shortcut(0, ui.KeyEscape) {
+				panel.editingPath = false
+			}
+			if subtleButton(c, "取消", 3, 7).Clicked() {
+				panel.editingPath = false
+			}
+			return
+		}
+
+		// Clickable POSIX Breadcrumbs (prioritize keeping the current directory visible)
+		segs := posixPathSegments(panel.list.Path)
+		ui.Row(c.Key("sftp-breadcrumbs")).Grow(1).Shrink(1).Height(26).Gap(2).AlignItems(ui.Center).Children(func() {
+			if len(segs) == 0 {
+				ui.Text(c, "—").FontSize(12).TextColor(colTextDim)
+				return
+			}
+			startIdx := 0
+			if len(segs) > 3 {
+				// Keep root "/" clickable and collapse intermediate segments so parent + current fit cleanly.
+				rootSeg := segs[0]
+				if breadcrumbButton(c, rootSeg.label, false, 0).Clicked() && canBrowse {
+					a.loadRemoteFiles(tab, panel, rootSeg.fullPath)
+				}
+				ui.Text(c, "› …").FontSize(11).TextColor(colTextDim).SingleLine()
+				startIdx = len(segs) - 2
+			}
+			for i := startIdx; i < len(segs); i++ {
+				seg := segs[i]
+				if i > 0 {
+					ui.Text(c, "›").FontSize(11).TextColor(colTextDim).SingleLine()
+				}
+				isLast := i == len(segs)-1
+				var maxW float32
+				if !isLast && seg.label != "/" {
+					maxW = 72
+				}
+				if breadcrumbButton(c, seg.label, isLast, maxW).Clicked() && canBrowse && !isLast {
+					a.loadRemoteFiles(tab, panel, seg.fullPath)
+				}
+			}
+			// Clicking blank space in the path bar enters direct edit mode.
+			if canBrowse && panel.list.Path != "" {
+				spacer := ui.ButtonBase(c).Label("编辑路径").Grow(1).FillHeight().Cursor(ui.CursorText)
+				if spacer.Clicked() {
+					panel.pathDraft = panel.list.Path
+					panel.editingPath = true
+				}
+			}
+		})
+
+		canEdit := canBrowse && panel.list.Path != ""
+		if iconToolButton(c, iconEditPathSVG, "输入路径直达", false, !canEdit).Clicked() && canEdit {
+			panel.pathDraft = panel.list.Path
+			panel.editingPath = true
+		}
+	})
+}
+
+func breadcrumbButton(c *ui.Context, label string, current bool, maxWidth float32) ui.Element {
+	btn := ui.ButtonBase(c).Padding(3, 5).Radius(5).Cursor(ui.CursorPointer)
+	if current {
+		btn.Shrink(1)
+	}
+	fg := colTextMuted
+	if current {
+		fg = colTextPrimary
+	} else if btn.Hovered() {
+		btn.Background(colSurfaceBtnHover)
+		fg = colTextPrimary
+	}
+	btn.Children(func() {
+		txt := ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine()
+		if maxWidth > 0 {
+			txt.MaxWidth(maxWidth)
+		}
+		if current {
+			txt.FontWeight(600)
+		}
+	})
+	return btn
+}
+
+func (a *App) renderSFTPFilterBar(c *ui.Context, panel *remoteFilePanel) {
+	ui.Row(c).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+		sf := ui.SearchField(c.Key("sftp-filter"), &panel.filterQuery).
+			Placeholder("过滤当前目录…").Height(28).Grow(1).
+			Background(colInputBg).Border(1, colBorder).Radius(6)
+		panel.filterFocused = sf.Focused()
+		if sf.Changed() {
+			a.touchActivity()
+		}
+
+		// Hidden files toggle
+		dotBtn := ui.ButtonBase(c).Label("显示隐藏文件").Tooltip("显示/隐藏以 . 开头的文件").
+			Height(28).Padding(0, 8).Center().Radius(6).Cursor(ui.CursorPointer)
+		dotFg := colTextMuted
+		if panel.showHidden {
+			dotBtn.Background(ui.RGBA(59, 130, 246, 0.18)).Border(1, ui.RGBA(96, 165, 250, 0.42))
+			dotFg = colAccentText
+		} else {
+			dotBtn.Background(colSurfaceBtn).Border(1, colBorder)
+			if dotBtn.Hovered() {
+				dotBtn.Background(colSurfaceBtnHover)
+				dotFg = colTextPrimary
+			}
+		}
+		dotBtn.OnClick(func() {
+			a.touchActivity()
+			panel.showHidden = !panel.showHidden
+		}).Children(func() {
+			ui.Text(c, ".*").FontSize(11).Bold().TextColor(dotFg).SingleLine()
+		})
+
+		// Sort field & direction toggle
+		sortLabel := "名称"
+		switch panel.sortBy {
+		case sftpSortSize:
+			sortLabel = "大小"
+		case sftpSortModTime:
+			sortLabel = "时间"
+		}
+		dirArrow := "↑"
+		if panel.sortDesc {
+			dirArrow = "↓"
+		}
+		sortBtn := ui.ButtonBase(c).Label("切换排序字段").Tooltip("点击切换排序字段（名称/大小/时间）").
+			Height(28).Padding(0, 8).Center().Radius(6).Background(colSurfaceBtn).Border(1, colBorder).Cursor(ui.CursorPointer)
+		sortFg := colTextSecondary
+		if sortBtn.Hovered() {
+			sortBtn.Background(colSurfaceBtnHover)
+			sortFg = colTextPrimary
+		}
+		sortBtn.OnClick(func() {
+			a.touchActivity()
+			panel.sortBy = (panel.sortBy + 1) % 3
+		}).Children(func() {
+			ui.Text(c, sortLabel).FontSize(11).TextColor(sortFg).SingleLine()
+		})
+
+		orderBtn := ui.ButtonBase(c).Label("切换排序方向").Tooltip("切换升序/降序").
+			Size(28, 28).Center().Radius(6).Background(colSurfaceBtn).Border(1, colBorder).Cursor(ui.CursorPointer)
+		orderFg := colTextSecondary
+		if orderBtn.Hovered() {
+			orderBtn.Background(colSurfaceBtnHover)
+			orderFg = colTextPrimary
+		}
+		orderBtn.OnClick(func() {
+			a.touchActivity()
+			panel.sortDesc = !panel.sortDesc
+		}).Children(func() {
+			ui.Text(c, dirArrow).FontSize(11).TextColor(orderFg).SingleLine()
+		})
+	})
+}
+
+func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
+	if panel.list.Path == "" {
+		ui.Column(c).Fill().Center().Padding(24).Children(func() {
+			ui.Text(c, "正在加载远程目录…").FontSize(12).TextColor(colTextMuted)
+		})
+		return
+	}
+	visible := panel.visibleEntries()
+	if len(visible) == 0 {
+		msg := "空目录"
+		if len(panel.list.Entries) > 0 {
+			msg = "没有匹配的条目"
+		}
+		ui.Column(c).Fill().Center().Padding(24).Gap(6).Children(func() {
+			ui.Text(c, msg).FontSize(12.5).TextColor(colTextMuted)
+			if panel.filterQuery == "" && !panel.showHidden && len(panel.list.Entries) > 0 {
+				ui.Text(c, "当前目录仅包含隐藏文件，可点击「.*」显示").FontSize(11).TextColor(colTextDim)
+			}
+		})
+		return
+	}
+
+	listEl := ui.List(c.Key("sftp-list-"+panel.list.Path), &panel.listState, len(visible)).Fill()
+	if canBrowse && !panel.hasActiveInput() {
+		if listEl.Shortcut(0, ui.KeyEnter) && panel.selectedName != "" {
+			for _, e := range visible {
+				if e.Name() == panel.selectedName && e.IsDir() {
+					a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, e.Name()))
+					break
+				}
+			}
+		}
+		if listEl.Shortcut(0, ui.KeyBackspace) && panel.list.Path != "" && panel.list.Path != "/" {
+			a.loadRemoteFiles(tab, panel, path.Dir(panel.list.Path))
+		}
+	}
+	listEl.Rows(func(row ui.ListRow) {
+		entry := visible[row.Index]
+		name := entry.Name()
+		isDir := entry.IsDir()
+		isRegular := sshproxy.IsRegularTransferFile(entry)
+		isSymlink := entry.Mode()&fs.ModeSymlink != 0
+		isSelected := panel.selectedName == name
+
+		rowBox := ui.Row(row.Context.Key(name)).FillWidth().Height(34).Padding(0, 10).Gap(8).
+			AlignItems(ui.Center).Tooltip(formatEntryTooltip(entry)).Cursor(ui.CursorPointer)
+		if isSelected {
+			rowBox.Background(ui.RGBA(59, 130, 246, 0.16)).
+				BorderWidth(0, 0, 0, 2).BorderColor(colAccentLight)
+		} else if row.Hovered() {
+			rowBox.Background(colCardBgHover)
+		}
+		if rowBox.Clicked() {
+			a.touchActivity()
+			panel.selectedName = name
+		}
+		if rowBox.DoubleClicked() && canBrowse && isDir {
+			a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, name))
+		}
+
+		// Right-click context menu for this entry
+		menuOpen := panel.contextMenuOpen && panel.contextMenuEntry != nil && panel.contextMenuEntry.Name() == name
+		cm := ui.ContextMenuBase(row.Context, rowBox, &menuOpen)
+		if menuOpen && (!panel.contextMenuOpen || panel.contextMenuEntry == nil || panel.contextMenuEntry.Name() != name) {
+			panel.contextMenuOpen = true
+			panel.contextMenuEntry = entry
+			panel.selectedName = name
+		} else if !menuOpen && panel.contextMenuOpen && panel.contextMenuEntry != nil && panel.contextMenuEntry.Name() == name {
+			panel.contextMenuOpen = false
+		}
+		cm.Popup(func(menuPanel ui.Element) {
+			menuPanel.MinWidth(168).Padding(5).Gap(2).Radius(8).
+				Background(colModalBg).Border(1, colBorderStrong).
+				Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.55))
+			if canBrowse && isDir {
+				if contextMenuItem(row.Context, cm, "打开目录").Clicked() {
+					panel.contextMenuOpen = false
+					a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, name))
+				}
+			}
+			if canBrowse && isRegular {
+				if contextMenuItem(row.Context, cm, "下载文件").Clicked() {
+					panel.contextMenuOpen = false
+					a.chooseRemoteTransfer(tab, panel, entry)
+				}
+			}
+			if canBrowse {
+				if contextMenuItem(row.Context, cm, "重命名").Clicked() {
+					panel.contextMenuOpen = false
+					a.openRenameModal(panel, entry)
+				}
+			}
+			if contextMenuItem(row.Context, cm, "复制完整路径").Clicked() {
+				panel.contextMenuOpen = false
+				a.copyRemoteEntryPath(row.Context, panel, entry)
+			}
+			ui.Divider(row.Context).Background(colDivider)
+			if canBrowse {
+				if contextMenuItem(row.Context, cm, "新建文件夹").Clicked() {
+					panel.contextMenuOpen = false
+					a.openNewFolderModal(panel)
+				}
+				if contextMenuItem(row.Context, cm, "刷新目录").Clicked() {
+					panel.contextMenuOpen = false
+					a.loadRemoteFiles(tab, panel, panel.list.Path)
+				}
+			}
+		})
+
+		rowBox.Children(func() {
+			icon := iconFileSVG
+			iconColor := colTextSecondary
+			switch {
+			case isDir:
+				icon = iconFolderSVG
+				iconColor = colAccentText
+			case isSymlink:
+				icon = iconSymlinkSVG
+				iconColor = colWarn
+			case !isRegular:
+				icon = iconSpecialFileSVG
+				iconColor = colTextDim
+			}
+			ui.Icon(row.Context, icon).Size(15, 15).TextColor(iconColor)
+
+			nameColor := colTextPrimary
+			if !isDir && !isRegular {
+				nameColor = colTextMuted
+			}
+			ui.Text(row.Context, name).FontSize(12.5).TextColor(nameColor).SingleLine().Grow(1).Shrink(1)
+
+			if row.Hovered() || isSelected {
+				ui.Row(row.Context).Gap(3).AlignItems(ui.Center).Children(func() {
+					if canBrowse && isRegular {
+						if iconToolButton(row.Context, iconDownloadSVG, "下载 "+name, false).Clicked() {
 							a.chooseRemoteTransfer(tab, panel, entry)
 						}
-					})
+					}
+					if canBrowse {
+						if iconToolButton(row.Context, iconRenameSVG, "重命名 "+name, false).Clicked() {
+							a.openRenameModal(panel, entry)
+						}
+					}
+					if iconToolButton(row.Context, iconCopySVG, "复制路径 "+name, false).Clicked() {
+						a.copyRemoteEntryPath(row.Context, panel, entry)
+					}
+				})
+			} else {
+				switch {
+				case isDir:
+					ui.Text(row.Context, "›").FontSize(13).TextColor(colTextDim).SingleLine()
+				case isRegular:
+					ui.Text(row.Context, formatByteSize(entry.Size())).FontSize(11).TextColor(colTextMuted).SingleLine()
+				case isSymlink:
+					ui.Text(row.Context, "链接").FontSize(10.5).TextColor(colWarn).SingleLine()
+				default:
+					ui.Text(row.Context, "特殊").FontSize(10.5).TextColor(colTextDim).SingleLine()
 				}
-			})
+			}
+		})
+	})
+}
+
+func contextMenuItem(c *ui.Context, cm ui.MenuParts, label string) ui.Element {
+	item := cm.Item().FillWidth().Padding(6, 10).Radius(6).Cursor(ui.CursorPointer)
+	fg := colTextSecondary
+	if item.Hovered() {
+		item.Background(colSurfaceBtnHover)
+		fg = colTextPrimary
+	}
+	item.Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+	})
+	return item
+}
+
+func (a *App) renderSFTPFooterBar(c *ui.Context, panel *remoteFilePanel) {
+	visible := panel.visibleEntries()
+	total := len(panel.list.Entries)
+	hidden := 0
+	for _, entry := range panel.list.Entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			hidden++
+		}
+	}
+	summary := fmt.Sprintf("共 %d 项", len(visible))
+	if strings.TrimSpace(panel.filterQuery) != "" {
+		summary = fmt.Sprintf("匹配 %d / %d 项", len(visible), total)
+	} else if !panel.showHidden && hidden > 0 {
+		summary = fmt.Sprintf("共 %d 项 · 已隐藏 %d 项", len(visible), hidden)
+	}
+	ui.Row(c.Key("sftp-footer-bar")).FillWidth().Height(28).Padding(0, 12).
+		Justify(ui.SpaceBetween).AlignItems(ui.Center).
+		Background(colTopBarBg).BorderWidth(1, 0, 0, 0).BorderColor(colDivider).Children(func() {
+		ui.Text(c, summary).FontSize(11).TextColor(colTextMuted).SingleLine()
+		ui.Text(c, "拖入单文件上传").FontSize(10.5).TextColor(colTextDim).SingleLine()
+	})
+}
+
+func (a *App) renderSFTPTransferDock(c *ui.Context, panel *remoteFilePanel) {
+	tr := panel.transfer
+	if tr == nil {
+		return
+	}
+	icon := iconDownloadSVG
+	dirText := "下载"
+	if tr.upload {
+		icon = iconUploadSVG
+		dirText = "上传"
+	}
+	ratio := -1.0
+	pctText := "…"
+	sizeText := formatByteSize(tr.copied)
+	if tr.total > 0 {
+		ratio = float64(tr.copied) / float64(tr.total)
+		if ratio > 1 {
+			ratio = 1
+		}
+		pctText = fmt.Sprintf("%d%%", int(ratio*100))
+		sizeText = fmt.Sprintf("%s / %s", formatByteSize(tr.copied), formatByteSize(tr.total))
+	} else if tr.total == 0 {
+		ratio = 1
+		pctText = "100%"
+		sizeText = "0 B / 0 B"
+	}
+
+	ui.Column(c.Key("sftp-transfer-dock")).FillWidth().Padding(9, 12).Gap(6).
+		Background(colTopBarBg).BorderWidth(1, 0, 0, 0).BorderColor(colBorderStrong).Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icon).Size(14, 14).TextColor(colAccentText)
+			title := dirText + " " + tr.fileName
+			if tr.cancelling {
+				title = "正在取消 " + tr.fileName + "…"
+			}
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(colTextPrimary).SingleLine().Grow(1).Shrink(1)
+			ui.Text(c, pctText).FontSize(11.5).Bold().TextColor(colAccentText).SingleLine()
+			if panel.cancel != nil && !tr.cancelling {
+				if subtleButton(c, "取消", 2, 7).Clicked() {
+					tr.cancelling = true
+					panel.cancel()
+				}
+			}
+		})
+		ui.Progress(c, ratio).FillWidth().Height(5).TextColor(colAccentLight).Background(colBorder)
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, sizeText).FontSize(11).TextColor(colTextMuted).SingleLine()
+			ui.Text(c, "私有临时文件安全传输").FontSize(10.5).TextColor(colTextDim).SingleLine()
+		})
+	})
+}
+
+func (a *App) renderSFTPOverwriteModal(c *ui.Context, tab *SessionTab, panel *remoteFilePanel) {
+	if panel.pending == nil || !panel.pendingOpen {
+		return
+	}
+	tr := panel.pending
+	target := tr.local
+	title := "覆盖本地文件？"
+	if tr.upload {
+		target = tab.host.Name + ":" + tr.remote
+		title = "覆盖远程文件？"
+	}
+	ui.DialogBase(c.Key("sftp-overwrite-modal"), &panel.pendingOpen, func(backdrop, modal ui.Element) {
+		styleModalPanel(backdrop, modal, 460)
+		ui.Text(c, title).FontSize(15).Bold().TextColor(colTextPrimary)
+		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(colInputBg).Border(1, colBorder).Children(func() {
+			ui.Text(c, target).FontSize(12).TextColor(colAccentText)
+		})
+		ui.Text(c, "目标文件已存在。替换会使用新文件的私有权限（0600），原所有者及访问权限可能改变。目标路径在传输期间也可能被其他程序修改。").
+			FontSize(12).LineHeight(1.55).TextColor(colTextSecondary)
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Margin(6, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 14).Clicked() {
+				panel.pending = nil
+				panel.pendingOpen = false
+			}
+			if dangerActionButton(c, "确认覆盖", 6, 14).Clicked() {
+				chosen := *tr
+				panel.pending = nil
+				panel.pendingOpen = false
+				a.startRemoteTransfer(tab, panel, chosen, true)
+			}
+		})
+	})
+	if !panel.pendingOpen && panel.pending != nil {
+		panel.pending = nil
+	}
+}
+
+func (a *App) renderSFTPNewFolderModal(c *ui.Context, tab *SessionTab, panel *remoteFilePanel) {
+	if !panel.newFolderOpen {
+		return
+	}
+	ui.DialogBase(c.Key("sftp-newfolder-modal"), &panel.newFolderOpen, func(backdrop, modal ui.Element) {
+		styleModalPanel(backdrop, modal, 420)
+		ui.Text(c, "新建远程文件夹").FontSize(15).Bold().TextColor(colTextPrimary)
+		ui.Text(c, "目标目录："+panel.list.Path).FontSize(11.5).TextColor(colTextMuted).SingleLine()
+		inp := ui.TextInput(c.Key("sftp-newfolder-input"), &panel.newFolderName).
+			Placeholder("输入文件夹名称（不含 /）").FillWidth().AutoFocus()
+		if inp.Changed() {
+			panel.newFolderErr = ""
+		}
+		if inp.Submitted() {
+			a.submitNewFolder(tab, panel)
+		}
+		if panel.newFolderErr != "" {
+			ui.Text(c, panel.newFolderErr).FontSize(11.5).TextColor(colDanger)
+		}
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 14).Clicked() {
+				panel.newFolderOpen = false
+				panel.newFolderErr = ""
+			}
+			if glowPrimaryButton(c, "创建", 6, 14).Clicked() {
+				a.submitNewFolder(tab, panel)
+			}
+		})
+	})
+}
+
+func (a *App) renderSFTPRenameModal(c *ui.Context, tab *SessionTab, panel *remoteFilePanel) {
+	if !panel.renameOpen {
+		return
+	}
+	ui.DialogBase(c.Key("sftp-rename-modal"), &panel.renameOpen, func(backdrop, modal ui.Element) {
+		styleModalPanel(backdrop, modal, 420)
+		ui.Text(c, "重命名远程条目").FontSize(15).Bold().TextColor(colTextPrimary)
+		ui.Text(c, "原名称："+panel.renameOldName).FontSize(11.5).TextColor(colTextMuted).SingleLine()
+		inp := ui.TextInput(c.Key("sftp-rename-input"), &panel.renameNewName).
+			Placeholder("输入新名称（不含 /）").FillWidth().AutoFocus()
+		if inp.Changed() {
+			panel.renameErr = ""
+		}
+		if inp.Submitted() {
+			a.submitRename(tab, panel)
+		}
+		if panel.renameErr != "" {
+			ui.Text(c, panel.renameErr).FontSize(11.5).TextColor(colDanger)
+		}
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 14).Clicked() {
+				panel.renameOpen = false
+				panel.renameErr = ""
+			}
+			if glowPrimaryButton(c, "确认重命名", 6, 14).Clicked() {
+				a.submitRename(tab, panel)
+			}
 		})
 	})
 }

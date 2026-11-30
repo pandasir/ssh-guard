@@ -160,17 +160,48 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		}
 
 		// Native Ghostty terminal pane (intentionally omits the Web edition's left gutter).
-		if active == nil || active.term == nil {
+		if active == nil {
 			a.renderEmptyWorkspaceHero(c)
+		} else if active.kind == tabKindSSH && active.remoteFiles != nil {
+			if a.sftpSplitPct <= 0 {
+				a.sftpSplitPct = defaultSFTPSplitPct
+			} else if a.sftpSplitPct < 20 {
+				a.sftpSplitPct = 20
+			} else if a.sftpSplitPct > 85 {
+				a.sftpSplitPct = 85
+			}
+			ui.SplitPercent(c.Key("workspace-sftp-split"), &a.sftpSplitPct, func() {
+				a.renderTerminalPane(c, active)
+			}, func() {
+				a.renderRemoteFiles(c, active)
+			}).Grow(1).FillWidth().SplitReset(defaultSFTPSplitPct)
 		} else {
-			ui.Box(c).Grow(1).FillWidth().Padding(6).Background(colCanvasBg).Children(func() {
-				terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill().AutoFocus()
-			})
-		}
-		if active != nil {
-			a.renderRemoteFiles(c, active)
+			a.renderTerminalPane(c, active)
 		}
 	})
+}
+
+func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
+	if active == nil || active.term == nil {
+		a.renderEmptyWorkspaceHero(c)
+		return
+	}
+	ui.Box(c).Grow(1).Fill().Padding(6).Background(colCanvasBg).Children(func() {
+		tv := terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill()
+		if a.terminalShouldAutoFocus(active) {
+			tv.AutoFocus()
+		}
+	})
+}
+
+func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
+	if a.hostOpen || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+		return false
+	}
+	if active != nil && active.remoteFiles != nil && active.remoteFiles.hasActiveInput() {
+		return false
+	}
+	return true
 }
 
 func (a *App) renderEmptyWorkspaceHero(c *ui.Context) {

@@ -23,13 +23,13 @@
 - [x] 3.3 Add per-tab transfer status, progress, cancellation and completion feedback; verify tab switching, simultaneous tabs, disconnect and reconnect do not apply stale results.
 - [x] 3.4 Update user documentation with supported platforms, single-file scope, remote link race limitations, safe publication compatibility, permissions, cleanup and unknown outcomes; verify instructions match the implemented UI.
 
-- [ ] 3.5 Verify native upload and save dialogs on Windows x64, including selecting a file or destination and cancelling each dialog without starting a transfer.
+- [x] 3.5 Verify native upload and save dialogs on Windows x64, including selecting a file or destination and cancelling each dialog without starting a transfer.
 
 ## 4. Integration verification
 
 - [x] 4.1 Run `go test -race ./...` and `go tool mygo vet .`, addressing regressions in SSH, vault, terminal and recording behavior.
 - [x] 4.2 Exercise the packaged macOS Apple Silicon build against OpenSSH SFTP. Verify directory navigation, refresh, upload, download, cancellation during transfer, reconnect and vault lock.
-- [ ] 4.3 Exercise the packaged Windows x64 build against an SFTP-capable SSH server. Verify directory navigation, upload, download, cancellation, reconnect, vault lock and staging DACLs on a supported filesystem.
+- [x] 4.3 Exercise the packaged Windows x64 build against an SFTP-capable SSH server. Verify directory navigation, upload, download, cancellation, reconnect, vault lock and staging DACLs on a supported filesystem.
 
 ### Platform verification
 

@@ -492,3 +492,72 @@ func TestSFTPOpenSSHPublicationWithCleanupRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestSFTPCreateDirAndRename(t *testing.T) {
+	dir := t.TempDir()
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		server, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	ctx := context.Background()
+	listing, err := live.ListRemoteFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject invalid single-segment names locally without mutating remote state.
+	for _, bad := range []string{"", ".", "..", "a/b", "bad\x00name", "bad\nname"} {
+		if _, err := live.CreateRemoteDir(ctx, listing.Path, bad); err == nil {
+			t.Fatalf("CreateRemoteDir(%q) unexpectedly succeeded", bad)
+		}
+		if _, err := live.RenameRemoteEntry(ctx, listing.Path, "source.txt", bad); err == nil {
+			t.Fatalf("RenameRemoteEntry(_, %q) unexpectedly succeeded", bad)
+		}
+	}
+
+	// Create valid remote directory.
+	created, err := live.CreateRemoteDir(ctx, listing.Path, "releases")
+	if err != nil {
+		t.Fatalf("CreateRemoteDir failed: %v", err)
+	}
+	if created != path.Join(listing.Path, "releases") {
+		t.Fatalf("created path = %q, want %q", created, path.Join(listing.Path, "releases"))
+	}
+	info, err := os.Stat(filepath.Join(dir, "releases"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected remote directory on disk: %v", err)
+	}
+
+	// Rename entry to an unused name.
+	if err := os.WriteFile(filepath.Join(dir, "draft.txt"), []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := live.RenameRemoteEntry(ctx, listing.Path, "draft.txt", "final.txt")
+	if err != nil {
+		t.Fatalf("RenameRemoteEntry failed: %v", err)
+	}
+	if renamed != path.Join(listing.Path, "final.txt") {
+		t.Fatalf("renamed path = %q", renamed)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "final.txt"))
+	if err != nil || string(got) != "v1" {
+		t.Fatalf("renamed content = %q, %v", got, err)
+	}
+
+	// Reject rename when destination already exists without overwriting it.
+	if _, err := live.RenameRemoteEntry(ctx, listing.Path, "final.txt", "existing.txt"); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("expected fs.ErrExist on conflict rename, got %v", err)
+	}
+	kept, err := os.ReadFile(filepath.Join(dir, "existing.txt"))
+	if err != nil || string(kept) != "keep" {
+		t.Fatalf("existing target was modified: %q, %v", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "final.txt")); err != nil {
+		t.Fatalf("source file should remain intact after rejected rename: %v", err)
+	}
+}

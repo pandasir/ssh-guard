@@ -802,6 +802,18 @@ html[lang="ko"] .feature-card h3 {
   font-family: var(--font-mono);
 }
 
+.defense-card > .ui-fragment,
+.defense-card > .guard-demo {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.defense-card .fragment-body,
+.defense-card .guard-screen {
+  flex: 1 1 auto;
+}
+
 .fragment-bar,
 .guard-bar {
   display: flex;
@@ -1025,8 +1037,9 @@ html[lang="ko"] .feature-card h3 {
 
 .feature-card--replay,
 .feature-card--local,
-.feature-card--memory {
-  grid-column: span 4;
+.feature-card--memory,
+.feature-card--sftp {
+  grid-column: span 6;
 }
 
 .feature-screenshot {
@@ -1500,7 +1513,6 @@ html[lang="ko"] .feature-card h3 {
 }
 
 .faq-list {
-  max-width: 900px;
   border-top: 1px solid var(--border);
 }
 
@@ -1797,8 +1809,13 @@ html[lang="ko"] .feature-card h3 {
 
   .feature-card--replay,
   .feature-card--local,
-  .feature-card--memory {
-    grid-column: span 4;
+  .feature-card--memory,
+  .feature-card--sftp {
+    grid-column: span 6;
+  }
+
+  .feature-card--sftp {
+    grid-column: span 12;
   }
 }
 
@@ -1902,8 +1919,13 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--tofu,
   .feature-card--replay,
   .feature-card--local,
-  .feature-card--memory {
+  .feature-card--memory,
+  .feature-card--sftp {
     grid-column: span 1;
+  }
+
+  .feature-card--sftp {
+    grid-column: span 2;
   }
 
   .feature-card--replay,
@@ -2084,6 +2106,7 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--replay,
   .feature-card--local,
   .feature-card--memory,
+  .feature-card--sftp,
   .download-card:last-child {
     grid-column: auto;
   }
@@ -2167,5 +2190,25 @@ html[lang="ko"] .feature-card h3 {
   html[lang="en"] .main-nav .nav-label-short,
   html[lang="ja"] .main-nav .nav-label-short {
     display: inline;
+  }
+}
+
+@media (min-width: 630px) and (max-width: 1119px) {
+  .feature-card--vault {
+    position: relative;
+  }
+
+  .feature-card--vault .key-chain {
+    position: absolute;
+    top: 28px;
+    right: 28px;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+@media (min-width: 560px) and (max-width: 629px) {
+  .feature-card--vault .key-chain {
+    display: none;
   }
 }

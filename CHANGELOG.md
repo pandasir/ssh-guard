@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.0.1
+
+- 主机管理：支持分组与多标签组织、侧栏组合筛选，以及 OpenSSH Config 导入预览（`Host`、`HostName`、`User`、`Port`、`IdentityFile` 与可解析的 `ProxyJump`）
+- 凭据与企业认证：新增可多主机引用的加密 SSH 密钥库、本机 SSH Agent（Unix socket、Windows OpenSSH 命名管道与 Pageant）以及服务端驱动的 Keyboard-Interactive 多轮认证
+- 内网连通：支持多跳跳板、按主机配置的 HTTP CONNECT / SOCKS5 上游代理与 SSH KeepAlive，以及会话内手动启停的 `-L` / `-R` / `-D` TCP 转发（默认零监听）
+- SFTP 文件管理：补齐多文件与目录递归批量上传下载、远程普通文件二次确认删除与八进制权限修改
+- 保险库迁移：新增带独立备份密码的离线加密导出、向全新数据目录恢复，以及事务式更换主密码
+- 新增 Linux amd64 / arm64 原生桌面归档，并在 Ubuntu 24.04 X11 上完成双架构启动冒烟验证
+- 修复 SFTP 批量列表移除非末尾项的越界 panic、锁库/退出与保险库异步操作的 KEK 清零竞态、新增弹窗未让渡终端焦点、编辑内联私钥残留旧口令密文、OpenSSH 含 `/` 的 Host 别名漏匹配 `Host *`、SFTP 批量规划同名目录冲突未阻断子项等问题
+- 打磨主机表单分栏、侧栏筛选条与主机卡片、端口转发面板、SFTP 批量与权限弹窗、密钥库/导入/保险库弹窗的布局与状态反馈
+
+## 1.0.0
+
+- SFTP 由底部固定条改为可拖拽调整宽度的右侧抽屉（双击分割线复位），不再压缩终端纵向行数
+- 新增可点击路径面包屑与直接输入路径跳转、返回上级/`~`/刷新、目录内即时过滤、隐藏文件开关与名称/大小/修改时间排序（目录置顶）
+- 文件列表改为虚拟滚动，支持双击进入目录、`Enter`/`Backspace` 键盘导航、悬停快捷操作与右键菜单
+- 支持从系统文件管理器直接拖入单个文件上传、仅在覆盖已有文件时弹出确认、底部可视化进度与一键取消
+- 新增远程新建文件夹与非覆盖重命名，并保留私有 `0600` 暂存、原子发布与「结果未知」提示等安全边界
+
 ## 0.9.0
 
 - 升级高危命令防误操作守卫：重写终端行编辑状态机（支持方向键、Home/End、Ctrl+A/E/K/U/W、Bracketed Paste 与 Tab 补全保守校验，修复 SS3 方向键残留字符问题）

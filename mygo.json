@@ -2,7 +2,7 @@
   "name": "SSH-Guard",
   "slug": "ssh-guard",
   "identifier": "com.pandasir.sshguard",
-  "version": "0.9.0",
+  "version": "1.0.1",
   "copyright": "MIT License",
   "publisher": "SSH-Guard",
   "license": "MIT",

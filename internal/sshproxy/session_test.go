@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,9 @@ type mockSSHServer struct {
 	emitStderr   string
 	sftpHandler  func(ssh.Channel)
 	sftpStall    bool
+	onConnect    func(*ssh.ServerConn)
+	forward      func(string) (net.Conn, error)
+	global       func(*ssh.ServerConn, <-chan *ssh.Request)
 }
 
 func newMockSSHServer(t *testing.T, password, stderrMsg string) *mockSSHServer {
@@ -96,13 +100,24 @@ func (s *mockSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 
 func (s *mockSSHServer) handleConn(nConn net.Conn) {
 	defer nConn.Close()
-	_, chans, reqs, err := ssh.NewServerConn(nConn, s.cfg)
+	conn, chans, reqs, err := ssh.NewServerConn(nConn, s.cfg)
 	if err != nil {
 		return
 	}
-	go ssh.DiscardRequests(reqs)
+	if s.global == nil {
+		go ssh.DiscardRequests(reqs)
+	} else {
+		go s.global(conn, reqs)
+	}
+	if s.onConnect != nil {
+		go s.onConnect(conn)
+	}
 
 	for newChan := range chans {
+		if newChan.ChannelType() == "direct-tcpip" && s.forward != nil {
+			go acceptTestForward(newChan, s.forward)
+			continue
+		}
 		if newChan.ChannelType() != "session" {
 			_ = newChan.Reject(ssh.UnknownChannelType, "unknown")
 			continue
@@ -167,6 +182,36 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 			}
 		}(ch, requests)
 	}
+}
+
+func acceptTestForward(request ssh.NewChannel, dial func(string) (net.Conn, error)) {
+	var fields struct {
+		Host   string
+		Port   uint32
+		Origin string
+		From   uint32
+	}
+	if err := ssh.Unmarshal(request.ExtraData(), &fields); err != nil {
+		request.Reject(ssh.ConnectionFailed, "invalid target")
+		return
+	}
+	conn, err := dial(net.JoinHostPort(fields.Host, strconv.Itoa(int(fields.Port))))
+	if err != nil {
+		request.Reject(ssh.ConnectionFailed, "target unavailable")
+		return
+	}
+	defer conn.Close()
+	channel, requests, err := request.Accept()
+	if err != nil {
+		return
+	}
+	defer channel.Close()
+	go ssh.DiscardRequests(requests)
+	go func() {
+		io.Copy(conn, channel)
+		conn.Close()
+	}()
+	io.Copy(channel, conn)
 }
 
 func newTestStoreVaultHost(t *testing.T, password string, guardEnabled bool) (*store.Store, *crypto.Vault, *store.Host, string) {

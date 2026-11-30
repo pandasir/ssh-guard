@@ -145,7 +145,7 @@
           <p class="eyebrow">
             <span class="version-label" data-version>v0.8.0</span>
             <span class="eyebrow-sep">·</span>
-            <span data-i18n="hero.platform">macOS 13+ Apple Silicon / Windows 10/11 x64</span>
+            <span data-i18n="hero.platform">macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64</span>
             <span class="eyebrow-sep">·</span>
             <span>MIT</span>
           </p>
@@ -190,7 +190,7 @@
           </div>
 
           <p class="platform-note" data-platform-note data-i18n="hero.platformNote">
-            当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)
+            支持 macOS 13+ (Apple Silicon)、Windows 10 (1809+) / 11 (x64) 和 Ubuntu 24.04 LTS X11 (amd64、arm64)
           </p>
 
           <ul
@@ -363,8 +363,7 @@
           <p class="section-kicker">02 / NATIVE EVIDENCE</p>
           <h2 id="features-title" data-i18n="features.title">原生的，能感觉到。</h2>
           <p data-i18n="features.intro">
-            不套 WebView，不监听本机端口，不把凭据交给云端。
-            界面、终端和会话都在一个原生进程里完成。
+            应用默认不监听端口，也没有内置 Web 服务。只有你在 SSH 会话中手动启动转发时，才会创建按需的回环监听。
           </p>
         </div>
 
@@ -538,7 +537,7 @@
             </p>
             <ul>
               <li data-i18n="fit.no1">需要团队共享主机、SSO 或云端同步</li>
-              <li data-i18n="fit.no2">需要 Linux 桌面端或 Intel Mac 版本</li>
+              <li data-i18n="fit.no2">需要 Intel Mac 或其他处理器架构的版本</li>
               <li data-i18n="fit.no3">需要浏览器内或 Web 版 SSH 客户端</li>
             </ul>
           </article>
@@ -577,6 +576,8 @@
                 <option value="windows-portable" data-i18n="download.windowsPortable"
                   >Windows 绿色版</option
                 >
+                <option value="linux-amd64">Linux amd64</option>
+                <option value="linux-arm64">Linux arm64</option>
               </select>
             </label>
             <button
@@ -693,6 +694,40 @@
               下载便携版
             </a>
           </article>
+
+          <article class="download-card download-card--linux" data-download-card="linux-amd64" data-reveal>
+            <div class="download-card-head">
+              <div>
+                <h3>Linux amd64</h3>
+                <p>Ubuntu 24.04 LTS · X11</p>
+              </div>
+              <span class="recommend-badge" data-recommend data-platform-choice="linux-amd64"
+                data-i18n="download.recommend" hidden>推荐</span>
+            </div>
+            <p class="download-copy" data-i18n="download.linuxCardCopy">
+              原生 .tar.gz，包含应用和对应架构的终端运行库。
+            </p>
+            <a class="button button--secondary button--full"
+              href="https://github.com/pandasir/ssh-guard/releases/latest"
+              data-download-link="linux-amd64" data-i18n="download.viewRelease">查看发行版</a>
+          </article>
+
+          <article class="download-card download-card--linux" data-download-card="linux-arm64" data-reveal>
+            <div class="download-card-head">
+              <div>
+                <h3>Linux arm64</h3>
+                <p>Ubuntu 24.04 LTS · X11</p>
+              </div>
+              <span class="recommend-badge" data-recommend data-platform-choice="linux-arm64"
+                data-i18n="download.recommend" hidden>推荐</span>
+            </div>
+            <p class="download-copy" data-i18n="download.linuxCardCopy">
+              原生 .tar.gz，包含应用和对应架构的终端运行库。
+            </p>
+            <a class="button button--secondary button--full"
+              href="https://github.com/pandasir/ssh-guard/releases/latest"
+              data-download-link="linux-arm64" data-i18n="download.viewRelease">查看发行版</a>
+          </article>
         </div>
 
         <div
@@ -737,10 +772,20 @@
             <pre><code>./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app</code></pre>
           </div>
           <div>
+            <p class="note-label" data-i18n="download.linuxFirstOpenLabel">Linux 首次打开</p>
+            <p data-i18n-html="download.linuxFirstOpenBody">
+              用 <code>uname -m</code> 选架构，<code>x86_64</code> 对应 amd64，<code>aarch64</code> 对应 arm64。
+              在 Ubuntu 24.04 LTS 的 X11 会话安装 <code>libgtk-3-0t64</code> 和 <code>fonts-noto-cjk</code>。
+              从同一发行版下载 <code>SHA256SUMS.txt</code>，运行 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>，
+              确认归档校验通过后解压到独立目录，从目录中运行 <code>./ssh-guard</code>。
+            </p>
+          </div>
+          <div>
             <p class="note-label" data-i18n="download.dataLocationLabel">数据保存位置</p>
             <p data-i18n-html="download.dataLocationBody">
               macOS：<code>~/Library/Application Support/SSH-Guard</code><br />
-              Windows：<code>%AppData%\SSH-Guard</code>
+              Windows：<code>%AppData%\SSH-Guard</code><br />
+              Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>
             </p>
             <p data-i18n-html="download.dataPermissions">
               保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。
@@ -793,7 +838,7 @@
             <summary data-i18n="faq.q6">数据保存在哪里？</summary>
             <p data-i18n-html="faq.a6">
               macOS 默认在 <code>~/Library/Application Support/SSH-Guard</code>；Windows 默认在
-              <code>%AppData%\SSH-Guard</code>。可在应用侧边栏点击「数据目录」直接定位。
+              <code>%AppData%\SSH-Guard</code>；Linux 默认在 <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>。可在应用侧边栏点击「数据目录」直接定位。
             </p>
           </details>
           <details>

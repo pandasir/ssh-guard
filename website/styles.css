@@ -1353,7 +1353,7 @@ html[lang="ko"] .feature-card h3 {
 .download-grid {
   display: grid;
   gap: 16px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
 .download-card {
@@ -1364,9 +1364,14 @@ html[lang="ko"] .feature-card h3 {
   border-radius: var(--radius-card);
   background: linear-gradient(155deg, rgba(21, 30, 45, 0.64), var(--panel));
   flex-direction: column;
+  grid-column: span 2;
   transition:
     border-color 180ms ease,
     background-color 180ms ease;
+}
+
+.download-card--linux {
+  grid-column: span 3;
 }
 
 .download-card:hover {
@@ -1469,8 +1474,8 @@ html[lang="ko"] .feature-card h3 {
   margin-top: 34px;
   padding-top: 30px;
   border-top: 1px solid var(--border);
-  gap: 36px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .install-notes > div {
@@ -1941,6 +1946,10 @@ html[lang="ko"] .feature-card h3 {
 
   .download-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .download-card {
+    grid-column: auto;
   }
 
   .download-card:last-child {

@@ -62,13 +62,22 @@ test("detects unsupported Windows ARM64", () => {
   assert.equal(platform.supported, false);
 });
 
-test("detects Linux", () => {
-  const platform = detectPlatform({
+test("detects known and unknown Linux architectures without assuming amd64", () => {
+  const amd64 = detectPlatform({
     userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
     platform: "Linux x86_64",
   });
-  assert.equal(platform.id, "linux");
-  assert.equal(platform.supported, false);
+  assert.equal(amd64.downloadKind, "linux-amd64");
+  assert.equal(amd64.supported, true);
+  const arm64 = detectPlatform({ platform: "Linux", architecture: "arm", bitness: "64" });
+  assert.equal(arm64.downloadKind, "linux-arm64");
+  assert.equal(detectPlatform({ platform: "Linux aarch64" }).id, "linux-arm64");
+  const unknown = detectPlatform({ platform: "Linux x86_64", userAgent: "Linux x86_64 Chrome/137.0.0.0" });
+  assert.equal(unknown.id, "linux-unknown");
+  assert.equal(unknown.downloadKind, null);
+  assert.equal(detectPlatform({ platform: "Linux riscv64" }).id, "linux-unsupported");
+  assert.equal(detectPlatform({ platform: "Linux", architecture: "x86", bitness: "32" }).supported, false);
+  assert.equal(detectPlatform({ platform: "Linux", userAgent: "X11; CrOS x86_64" }).os, "unknown");
 });
 
 test("detects mobile browsers and touch-enabled iPad", () => {
@@ -100,34 +109,49 @@ test("maps manual overrides and primary actions", () => {
     platform: "MacIntel",
     architecture: "arm",
   });
-  assert.deepEqual(primaryActionFor(mac, "auto", true), {
+  const links = { macos: "example", "windows-portable": "example", "linux-arm64": "example" };
+  assert.deepEqual(primaryActionFor(mac, "auto", links), {
     kind: "macos",
     label: "下载 macOS 版",
     useReleasePage: false,
   });
-  assert.deepEqual(primaryActionFor(mac, "windows-portable", true), {
+  assert.deepEqual(primaryActionFor(mac, "windows-portable", links), {
     kind: "windows-portable",
     label: "下载 Windows 版",
     useReleasePage: false,
   });
-  assert.deepEqual(primaryActionFor(mac, "auto", false), {
+  assert.deepEqual(primaryActionFor(mac, "auto"), {
     kind: "macos",
     label: "下载 macOS 版",
     useReleasePage: true,
   });
 
   const unknown = detectPlatform({});
-  assert.deepEqual(primaryActionFor(unknown, "auto", true), {
+  assert.deepEqual(primaryActionFor(unknown, "auto", links), {
     kind: null,
     label: "查看全部版本",
     useReleasePage: true,
   });
+  const arm = detectPlatform({ platform: "Linux aarch64" });
+  assert.deepEqual(primaryActionFor(arm, "auto", links), {
+    kind: "linux-arm64",
+    label: "下载 Linux arm64 版",
+    useReleasePage: false,
+  });
+  for (const unavailable of [{}, { "linux-amd64": "example" }]) {
+    assert.deepEqual(primaryActionFor(arm, "auto", unavailable), {
+      kind: null,
+      label: "查看全部版本",
+      useReleasePage: true,
+    });
+  }
+  assert.equal(primaryActionFor(detectPlatform({ platform: "Linux" }), "linux-arm64", links).kind, "linux-arm64");
 });
 
 test("provides plain platform-specific copy", () => {
   const linux = detectPlatform({
-    userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
-    platform: "Linux x86_64",
+    userAgent: "Mozilla/5.0 (X11; Linux)",
+    platform: "Linux",
   });
   assert.match(platformCopy(linux).banner, /Linux/);
   assert.match(platformCopy(linux).note, /GitHub Releases/);

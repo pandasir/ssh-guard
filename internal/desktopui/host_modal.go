@@ -1,31 +1,47 @@
 package desktopui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
 )
 
 type hostFormState struct {
-	editingID    int64 // 0 for new host
-	name         string
-	username     string
-	address      string
-	port         string
-	authType     store.AuthType
-	password     string
-	privateKey   string
-	passphrase   string
-	guardEnabled bool
-	notes        string
-	errMsg       string
-	pickingKey   bool
-	secretGen    int
+	editingID           int64 // 0 for new host
+	name                string
+	username            string
+	address             string
+	port                string
+	authType            store.AuthType
+	password            string
+	privateKey          string
+	passphrase          string
+	guardEnabled        bool
+	notes               string
+	groupID             int64
+	sshKeyID            int64
+	agentProvider       store.AgentProvider
+	agentPipe           string
+	keyboardInteractive bool
+	tagIDs              []int64
+	jumpIDs             []int64
+	addJumpID           int64
+	proxyKind           store.ProxyKind
+	proxyAddress        string
+	keepAliveSeconds    string
+	routePending        bool
+	confirmDirect       bool
+	activeTab           int // 0=连接与认证, 1=路由与网络, 2=分组与备注
+	errMsg              string
+	pickingKey          bool
+	secretGen           int
 }
 
 func (f *hostFormState) clearSecrets() {
@@ -36,6 +52,7 @@ func (f *hostFormState) clearSecrets() {
 }
 
 func (a *App) openAddHostModal() {
+	a.closeSiblingModals()
 	a.hostModal.clearSecrets()
 	a.hostModal.editingID = 0
 	a.hostModal.name = ""
@@ -45,12 +62,26 @@ func (a *App) openAddHostModal() {
 	a.hostModal.authType = store.AuthPrivateKey
 	a.hostModal.guardEnabled = true
 	a.hostModal.notes = ""
+	a.hostModal.groupID = 0
+	a.hostModal.sshKeyID = 0
+	a.hostModal.agentProvider = store.AgentOpenSSH
+	a.hostModal.agentPipe = ""
+	a.hostModal.keyboardInteractive = false
+	a.hostModal.tagIDs = nil
+	a.hostModal.jumpIDs = nil
+	a.hostModal.addJumpID = 0
+	a.hostModal.proxyKind, a.hostModal.proxyAddress = "", ""
+	a.hostModal.keepAliveSeconds = "0"
+	a.hostModal.routePending = false
+	a.hostModal.confirmDirect = false
+	a.hostModal.activeTab = 0
 	a.hostModal.errMsg = ""
 	a.hostModal.pickingKey = false
 	a.hostOpen = true
 }
 
 func (a *App) openEditHostModal(h store.Host) {
+	a.closeSiblingModals()
 	a.hostModal.clearSecrets()
 	a.hostModal.editingID = h.ID
 	a.hostModal.name = h.Name
@@ -60,6 +91,22 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.authType = h.AuthType
 	a.hostModal.guardEnabled = h.GuardEnabled
 	a.hostModal.notes = h.Notes
+	a.hostModal.groupID = h.GroupID
+	a.hostModal.sshKeyID = h.SSHKeyID
+	a.hostModal.agentProvider = h.AgentProvider
+	if h.AgentProvider == "" {
+		a.hostModal.agentProvider = store.AgentOpenSSH
+	}
+	a.hostModal.agentPipe = h.AgentPipe
+	a.hostModal.keyboardInteractive = h.KeyboardInteractive
+	a.hostModal.tagIDs = append([]int64(nil), h.TagIDs...)
+	a.hostModal.jumpIDs = append([]int64(nil), h.JumpIDs...)
+	a.hostModal.addJumpID = 0
+	a.hostModal.proxyKind, a.hostModal.proxyAddress = h.ProxyKind, h.ProxyAddress
+	a.hostModal.keepAliveSeconds = strconv.Itoa(h.KeepAliveSeconds)
+	a.hostModal.routePending = h.RoutePending
+	a.hostModal.confirmDirect = false
+	a.hostModal.activeTab = 0
 	a.hostModal.errMsg = ""
 	a.hostModal.pickingKey = false
 	a.hostOpen = true
@@ -79,65 +126,86 @@ func (a *App) saveHostForm() {
 	name := strings.TrimSpace(f.name)
 	username := strings.TrimSpace(f.username)
 	address := strings.TrimSpace(f.address)
-	notes := strings.TrimSpace(f.notes)
-	port, err := strconv.Atoi(strings.TrimSpace(f.port))
-	if err != nil || port <= 0 || port > 65535 {
-		port = 22
-	}
-	authType := f.authType
-	if authType != store.AuthPassword && authType != store.AuthPrivateKey {
-		f.errMsg = "认证类型仅支持 password 或 private_key"
-		return
-	}
-
-	secret := f.privateKey
-	if authType == store.AuthPassword {
-		secret = f.password
-	}
-	passphrase := f.passphrase
-
 	if name == "" || address == "" || username == "" {
+		f.activeTab = 0
 		f.errMsg = "名称、地址和用户名不能为空"
 		return
 	}
-
-	if f.editingID == 0 {
-		if secret == "" {
-			f.errMsg = "新增主机时凭据不能为空"
+	portStr := strings.TrimSpace(f.port)
+	port := 22
+	if portStr != "" {
+		parsed, err := strconv.Atoi(portStr)
+		if err != nil || parsed <= 0 || parsed > 65535 {
+			f.activeTab = 0
+			f.errMsg = "端口必须为 1 到 65535 之间的整数"
 			return
 		}
-		secBytes := []byte(secret)
-		secEnv, err := a.vault.EncryptSecret(secBytes)
-		crypto.Zeroize(secBytes)
+		port = parsed
+	}
+
+	proxyAddr := ""
+	if f.proxyKind != store.ProxyDirect {
+		proxyAddr = strings.TrimSpace(f.proxyAddress)
+	}
+	if err := sshproxy.ValidateUpstreamProxy(f.proxyKind, proxyAddr); err != nil {
+		f.activeTab = 1
+		f.errMsg = err.Error()
+		return
+	}
+	keepAliveSeconds := 0
+	if raw := strings.TrimSpace(f.keepAliveSeconds); raw != "" {
+		seconds, err := strconv.Atoi(raw)
+		if err != nil || seconds < 0 || seconds > 3600 {
+			f.activeTab = 1
+			f.errMsg = "SSH 心跳间隔必须介于 0 和 3600 秒之间。"
+			return
+		}
+		keepAliveSeconds = seconds
+	}
+
+	h := &store.Host{}
+	if f.editingID != 0 {
+		var err error
+		h, err = a.store.GetHost(f.editingID)
 		if err != nil {
-			f.errMsg = "加密凭据失败: " + err.Error()
+			f.errMsg = "读取原主机配置失败: " + err.Error()
 			return
 		}
-
-		passEnv := &crypto.Envelope{}
-		if authType == store.AuthPrivateKey && passphrase != "" {
-			passBytes := []byte(passphrase)
-			passEnv, err = a.vault.EncryptSecret(passBytes)
-			crypto.Zeroize(passBytes)
-			if err != nil {
-				f.errMsg = "加密私钥口令失败: " + err.Error()
-				return
-			}
+	}
+	h.Name, h.Username, h.Address, h.Port = name, username, address, port
+	h.GuardEnabled, h.Notes = f.guardEnabled, strings.TrimSpace(f.notes)
+	h.GroupID, h.TagIDs = f.groupID, f.tagIDs
+	h.JumpIDs = f.jumpIDs
+	h.ProxyKind, h.ProxyAddress = f.proxyKind, proxyAddr
+	h.KeepAliveSeconds = keepAliveSeconds
+	if f.confirmDirect && len(h.JumpIDs) == 0 {
+		h.RoutePending = false
+		h.JumpIDs = nil
+	}
+	if len(h.JumpIDs) > 0 {
+		h.RoutePending = false
+		if _, err := a.store.ResolveRoute(context.Background(), *h); err != nil {
+			f.activeTab = 1
+			f.errMsg = err.Error()
+			return
 		}
+	}
 
-		h := &store.Host{
-			Name:          name,
-			Address:       address,
-			Port:          port,
-			Username:      username,
-			AuthType:      authType,
-			EncSecretDEK:  secEnv.EncDEK,
-			EncSecretData: secEnv.EncSecret,
-			EncPassDEK:    passEnv.EncDEK,
-			EncPassData:   passEnv.EncSecret,
-			GuardEnabled:  f.guardEnabled,
-			Notes:         notes,
-		}
+	secret := f.privateKey
+	if f.authType == store.AuthPassword {
+		secret = f.password
+	}
+	phrase := f.passphrase
+	f.clearSecrets()
+
+	if err := a.saveHostCredentials(h, f, secret, phrase); err != nil {
+		f.activeTab = 0
+		f.errMsg = err.Error()
+		return
+	}
+	h.KeyboardInteractive = f.keyboardInteractive && (h.AuthType == store.AuthPassword || h.AuthType == store.AuthPrivateKey || h.AuthType == store.AuthAgent)
+
+	if h.ID == 0 {
 		id, err := a.store.CreateHost(h)
 		if err != nil {
 			f.errMsg = "保存主机失败: " + err.Error()
@@ -146,55 +214,79 @@ func (a *App) saveHostForm() {
 		a.store.AddAuditLog(id, h.Name, "HOST_CREATE", "INFO", "desktop-local",
 			fmt.Sprintf("新增主机 %s@%s:%d (%s)", h.Username, h.Address, h.Port, h.AuthType))
 	} else {
-		existing, err := a.store.GetHost(f.editingID)
-		if err != nil {
-			f.errMsg = "读取原主机配置失败: " + err.Error()
-			return
-		}
-		existing.Name = name
-		existing.Address = address
-		existing.Port = port
-		existing.Username = username
-		existing.AuthType = authType
-		existing.GuardEnabled = f.guardEnabled
-		existing.Notes = notes
-
-		if secret != "" {
-			secBytes := []byte(secret)
-			secEnv, err := a.vault.EncryptSecret(secBytes)
-			crypto.Zeroize(secBytes)
-			if err != nil {
-				f.errMsg = "加密凭据失败: " + err.Error()
-				return
-			}
-			existing.EncSecretDEK = secEnv.EncDEK
-			existing.EncSecretData = secEnv.EncSecret
-		}
-		if authType == store.AuthPassword {
-			existing.EncPassDEK = ""
-			existing.EncPassData = ""
-		} else if passphrase != "" {
-			passBytes := []byte(passphrase)
-			passEnv, err := a.vault.EncryptSecret(passBytes)
-			crypto.Zeroize(passBytes)
-			if err != nil {
-				f.errMsg = "加密私钥口令失败: " + err.Error()
-				return
-			}
-			existing.EncPassDEK = passEnv.EncDEK
-			existing.EncPassData = passEnv.EncSecret
-		}
-
-		if err := a.store.UpdateHost(existing); err != nil {
+		if err := a.store.UpdateHost(h); err != nil {
 			f.errMsg = "更新主机失败: " + err.Error()
 			return
 		}
-		a.store.AddAuditLog(existing.ID, existing.Name, "HOST_UPDATE", "INFO", "desktop-local", "更新主机配置")
+		a.store.AddAuditLog(h.ID, h.Name, "HOST_UPDATE", "INFO", "desktop-local", "更新主机配置")
 	}
-
 	a.closeHostModal()
 	_ = a.loadHosts()
 	a.pushToast("主机已加密保存", name, "info")
+}
+
+func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, phrase string) error {
+	auth, keyID := form.authType, form.sshKeyID
+	if auth == store.AuthPending && h.AuthType == store.AuthPending {
+		return nil
+	}
+	h.AgentProvider, h.AgentPipe = "", ""
+	if auth == store.AuthInteractive {
+		h.AuthType, h.SSHKeyID = auth, 0
+		h.EncSecretDEK, h.EncSecretData = "", ""
+		h.EncPassDEK, h.EncPassData = "", ""
+		return nil
+	}
+	if auth == store.AuthAgent {
+		pipe := strings.TrimSpace(form.agentPipe)
+		if err := sshproxy.ValidateAgentConfiguration(form.agentProvider, pipe); err != nil {
+			return err
+		}
+		h.AuthType, h.SSHKeyID = auth, 0
+		h.EncSecretDEK, h.EncSecretData = "", ""
+		h.EncPassDEK, h.EncPassData = "", ""
+		h.AgentProvider = form.agentProvider
+		if form.agentProvider == store.AgentPageant {
+			h.AgentPipe = pipe
+		}
+		return nil
+	}
+	if auth != store.AuthPassword && auth != store.AuthPrivateKey {
+		return fmt.Errorf("请选择有效的认证方式")
+	}
+	if auth == store.AuthPrivateKey && keyID != 0 {
+		h.AuthType, h.SSHKeyID = auth, keyID
+		h.EncSecretDEK, h.EncSecretData = "", ""
+		h.EncPassDEK, h.EncPassData = "", ""
+		return nil
+	}
+	changed := auth != h.AuthType || h.SSHKeyID != 0
+	if secret == "" && (changed || h.EncSecretData == "") {
+		return fmt.Errorf("请填写认证凭据")
+	}
+	if secret != "" {
+		buf := []byte(secret)
+		env, err := a.vault.EncryptSecret(buf)
+		crypto.Zeroize(buf)
+		if err != nil {
+			return fmt.Errorf("加密凭据失败: %w", err)
+		}
+		h.EncSecretDEK, h.EncSecretData = env.EncDEK, env.EncSecret
+	}
+	if auth == store.AuthPassword || changed || secret != "" {
+		h.EncPassDEK, h.EncPassData = "", ""
+	}
+	if auth == store.AuthPrivateKey && phrase != "" {
+		buf := []byte(phrase)
+		env, err := a.vault.EncryptSecret(buf)
+		crypto.Zeroize(buf)
+		if err != nil {
+			return fmt.Errorf("加密私钥口令失败: %w", err)
+		}
+		h.EncPassDEK, h.EncPassData = env.EncDEK, env.EncSecret
+	}
+	h.AuthType, h.SSHKeyID = auth, 0
+	return nil
 }
 
 func (a *App) triggerPickPrivateKey() {
@@ -203,9 +295,14 @@ func (a *App) triggerPickPrivateKey() {
 	}
 	a.hostModal.pickingKey = true
 	a.hostModal.errMsg = ""
+	editID := a.hostModal.editingID
+	secretGen := a.hostModal.secretGen
 	go func() {
 		content, err := a.pickKeyFn()
 		a.runUI(func() {
+			if !a.unlocked || !a.hostOpen || a.hostModal.editingID != editID || a.hostModal.secretGen != secretGen {
+				return
+			}
 			a.hostModal.pickingKey = false
 			if err != nil {
 				a.hostModal.errMsg = "读取私钥文件失败: " + err.Error()
@@ -232,8 +329,8 @@ func (a *App) renderHostModal(c *ui.Context) {
 	}
 
 	m := ui.DialogBase(c, &a.hostOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 540)
-		panel.MaxHeight(680)
+		styleModalPanel(backdrop, panel, 560)
+		panel.MaxHeight(660)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary)
@@ -242,67 +339,70 @@ func (a *App) renderHostModal(c *ui.Context) {
 			}
 		})
 
-		ui.Scroll(c.Key("host-form-scroll")).Shrink(1).Gap(10).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				ui.Column(c).Grow(1).Children(func() {
-					ui.Field(c, "主机名称 *", func() {
-						ui.TextInput(c.Key("host-name"), &f.name).Placeholder("例如：生产-Web-01").AutoFocus()
-					})
+		// 3-tab segmented bar with configuration badges.
+		routeBadge := ""
+		var routeParts []string
+		if len(f.jumpIDs) > 0 {
+			routeParts = append(routeParts, fmt.Sprintf("%d 跳", len(f.jumpIDs)))
+		}
+		if f.proxyKind == store.ProxyHTTP {
+			routeParts = append(routeParts, "HTTP")
+		} else if f.proxyKind == store.ProxySOCKS5 {
+			routeParts = append(routeParts, "SOCKS5")
+		}
+		if f.routePending && len(f.jumpIDs) == 0 && !f.confirmDirect {
+			routeParts = append(routeParts, "待确认")
+		}
+		if len(routeParts) > 0 {
+			routeBadge = " · " + strings.Join(routeParts, " / ")
+		}
+		metaCount := len(f.tagIDs)
+		if f.groupID != 0 {
+			metaCount++
+		}
+		metaBadge := ""
+		if metaCount > 0 {
+			metaBadge = fmt.Sprintf(" (%d)", metaCount)
+		}
+		tabItems := []struct {
+			idx   int
+			label string
+		}{
+			{0, "连接与认证"},
+			{1, "路由与网络" + routeBadge},
+			{2, "分组与备注" + metaBadge},
+		}
+		ui.Row(c).Gap(6).Padding(4).Radius(9).Background(colInputBg).Border(1, colBorder).Children(func() {
+			for _, item := range tabItems {
+				selected := f.activeTab == item.idx
+				tabBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-tab-%d", item.idx))).Grow(1).Padding(6, 10).Radius(6).Cursor(ui.CursorPointer)
+				if selected {
+					tabBtn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+				} else if tabBtn.Hovered() {
+					tabBtn.Background(ui.RGBA(148, 163, 184, 0.08))
+				}
+				fg := colTextMuted
+				if selected {
+					fg = colTextPrimary
+				}
+				tabBtn.Center().Children(func() {
+					ui.Text(c, item.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 				})
-				ui.Column(c).Grow(1).Children(func() {
-					ui.Field(c, "用户名 *", func() {
-						ui.TextInput(c.Key("host-user"), &f.username).Placeholder("root / ubuntu")
-					})
-				})
-			})
-
-			ui.Row(c).Gap(10).Children(func() {
-				ui.Column(c).Grow(2).Children(func() {
-					ui.Field(c, "主机地址 (IP / 域名) *", func() {
-						ui.TextInput(c.Key("host-addr"), &f.address).Placeholder("10.0.0.12")
-					})
-				})
-				ui.Column(c).Grow(1).Children(func() {
-					ui.Field(c, "SSH 端口 *", func() {
-						ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22")
-					})
-				})
-			})
-
-			ui.Field(c, "认证方式", func() {
-				ui.RadioGroup(c, func() {
-					ui.Radio(c, &f.authType, store.AuthPrivateKey, "公私钥认证 (推荐)")
-					ui.Radio(c, &f.authType, store.AuthPassword, "密码认证")
-				}).Row().Gap(16).Label("认证方式")
-			})
-
-			if f.authType == store.AuthPassword {
-				ui.Field(c, "SSH 密码"+secretHint, func() {
-					ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
-						Password().Placeholder("输入目标服务器密码（AES-256-GCM 加密存储）")
-				})
-			} else {
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "SSH 私钥内容 (PEM / OpenSSH)"+secretHint).FontSize(12).TextColor(colTextMuted)
-						if subtleButton(c, "从本机导入私钥文件...", 4, 9).Disabled(f.pickingKey).Clicked() {
-							a.triggerPickPrivateKey()
-						}
-					})
-					ui.TextArea(c.Key(fmt.Sprintf("host-key-%d", f.secretGen)), &f.privateKey).
-						Height(110).Placeholder("-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----")
-				})
-				ui.Field(c, "私钥口令 Passphrase (可选)", func() {
-					ui.TextInput(c.Key(fmt.Sprintf("host-pass-%d", f.secretGen)), &f.passphrase).
-						Password().Placeholder("若私钥未加密可留空")
-				})
+				if tabBtn.Clicked() {
+					f.activeTab = item.idx
+				}
 			}
+		})
 
-			ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "启用高危命令防误操作守卫（客户端辅助拦截 rm -rf /、mkfs、dd 等，非服务端安全边界）")
-
-			ui.Field(c, "备注", func() {
-				ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息")
-			})
+		ui.Scroll(c.Key("host-form-scroll")).Shrink(1).Gap(10).Children(func() {
+			switch f.activeTab {
+			case 0:
+				a.renderHostModalConnectionTab(c, f, secretHint)
+			case 1:
+				a.renderHostModalRouteTab(c, f)
+			case 2:
+				a.renderHostModalMetaTab(c, f)
+			}
 		})
 
 		if f.errMsg != "" {
@@ -328,6 +428,175 @@ func (a *App) renderHostModal(c *ui.Context) {
 	}
 }
 
+func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secretHint string) {
+	sectionBg := ui.RGBA(15, 23, 42, 0.55)
+
+	// Card 1: Basic connection (2 clean rows: Name, then Address + Port + Username)
+	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(8).Children(func() {
+		ui.Field(c, "主机名称 *", func() {
+			ui.TextInput(c.Key("host-name"), &f.name).Placeholder("例如：生产-Web-01").AutoFocus()
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Column(c).Grow(3).Children(func() {
+				ui.Field(c, "主机地址 *", func() {
+					ui.TextInput(c.Key("host-addr"), &f.address).Placeholder("10.0.0.12 或域名")
+				})
+			})
+			ui.Column(c).Width(78).Children(func() {
+				ui.Field(c, "端口", func() {
+					ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22")
+				})
+			})
+			ui.Column(c).Grow(2).Children(func() {
+				ui.Field(c, "用户名 *", func() {
+					ui.TextInput(c.Key("host-user"), &f.username).Placeholder("root")
+				})
+			})
+		})
+	})
+
+	// Card 2: Authentication (single-row 4-way segmented control + credential fields)
+	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(9).Children(func() {
+		authChoices := []struct {
+			kind  store.AuthType
+			label string
+		}{
+			{store.AuthPrivateKey, "公私钥"},
+			{store.AuthPassword, "密码"},
+			{store.AuthAgent, "Agent"},
+			{store.AuthInteractive, "交互认证"},
+		}
+		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+			for _, opt := range authChoices {
+				selected := f.authType == opt.kind
+				btn := ui.ButtonBase(c.Key(fmt.Sprintf("auth-opt-%s", opt.kind))).Grow(1).Padding(6, 6).Radius(6).Cursor(ui.CursorPointer)
+				fg := colTextMuted
+				if selected {
+					btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+					fg = colTextPrimary
+				} else if btn.Hovered() {
+					btn.Background(ui.RGBA(148, 163, 184, 0.08))
+					fg = colTextSecondary
+				}
+				btn.Center().Children(func() {
+					ui.Text(c, opt.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+				})
+				if btn.Clicked() {
+					f.authType = opt.kind
+				}
+			}
+		})
+
+		switch f.authType {
+		case store.AuthAgent:
+			a.renderAgentFields(c, f)
+		case store.AuthInteractive:
+			ui.Text(c, "连接时按服务端提示动态输入口令或一次性验证码。").FontSize(12).TextColor(colTextMuted)
+		case store.AuthPassword:
+			ui.Field(c, "SSH 密码"+secretHint, func() {
+				ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
+					Password().Placeholder("输入登录密码（本机加密存储）")
+			})
+		case store.AuthPrivateKey:
+			if len(a.sshKeys) > 0 {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Grow(1).Children(func() {
+						if labelPicker(c.Key("host-shared-key"), &f.sshKeyID, []store.HostLabel{{Name: "使用单独私钥"}}, a.sshKeys) {
+							f.clearSecrets()
+						}
+					})
+					if subtleButton(c, "密钥库", 5, 10).Clicked() {
+						a.openSSHKeyEditorOverlay()
+					}
+				})
+			}
+			if f.sshKeyID == 0 {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "私钥内容"+secretHint).FontSize(12).TextColor(colTextMuted)
+						ui.Row(c).Gap(6).Children(func() {
+							if applyDisabledButton(subtleButton(c, "从文件导入", 3, 9), f.pickingKey).Clicked() {
+								a.triggerPickPrivateKey()
+							}
+							if len(a.sshKeys) == 0 {
+								if subtleButton(c, "密钥库", 3, 9).Clicked() {
+									a.openSSHKeyEditorOverlay()
+								}
+							}
+						})
+					})
+					ui.TextArea(c.Key(fmt.Sprintf("host-key-%d", f.secretGen)), &f.privateKey).
+						Height(84).Placeholder("粘贴 PEM / OpenSSH 私钥，或点击右上角从文件导入")
+				})
+				ui.TextInput(c.Key(fmt.Sprintf("host-pass-%d", f.secretGen)), &f.passphrase).
+					Password().Placeholder("私钥口令 Passphrase（未加密可留空）")
+			}
+		}
+	})
+
+	// Compact single-row security & OTP toggles
+	ui.Row(c).Padding(9, 12).Radius(8).Background(ui.RGBA(15, 23, 42, 0.42)).Border(1, colBorder).
+		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
+		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "高危命令守卫").
+			Tooltip("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界")
+		if f.authType == store.AuthPassword || f.authType == store.AuthPrivateKey || f.authType == store.AuthAgent {
+			ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, "允许 OTP 二次认证").
+				Tooltip("允许服务端在主认证后追加 Keyboard-Interactive / OTP 挑战")
+		}
+	})
+}
+
+func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
+	sectionBg := ui.RGBA(15, 23, 42, 0.55)
+	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
+		a.renderJumpChain(c, f)
+		ui.Field(c, "首跳代理", func() {
+			ui.RadioGroup(c, func() {
+				ui.Radio(c, &f.proxyKind, store.ProxyDirect, "不使用代理")
+				ui.Radio(c, &f.proxyKind, store.ProxyHTTP, "HTTP CONNECT")
+				ui.Radio(c, &f.proxyKind, store.ProxySOCKS5, "SOCKS5")
+			}).Row().Gap(10)
+			if f.proxyKind != store.ProxyDirect {
+				ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口")
+			}
+		})
+		ui.Field(c, "SSH 心跳间隔（秒）", func() {
+			ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder("0 表示关闭")
+		})
+		if f.routePending && len(f.jumpIDs) == 0 {
+			ui.Checkbox(c.Key("host-confirm-direct"), &f.confirmDirect, "导入的路由待配置，我已确认改为直连")
+		}
+	})
+}
+
+func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
+	sectionBg := ui.RGBA(15, 23, 42, 0.55)
+	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
+		a.renderHostFormLabels(c, f)
+		ui.Field(c, "备注", func() {
+			ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息")
+		})
+	})
+}
+
+func (a *App) renderAgentFields(c *ui.Context, f *hostFormState) {
+	if !strings.HasPrefix(a.platform, "windows/") {
+		ui.Text(c, "使用 SSH_AUTH_SOCK 指向的本机 Agent。").TextColor(colTextMuted)
+		return
+	}
+	ui.Field(c, "Windows SSH Agent", func() {
+		ui.RadioGroup(c, func() {
+			ui.Radio(c, &f.agentProvider, store.AgentOpenSSH, "系统 OpenSSH")
+			ui.Radio(c, &f.agentProvider, store.AgentPageant, "Pageant")
+		}).Row().Gap(10)
+	})
+	if f.agentProvider == store.AgentPageant {
+		ui.Field(c, "Pageant 本机命名管道", func() {
+			ui.TextInput(c.Key("host-pageant-pipe"), &f.agentPipe).Placeholder("粘贴 Pageant 导出的 IdentityAgent 路径")
+		})
+	}
+}
+
 func (a *App) renderDeleteHostDialog(c *ui.Context) {
 	if !a.deleteAsk || a.deleteTarget == nil {
 		return
@@ -347,6 +616,15 @@ func (a *App) renderDeleteHostDialog(c *ui.Context) {
 
 func (a *App) deleteHost(target store.Host) {
 	a.touchActivity()
+	users, err := a.store.JumpReferences(target.ID)
+	if err != nil {
+		a.pushToast("删除主机失败", err.Error(), "error")
+		return
+	}
+	if len(users) != 0 {
+		a.pushToast("主机仍被用作跳板", strings.Join(users, "、"), "error")
+		return
+	}
 	a.closeTabsForHost(target.ID)
 	if err := a.store.DeleteHost(target.ID); err != nil {
 		a.pushToast("删除主机失败", err.Error(), "error")

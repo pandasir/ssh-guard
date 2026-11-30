@@ -14,6 +14,9 @@ func (a *App) clearUnlockInputs() {
 }
 
 func (a *App) submitUnlock() {
+	if a.vaultDialog != nil {
+		return
+	}
 	pw := a.unlockPass
 	confirm := a.unlockConfirm
 	// Immediately discard bound plaintext secrets & rotate input keys so Undo cannot restore them.
@@ -169,6 +172,9 @@ func (a *App) renderUnlockView(c *ui.Context) {
 
 				if glowPrimaryButton(c, btnLabel, 9, 16).FillWidth().Clicked() {
 					a.submitUnlock()
+				}
+				if !a.initialized && subtleButton(c, "从加密备份恢复", 6, 10).FillWidth().Clicked() {
+					a.openVaultDialog(vaultRestore)
 				}
 			})
 	})

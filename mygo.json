@@ -21,6 +21,7 @@
   },
   "linux": {
     "webview": false,
+    "formats": [],
     "comment": "Zero-Trust Offline SSH Management Desktop App"
   }
 }

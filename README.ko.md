@@ -151,6 +151,8 @@ flowchart TB
 
 #### 설치 및 신뢰 안내
 
+Linux 아카이브는 Ubuntu 24.04 LTS X11 세션에서 실행할 수 있습니다. `uname -m`이 `x86_64`이면 amd64, `aarch64`이면 arm64를 선택하세요. `libgtk-3-0t64`와 `fonts-noto-cjk`를 설치하고 같은 릴리스의 `SHA256SUMS.txt`로 확인하세요. 전용 디렉터리에 압축을 풀고 `./ssh-guard`를 실행합니다. 터미널 라이브러리가 포함되어 있습니다. 기본 데이터 경로는 `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`입니다. SSH 세션에서 포워딩 규칙을 직접 시작할 때 루프백 수신 포트가 열립니다.
+
 1. **공식 Release에서 다운로드**: 같은 [GitHub Release](https://github.com/pandasir/ssh-guard/releases) 페이지에서 플랫폼에 맞는 패키지와 `SHA256SUMS.txt`를 다운로드합니다. macOS에서는 디스크 이미지를 열고 앱을 응용 프로그램 폴더로 드래그합니다. Windows에서는 설치 프로그램 또는 포터블 버전을 선택할 수 있습니다.
 2. **다운로드 검증**: 다운로드 디렉터리에서 해당 명령을 실행하고 출력된 해시값을 `SHA256SUMS.txt`의 동일한 파일 이름에 적힌 값과 한 글자씩 비교합니다. Windows 예시는 포터블 버전이며, 설치 프로그램을 사용할 때는 파일 이름을 바꾸세요.
 

@@ -1,0 +1,234 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/privatefile"
+)
+
+const (
+	backupRecordLimit = 65536
+	backupGroup       = "group"
+	backupTag         = "tag"
+	backupKey         = "key"
+	backupMachine     = "host"
+	backupTrust       = "trust"
+	backupForward     = "forward"
+)
+
+type backupRecord struct {
+	Kind string          `json:"kind"`
+	Data json.RawMessage `json:"data"`
+}
+
+type backupHost struct {
+	Host   Host
+	Secret crypto.Envelope
+	Pass   crypto.Envelope
+}
+
+// ExportVault publishes a new file only after verifying its complete encrypted
+// contents. The private staging file resides on the destination filesystem.
+func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, destination string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	revision, err := vault.Revision()
+	if err != nil {
+		return err
+	}
+	destination, err = filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return fmt.Errorf("备份目标已存在，请选择新文件名：%w", os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	backup, err := crypto.NewBackupCipher(password)
+	if err != nil {
+		return err
+	}
+	defer backup.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	staging := filepath.Join(filepath.Dir(destination), ".ssh-guard-backup-"+rand.Text())
+	file, err := privatefile.Create(staging, true)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staging)
+	defer file.Close()
+	out, err := backup.Writer(file)
+	if err != nil {
+		return err
+	}
+	count := 0
+	err = s.writeVaultSnapshot(ctx, vault, backup.Wrap, func(kind string, value any) error {
+		count++
+		if count > backupRecordLimit {
+			return errors.New("记录数量超出备份格式上限")
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		defer crypto.Zeroize(data)
+		line, err := json.Marshal(backupRecord{Kind: kind, Data: data})
+		if err != nil {
+			return err
+		}
+		defer crypto.Zeroize(line)
+		return out.Record(line)
+	})
+	if err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := backup.Verify(backupInput{ctx, file}); err != nil {
+		return backupReadError(ctx, err)
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return vault.CommitAt(revision, false, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return privatefile.Publish(staging, destination, false)
+	})
+}
+
+type backupInput struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r backupInput) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func backupReadError(ctx context.Context, err error) error {
+	if cancel := ctx.Err(); cancel != nil {
+		return cancel
+	}
+	return err
+}
+
+func (s *Store) writeVaultSnapshot(ctx context.Context, source, destination *crypto.Vault, emit func(string, any) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, kind := range []string{backupGroup, backupTag} {
+		table := "host_groups"
+		if kind == backupTag {
+			table = "tags"
+		}
+		err := visitSnapshotRows(ctx, tx, "SELECT id, name FROM "+table+" ORDER BY id", func(r *sql.Rows) error {
+			var label HostLabel
+			if err := r.Scan(&label.ID, &label.Name); err != nil {
+				return err
+			}
+			return emit(kind, label)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	err = visitSnapshotRows(ctx, tx, "SELECT id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data FROM ssh_keys ORDER BY id", func(r *sql.Rows) error {
+		var key SSHKey
+		if err := r.Scan(&key.ID, &key.Name, &key.Secret.EncDEK, &key.Secret.EncSecret, &key.Pass.EncDEK, &key.Pass.EncSecret); err != nil {
+			return err
+		}
+		if err := rewrapCredentials(source, destination, &key.Secret, &key.Pass); err != nil {
+			return err
+		}
+		return emit(backupKey, key)
+	})
+	if err != nil {
+		return err
+	}
+	err = visitSnapshotRows(ctx, tx, hostFullQuery+" ORDER BY h.id", func(r *sql.Rows) error {
+		h, err := scanHost(r)
+		if err != nil {
+			return err
+		}
+		item := backupHost{Host: *h,
+			Secret: crypto.Envelope{EncDEK: h.EncSecretDEK, EncSecret: h.EncSecretData},
+			Pass:   crypto.Envelope{EncDEK: h.EncPassDEK, EncSecret: h.EncPassData},
+		}
+		item.Host.AgentPipe, item.Host.KnownHostFP = "", ""
+		if err := rewrapCredentials(source, destination, &item.Secret, &item.Pass); err != nil {
+			return err
+		}
+		return emit(backupMachine, item)
+	})
+	if err != nil {
+		return err
+	}
+	err = visitSnapshotRows(ctx, tx, "SELECT host_id, address, port, key_type, fingerprint, public_key_b64, trusted_at FROM known_hosts ORDER BY host_id", func(r *sql.Rows) error {
+		var pin KnownHost
+		if err := r.Scan(&pin.HostID, &pin.Address, &pin.Port, &pin.KeyType, &pin.Fingerprint, &pin.PublicKeyBase64, &pin.TrustedAt); err != nil {
+			return err
+		}
+		return emit(backupTrust, pin)
+	})
+	if err != nil {
+		return err
+	}
+	return visitSnapshotRows(ctx, tx, "SELECT id, host_id, kind, listen_address, target_address FROM forward_rules ORDER BY id", func(r *sql.Rows) error {
+		var rule ForwardRule
+		if err := r.Scan(&rule.ID, &rule.HostID, &rule.Kind, &rule.Listen, &rule.Target); err != nil {
+			return err
+		}
+		return emit(backupForward, rule)
+	})
+}
+
+func visitSnapshotRows(ctx context.Context, tx *sql.Tx, query string, visit func(*sql.Rows) error) error {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func rewrapCredentials(source, destination *crypto.Vault, secret, pass *crypto.Envelope) error {
+	var err error
+	*secret, err = source.Rewrap(*secret, destination)
+	if err != nil {
+		return err
+	}
+	*pass, err = source.Rewrap(*pass, destination)
+	return err
+}

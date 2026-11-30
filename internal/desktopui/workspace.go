@@ -70,6 +70,19 @@ func (a *App) renderWorkspace(c *ui.Context) {
 						}
 					}
 					if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
+						if active.status == "connected" {
+							fwdLabel := "端口转发"
+							fwdCount := 0
+							if active.conn != nil {
+								fwdCount = active.conn.liveSession().ActiveForwardCount()
+							}
+							if fwdCount > 0 {
+								fwdLabel = fmt.Sprintf("● 端口转发 (%d)", fwdCount)
+							}
+							if subtleButton(c, fwdLabel, 5, 11).Label("端口转发").Clicked() {
+								a.openForwardPanel(active)
+							}
+						}
 						label := "远程文件"
 						if active.remoteFiles != nil {
 							label = "关闭文件面板"
@@ -105,6 +118,9 @@ func (a *App) renderWorkspace(c *ui.Context) {
 							counts[key]++
 							seen := counts[key]
 							tabLabel := tab.stripLabel(seen)
+							if tab.authPrompt != nil {
+								tabLabel += " · 待认证"
+							}
 							isCur := idx == a.activeTab
 							bg := colCardBg
 							border := colBorder
@@ -194,8 +210,21 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 	})
 }
 
-func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
+func (a *App) hasBlockingModal(active *SessionTab) bool {
 	if a.hostOpen || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+		return true
+	}
+	if a.vaultDialog != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil {
+		return true
+	}
+	if active != nil && active.authPrompt != nil {
+		return true
+	}
+	return false
+}
+
+func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
+	if a.hasBlockingModal(active) {
 		return false
 	}
 	if active != nil && active.remoteFiles != nil && active.remoteFiles.hasActiveInput() {

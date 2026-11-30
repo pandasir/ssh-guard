@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"ssh-guard/internal/store"
@@ -11,12 +12,22 @@ import (
 
 func (a *App) filteredHosts() []store.Host {
 	q := strings.ToLower(strings.TrimSpace(a.hostQuery))
-	if q == "" {
+	if q == "" && a.groupFilter == 0 && a.tagFilter == 0 {
 		return a.hosts
+	}
+	wantGroup := a.groupFilter
+	if wantGroup == ungroupedHostFilter {
+		wantGroup = 0
 	}
 	var out []store.Host
 	for _, h := range a.hosts {
-		if strings.Contains(strings.ToLower(h.Name), q) ||
+		if a.groupFilter != 0 && h.GroupID != wantGroup {
+			continue
+		}
+		if a.tagFilter != 0 && !slices.Contains(h.TagIDs, a.tagFilter) {
+			continue
+		}
+		if q == "" || strings.Contains(strings.ToLower(h.Name), q) ||
 			strings.Contains(strings.ToLower(h.Address), q) ||
 			strings.Contains(strings.ToLower(h.Username), q) ||
 			strings.Contains(strings.ToLower(h.Notes), q) {
@@ -79,8 +90,8 @@ func (a *App) renderSidebar(c *ui.Context) {
 			}
 		})
 
-		// Host search box
-		ui.Box(c).Padding(10, 12, 6, 12).Children(func() {
+		// Host search box (search first, followed by compact filter bar)
+		ui.Box(c).Padding(10, 12, 4, 12).Children(func() {
 			sf := ui.SearchField(c.Key("host-search"), &a.hostQuery).
 				Placeholder("搜索主机名称 / IP / 用户名").
 				Background(colInputBg).Border(1, colBorder).Radius(7)
@@ -89,16 +100,34 @@ func (a *App) renderSidebar(c *ui.Context) {
 			}
 		})
 
+		a.renderInventoryFilters(c)
+
+		// Lookup maps for card metadata badges
+		groupNames := make(map[int64]string, len(a.hostGroups))
+		for _, g := range a.hostGroups {
+			groupNames[g.ID] = g.Name
+		}
+		tagNames := make(map[int64]string, len(a.hostTags))
+		for _, t := range a.hostTags {
+			tagNames[t.ID] = t.Name
+		}
+
 		// Host list
 		hosts := a.filteredHosts()
 		ui.Scroll(c.Key("host-scroll")).Grow(1).Padding(6, 12, 12, 12).Gap(10).Children(func() {
 			if len(hosts) == 0 {
+				isFiltered := strings.TrimSpace(a.hostQuery) != "" || a.groupFilter != 0 || a.tagFilter != 0
 				msg := "暂无主机，点击右上角「+ 主机」添加"
-				if strings.TrimSpace(a.hostQuery) != "" {
+				if isFiltered {
 					msg = "未找到匹配的主机"
 				}
-				ui.Column(c).Padding(28, 12).Center().Children(func() {
+				ui.Column(c).Padding(28, 12).Gap(10).Center().Children(func() {
 					ui.Text(c, msg).FontSize(12).TextColor(colTextDim).TextAlign(ui.Center)
+					if !isFiltered {
+						if subtleButton(c, "导入 OpenSSH 配置", 5, 12).Clicked() {
+							a.openHostImport()
+						}
+					}
 				})
 				return
 			}
@@ -118,19 +147,44 @@ func (a *App) renderSidebar(c *ui.Context) {
 					fpTag = "已绑定指纹"
 					fpColor = colTextMuted
 				}
+				if h.RoutePending {
+					fpTag = "路由待配置"
+					fpColor = colWarn
+				}
 				if openCount > 0 {
 					fpTag = fmt.Sprintf("%s · 已开 %d 个会话", fpTag, openCount)
 				}
 
 				authLabel := "密码"
-				authColor := colWarn
-				authBg := colWarnBg
-				authBorder := colWarnBorder
-				if h.AuthType == store.AuthPrivateKey {
+				authColor := colTextSecondary
+				authBg := ui.RGBA(148, 163, 184, 0.12)
+				authBorder := ui.RGBA(148, 163, 184, 0.28)
+				switch {
+				case h.AuthType == store.AuthPending:
+					authLabel = "待配置凭据"
+					authColor = colWarn
+					authBg = colWarnBg
+					authBorder = colWarnBorder
+				case h.SSHKeyID != 0:
+					authLabel = "共享密钥"
+					authColor = colAccentText
+					authBg = ui.RGBA(59, 130, 246, 0.12)
+					authBorder = ui.RGBA(96, 165, 250, 0.34)
+				case h.AuthType == store.AuthPrivateKey:
 					authLabel = "公私钥"
 					authColor = colAccentText
 					authBg = ui.RGBA(59, 130, 246, 0.12)
 					authBorder = ui.RGBA(96, 165, 250, 0.34)
+				case h.AuthType == store.AuthAgent:
+					authLabel = "SSH Agent"
+					authColor = colAccentText
+					authBg = ui.RGBA(59, 130, 246, 0.12)
+					authBorder = ui.RGBA(96, 165, 250, 0.34)
+				case h.AuthType == store.AuthInteractive:
+					authLabel = "交互认证"
+					authColor = ui.Hex("#c084fc")
+					authBg = ui.RGBA(168, 85, 247, 0.14)
+					authBorder = ui.RGBA(192, 132, 252, 0.35)
 				}
 
 				title := h.Name
@@ -160,8 +214,42 @@ func (a *App) renderSidebar(c *ui.Context) {
 						ui.Text(c, fpTag).FontSize(11).TextColor(fpColor).SingleLine()
 					})
 
+					var metaChips []string
+					if gName := groupNames[h.GroupID]; gName != "" {
+						metaChips = append(metaChips, "分组:"+gName)
+					}
+					tagShown := 0
+					for _, tid := range h.TagIDs {
+						if tName := tagNames[tid]; tName != "" {
+							if tagShown < 2 {
+								metaChips = append(metaChips, "#"+tName)
+							}
+							tagShown++
+						}
+					}
+					if tagShown > 2 {
+						metaChips = append(metaChips, fmt.Sprintf("+%d", tagShown-2))
+					}
+					if len(h.JumpIDs) > 0 {
+						metaChips = append(metaChips, fmt.Sprintf("跳板×%d", len(h.JumpIDs)))
+					}
+					if h.ProxyKind == store.ProxyHTTP {
+						metaChips = append(metaChips, "HTTP代理")
+					} else if h.ProxyKind == store.ProxySOCKS5 {
+						metaChips = append(metaChips, "SOCKS5代理")
+					}
+					if len(metaChips) > 0 {
+						ui.Row(c).Wrap().Gap(4).Margin(2, 0, 0, 0).Children(func() {
+							for _, chipText := range metaChips {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(ui.RGBA(148, 163, 184, 0.10)).Border(1, colBorder).Children(func() {
+									ui.Text(c, chipText).FontSize(10).TextColor(colTextMuted).SingleLine()
+								})
+							}
+						})
+					}
+
 					ui.Row(c).Gap(7).Margin(6, 0, 0, 0).Children(func() {
-						glowPrimaryButton(c, "连接", 5, 11).OnClick(func() {
+						applyDisabledButton(glowPrimaryButton(c, "连接", 5, 11), h.RoutePending || h.AuthType == store.AuthPending).OnClick(func() {
 							a.connectHost(h.ID)
 						})
 						subtleButton(c, "编辑", 5, 11).OnClick(func() {

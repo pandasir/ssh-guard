@@ -47,7 +47,7 @@
 
 **SSH-Guard** 是一款面向个人开发者与运维工程师的**零信任、全离线**原生 SSH 桌面客户端。它以**凭据最小暴露面**为核心原则：主密码永不落盘，主机密钥仅在 SSH 握手瞬间于内存中解密并立即清零，同时内置主机指纹防中间人（TOFU / MITM）校验、高危命令实时阻断与标准 `asciinema v2` 会话录像回放。
 
-应用基于纯 Go 语言、[`MyGo`](https://github.com/egoist/mygo) 原生桌面框架、Ghostty 终端引擎（`libghostty-vt`）与纯 Go SQLite 构建，会话在进程内直接连通目标服务器，不监听本机网络端口，兼顾原生渲染体验与低内存常驻。
+应用基于纯 Go 语言、[`MyGo`](https://github.com/egoist/mygo) 原生桌面框架、Ghostty 终端引擎（`libghostty-vt`）与纯 Go SQLite 构建。会话在进程内建立 SSH 连接，应用默认不监听网络端口。用户可在已认证会话中按需启动回环转发。
 
 ![SSH-Guard 工作区：主机列表与多标签本地终端](website/assets/workspace.png)
 
@@ -65,7 +65,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>⚡ 纯 Go 原生桌面 + Ghostty 终端</h3>
-      <p>使用 <code>MyGo</code> + <code>libghostty-vt</code> 原生渲染界面与终端，进程内直连不暴露本地端口。支持多标签并发 SSH 会话、本地登录 Shell（同主机可开多个会话）、实时主机检索、原生私钥文件选择器、内联重连以及基于纯 Go SQLite 的跨平台构建。</p>
+      <p>使用 <code>MyGo</code> + <code>libghostty-vt</code> 原生渲染界面与终端，默认不打开本地监听端口。支持多标签并发 SSH 会话、本地登录 Shell（同主机可开多个会话）、实时主机检索、原生私钥文件选择器、内联重连以及基于纯 Go SQLite 的跨平台构建。</p>
     </td>
   </tr>
   <tr>
@@ -154,6 +154,7 @@ flowchart TB
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | 原生桌面版安装镜像（内置签名 `libghostty-vt.dylib`） |
 | **Windows 10/11 安装版 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | NSIS 安装向导，含快捷方式与卸载程序（内置 `ghostty-vt.dll`） |
 | **Windows 10/11 绿色版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% 离线免安装单文件，首次连接按需校验并释放 `ghostty-vt.dll` |
+| **Linux amd64 / arm64** | `ssh-guard-<版本>-linux-<amd64或arm64>.tar.gz` | Ubuntu 24.04 LTS X11，归档内含对应架构的 `libghostty-vt.so` |
 
 #### 安装与信任说明
 
@@ -182,6 +183,22 @@ flowchart TB
 
 应用不包含使用遥测；检查更新需要用户手动触发，并通过 HTTPS 获取更新信息。SSH 会话会连接你指定的服务器。SSH 录像保存在本地，可能包含终端输出中的敏感信息，请妥善保管。
 
+#### Linux 首次运行
+
+在 Ubuntu 24.04 LTS 的 X11 会话中安装 GTK 3 和 CJK 字体。用 `uname -m` 选择归档，`x86_64` 对应 amd64，`aarch64` 对应 arm64。旧发行版若缺少对应归档，可在 [GitHub Releases](https://github.com/pandasir/ssh-guard/releases) 查看可用版本。
+
+```bash
+sudo apt install libgtk-3-0t64 fonts-noto-cjk
+sha256sum --ignore-missing -c SHA256SUMS.txt
+# 确认下载的归档显示 OK 后，从独立目录解压和启动
+read -r -p '输入当前目录中的归档文件名：' archive
+mkdir -p "$HOME/.local/opt/ssh-guard"
+tar -xzf "$archive" -C "$HOME/.local/opt/ssh-guard"
+"$HOME/.local/opt/ssh-guard/ssh-guard"
+```
+
+Linux 的数据默认保存在 `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`，可通过 `SSH_GUARD_DATA_DIR` 指定其他目录。应用启动和解锁时无需外网，也不会下载终端运行库。应用默认不监听端口，回环监听由用户在 SSH 会话中手动启动转发时创建。安装目录只读时，可手动检查更新并前往 Releases 下载。
+
 ---
 
 ### 方式二：从源码运行
@@ -192,6 +209,7 @@ flowchart TB
 - 运行目标系统：
   - **macOS**：macOS 13.0+（Apple Silicon）
   - **Windows**：Windows 10 (1809+) / Windows 11（x64）
+  - **Linux**：Ubuntu 24.04 LTS X11（amd64 / arm64）
 
 #### 克隆并启动开发模式
 
@@ -207,13 +225,53 @@ go tool mygo dev
 
 解锁保险库后，可通过空白工作区 **「>_ 打开本地终端」** 或标签栏右侧 **「+ 终端」** 在同一个 Ghostty 标签面板中同时打开多个独立本机登录 Shell（自动按 `#1 / #2 / ...` 稳定编号，状态栏同步显示 Shell 标题，退出后支持原地「重启终端」）。本地终端不写 `.cast` 录像、不产生 SSH 审计、不参与 TOFU 与高危命令守卫；锁定保险库或退出应用时会自动关闭。
 
+#### 组织和导入主机
+
+通过侧栏的「管理分组和标签」创建分组和标签，在主机表单中分配。每台主机可加入一个分组并添加多个标签，侧栏可结合分组、标签和搜索筛选。
+
+解锁后选择「会话 → 导入 OpenSSH 配置」，打开 `~/.ssh/config` 或手动选择配置文件。预览会列出具体 `Host` 别名及其 `HostName`、`User`、`Port`、可选 `IdentityFile` 和可解析的 `ProxyJump`。确认时可选一个私钥文件加密导入，或稍后配置凭据。已有主机默认跳过。如果跳板未被选中、路由指令不受支持或其他路由配置无法解析，主机会标记为待配置，审核路由后才能连接。导入不会执行 `ProxyCommand` 或 `Match`，也不会读取 `Include` 文件。
+
+#### 共享 SSH 密钥
+
+解锁后在「安全 → SSH 密钥库」创建密钥，并在使用公私钥认证的主机表单中选择它。密钥库列出引用主机。确认替换后，这些主机在下一次握手时使用新密钥。移除全部主机引用后即可删除密钥。
+
+主机也可以选择「本机 SSH Agent」。macOS 和 Linux 使用 `SSH_AUTH_SOCK` 指向的 socket，Windows 默认连接系统 OpenSSH Authentication Agent 的本机命名管道。使用现代 Pageant 时，将它通过 `--openssh-config` 导出的 `IdentityAgent` 本机管道路径填入主机表单。Agent 仅为已验证的 SSH 握手签名，私钥留在 Agent 内。[Pageant 官方说明](https://www.chiark.greenend.org.uk/~sgtatham/putty/wishlist/win-pageant-openssh-interop.html)
+
+需要口令、OTP 或多轮询问时，可将主机认证方式设为 `Keyboard-Interactive`。如果服务端在公钥、Agent 或密码认证后继续询问，勾选「允许服务端请求交互认证」。升级会为既有密码主机保留交互入口，服务端发来提示时由用户输入，应答仅用于当前 SSH 握手。
+
+#### 离线备份、换机和更换主密码
+
+1. 在旧设备解锁后，选择「安全 → 导出加密备份」，为 `.sshguard` 文件设置独立密码并选择一个新文件名。导出和恢复都可以离线完成。请保留该文件及其备份密码。
+2. 在新设备使用全新的数据目录启动 SSH-Guard，点击「从加密备份恢复」，选取文件、输入备份密码并设置新主密码。恢复成功后，用新主密码解锁。已经初始化的保险库不能在原目录导入备份。
+3. 在新设备上重新配置依赖本机 SSH Agent 的主机。首次连接时，已保存的指纹继续按原主机地址和端口校验。
+
+备份包含主机、分组、标签、路由、代理和转发配置、指纹信任、保险库内的凭据及共享密钥引用。审计日志、录像、外部私钥路径、本机 Agent 管道、Agent 内部密钥及一次性认证应答不在备份范围内。远程转发规则在恢复后仍需手动启动。
+
+在「安全 → 更换主密码」重新输入当前密码，再确认新主密码。成功后应用关闭会话并锁库，新主密码在下次解锁生效。旧备份继续使用各自的备份密码。备份格式带版本，恢复需使用支持该格式的应用。需要降版时，使用与旧版匹配的原始数据目录副本。
+
+#### 跳板、代理与端口转发
+
+在主机表单中按连接顺序添加已保存的跳板。应用独立校验每个跳点和目标的 SSH 指纹。「首跳代理」可使用无需认证的 HTTP CONNECT 或 SOCKS5，地址填入 `主机:端口`。SSH 心跳间隔填 `0` 时关闭。启用后，三个间隔内没有回复会结束该会话并指出超时端点。
+
+连接成功后，在标签状态栏打开「端口转发」。保存规则后点击「启动」，界面会显示实际监听地址。`0` 端口让监听侧自动分配端口。
+
+| 规则 | 监听位置 | TCP 目标由哪一侧访问 |
+| --- | --- | --- |
+| 本地 `-L` | 本机回环地址 | SSH 远端访问规则中的目标 |
+| 远程 `-R` | 请求 SSH 远端绑定回环地址 | 本机访问规则中的目标 |
+| 动态 `-D` | 本机回环地址 | SSH 远端访问 SOCKS5 CONNECT 指定的目标 |
+
+本机回环监听可被同机其他进程访问。使用 `-R` 前，请确认远端 `sshd` 允许远程转发，且 `GatewayPorts` 为 `no`，或为 `clientspecified` 并遵守本次回环绑定。该设置由服务端执行。停止规则、断线、重连、关闭标签、锁库和退出都会清理对应监听和活动连接。保存的规则在重连后需要重新手动启动。
+
 #### SFTP 远程文件
 
-在 macOS（Apple Silicon）或 Windows（x64）连接到启用了 SFTP 的 SSH 主机后，点击标签状态栏的「远程文件」即可在终端右侧展开**可拖拽调整宽度的 SFTP 文件抽屉**（双击分割线可复位，不压缩终端纵向行数）：
+连接到启用了 SFTP 的 SSH 主机后，点击标签状态栏的「远程文件」即可在终端右侧展开**可拖拽调整宽度的 SFTP 文件抽屉**（双击分割线可复位，不压缩终端纵向行数）。
 
 - **路径导航与检索**：支持可点击 POSIX 面包屑、点击路径栏空白处或编辑按钮直接输入路径回车跳转、快速返回上一级/初始目录（`~`）/刷新，以及目录内即时过滤、隐藏文件（`.*`）开关与名称/大小/修改时间排序（目录置顶）。
 - **浏览与远程管理**：虚拟滚动列表支持双击进入目录、`Enter`/`Backspace` 键盘导航、行悬停快捷操作与右键菜单，支持**新建文件夹**与**非覆盖重命名**、复制完整远程路径。
 - **上传与下载**：支持点击「上传」或**直接从系统文件管理器拖入单个普通文件**上传，也可下载远程普通文件。目标不存在时直接开始上传；仅当覆盖已有文件时弹出统一风格的确认弹窗。传输期间底部展示可视化进度条、百分比、人类可读体积与一键取消。
+- **批量传输**：进入「批量」后，可加入多个本地文件和目录，或勾选多个远程条目并选择下载目录。预览会列出要确认覆盖的目标。目录层级和空目录均保留。取消或断线时，已经发布的文件和已经创建的目录会保留，可在「批次结果」核对成功、跳过、失败、取消或结果未知的每一项。
+- **删除与权限**：从普通文件的右键菜单选择删除，核对主机和完整路径后再次确认。普通文件和目录可输入三位八进制权限（如 `640` 或 `0640`），修改仅作用于当前条目。
 - **安全与隐私边界**：上传新文件需要服务器提供 OpenSSH 的 `hardlink@openssh.com` v1，覆盖已有文件需要 `posix-rename@openssh.com` v1；新文件以私有权限（`0600`）暂存后原子发布，替换可能改变原文件的权限、所有者或 ACL。应用拒绝检查时发现的符号链接和特殊文件（SFTP v3 无法保证远程路径在检查之后保持不变）。若服务器未确认最终写入，界面会显示「结果未知」并给出目标路径。传输内容不写入 `.cast` 终端录像。
 
 ---
@@ -265,12 +323,13 @@ make build-desktop-win-nsis
 | `make dev-desktop` | 启动 MyGo 原生桌面版热开发模式 |
 | `make build-desktop-mac-m4` | 编译并严格校验 macOS ARM64 原生桌面端（`.app` + `.dmg`） |
 | `make build-desktop-win-nsis` | 编译 Windows NSIS 安装包与离线单文件绿色版 |
+| `make build-desktop-linux` | 编译 Linux amd64 和 arm64 原生归档，禁用 CGO |
 | `make fix-mac-sign` | 清理本地构建 `.app` 的 macOS 隔离属性并重新签名校验 |
 | `make clean` | 清理 `bin/`、`dist/`、`.mygo/` 等构建产物与缓存 |
 
 ### GitHub Actions 自动构建与发布
 
-仓库内置 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)。推送 `v*` 标签后将自动在 Go 1.27 环境下并行构建 macOS 与 Windows 桌面端产物、生成签名在线更新归档/增量补丁/清单（`ssh-guard-*-<target>.tar.gz`、`*.delta`、`update-<target>.json`）、汇总 `SHA256SUMS.txt` 并创建 GitHub Release：
+仓库内置 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)。Go 1.27 并行构建 macOS arm64、Windows amd64、Linux amd64 和 Linux arm64。Linux 归档在相应架构的 Ubuntu 24.04 X11 环境完成启动验证。推送与 `mygo.json` 版本一致的 `v*` 标签后，流程校验四套更新归档、可用的增量补丁及更新清单，生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 ```bash
 git tag v0.7.0

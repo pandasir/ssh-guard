@@ -151,6 +151,8 @@ Go to [**GitHub Releases**](https://github.com/pandasir/ssh-guard/releases), dow
 
 #### Installation and trust
 
+Linux archives are available for amd64 and arm64 on Ubuntu 24.04 LTS with X11. Run `uname -m` and choose amd64 for `x86_64` or arm64 for `aarch64`. Install `libgtk-3-0t64` and `fonts-noto-cjk`, verify the archive against the release's `SHA256SUMS.txt`, then extract it into a separate directory and run `./ssh-guard`. The archive includes the matching terminal library. Data is stored in `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard` by default. SSH forwarding opens loopback listeners only after you manually start a rule within a session.
+
 1. **Download from the official Release**: Download the package for your platform and `SHA256SUMS.txt` from the same [GitHub Release](https://github.com/pandasir/ssh-guard/releases). On macOS, open the disk image and drag the app to Applications. On Windows, choose the installer or portable version.
 2. **Verify the download**: Run the appropriate command in your download directory and compare the output hash character by character with the entry for the same filename in `SHA256SUMS.txt`. The Windows example uses the portable version; replace the filename for the installer.
 

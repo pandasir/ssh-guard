@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,36 +19,67 @@ var ErrNotFound = errors.New("record not found")
 type AuthType string
 
 const (
-	AuthPassword   AuthType = "password"
-	AuthPrivateKey AuthType = "private_key"
+	AuthPassword    AuthType = "password"
+	AuthPrivateKey  AuthType = "private_key"
+	AuthPending     AuthType = "pending"
+	AuthAgent       AuthType = "agent"
+	AuthInteractive AuthType = "keyboard_interactive"
+)
+
+type AgentProvider string
+
+const (
+	AgentOpenSSH AgentProvider = "openssh"
+	AgentPageant AgentProvider = "pageant"
+)
+
+type ProxyKind string
+
+const (
+	ProxyDirect ProxyKind = ""
+	ProxyHTTP   ProxyKind = "http"
+	ProxySOCKS5 ProxyKind = "socks5"
 )
 
 // Host represents a managed SSH target server.
 // Secrets are stored strictly as envelope-encrypted strings.
 type Host struct {
-	ID              int64     `json:"id"`
-	Name            string    `json:"name"`
-	Address         string    `json:"address"`
-	Port            int       `json:"port"`
-	Username        string    `json:"username"`
-	AuthType        AuthType  `json:"auth_type"`
-	GuardEnabled    bool      `json:"guard_enabled"`
-	Notes           string    `json:"notes"`
-	KnownHostFP     string    `json:"known_host_fp,omitempty"`
-	HasSecret       bool      `json:"has_secret"`
-	HasPassphrase   bool      `json:"has_passphrase"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                  int64         `json:"id"`
+	Name                string        `json:"name"`
+	Address             string        `json:"address"`
+	Port                int           `json:"port"`
+	Username            string        `json:"username"`
+	AuthType            AuthType      `json:"auth_type"`
+	GuardEnabled        bool          `json:"guard_enabled"`
+	Notes               string        `json:"notes"`
+	GroupID             int64         `json:"group_id,omitempty"`
+	TagIDs              []int64       `json:"tag_ids,omitempty"`
+	SSHKeyID            int64         `json:"ssh_key_id,omitempty"`
+	JumpIDs             []int64       `json:"jump_ids,omitempty"`
+	RoutePending        bool          `json:"route_pending,omitempty"`
+	AgentProvider       AgentProvider `json:"agent_provider,omitempty"`
+	AgentPipe           string        `json:"agent_pipe,omitempty"`
+	KeyboardInteractive bool          `json:"keyboard_interactive,omitempty"`
+	ProxyKind           ProxyKind     `json:"proxy_kind,omitempty"`
+	ProxyAddress        string        `json:"proxy_address,omitempty"`
+	KeepAliveSeconds    int           `json:"keep_alive_seconds,omitempty"`
+	KnownHostFP         string        `json:"known_host_fp,omitempty"`
+	HasSecret           bool          `json:"has_secret"`
+	HasPassphrase       bool          `json:"has_passphrase"`
+	CreatedAt           time.Time     `json:"created_at"`
+	UpdatedAt           time.Time     `json:"updated_at"`
 
 	// Encrypted secret fields (never serialized to JSON responses)
-	EncSecretDEK    string `json:"-"`
-	EncSecretData   string `json:"-"`
-	EncPassDEK      string `json:"-"`
-	EncPassData     string `json:"-"`
+	EncSecretDEK  string `json:"-"`
+	EncSecretData string `json:"-"`
+	EncPassDEK    string `json:"-"`
+	EncPassData   string `json:"-"`
 }
 
 type KnownHost struct {
 	HostID          int64     `json:"host_id"`
+	Address         string    `json:"address"`
+	Port            int       `json:"port"`
 	KeyType         string    `json:"key_type"`
 	Fingerprint     string    `json:"fingerprint"`
 	PublicKeyBase64 string    `json:"public_key_base64"`
@@ -123,8 +155,7 @@ func (s *Store) ShrinkMemory() error {
 	return err
 }
 
-func (s *Store) migrate() error {
-	schema := `
+const legacySchema = `
 CREATE TABLE IF NOT EXISTS vault_meta (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	salt_b64 TEXT NOT NULL,
@@ -180,16 +211,18 @@ CREATE TABLE IF NOT EXISTS recordings (
 	size_bytes INTEGER NOT NULL DEFAULT 0
 );
 `
-	_, err := s.db.Exec(schema)
-	return err
-}
 
 // --- Vault Meta ---
 
+const vaultMetaQuery = `SELECT salt_b64, verifier_b64 FROM vault_meta WHERE id = 1`
+
 func (s *Store) GetVaultMeta() (*crypto.VaultMeta, error) {
+	return readVaultMeta(s.db.QueryRow(vaultMetaQuery))
+}
+
+func readVaultMeta(row *sql.Row) (*crypto.VaultMeta, error) {
 	var m crypto.VaultMeta
-	err := s.db.QueryRow(`SELECT salt_b64, verifier_b64 FROM vault_meta WHERE id = 1`).
-		Scan(&m.SaltBase64, &m.VerifierBase64)
+	err := row.Scan(&m.SaltBase64, &m.VerifierBase64)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -209,11 +242,18 @@ func (s *Store) SaveVaultMeta(m *crypto.VaultMeta) error {
 
 // --- Hosts ---
 
+const hostRelationsColumns = `
+	COALESCE(h.group_id, 0), (SELECT json_group_array(tag_id) FROM host_tags WHERE host_id = h.id),
+	COALESCE(h.ssh_key_id, 0), h.route_pending,
+	(SELECT json_group_array(jump_id ORDER BY position) FROM host_jumps WHERE host_id = h.id),
+	h.agent_provider, h.agent_pipe, h.keyboard_interactive, h.proxy_kind, h.proxy_address, h.keep_alive_seconds
+`
+
 func (s *Store) ListHosts() ([]Host, error) {
 	rows, err := s.db.Query(`
 		SELECT h.id, h.name, h.address, h.port, h.username, h.auth_type,
 		       h.enc_secret_data, h.enc_pass_data, h.guard_enabled, h.notes,
-		       h.created_at, h.updated_at, COALESCE(k.fingerprint, '')
+		       h.created_at, h.updated_at, COALESCE(k.fingerprint, ''), ` + hostRelationsColumns + `
 		FROM hosts h
 		LEFT JOIN known_hosts k ON k.host_id = h.id
 		ORDER BY h.id DESC
@@ -226,13 +266,17 @@ func (s *Store) ListHosts() ([]Host, error) {
 	var hosts []Host
 	for rows.Next() {
 		var h Host
-		var secData, passData string
+		var secData, passData, tags, jumps string
 		var guardInt int
 		if err := rows.Scan(
 			&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
 			&secData, &passData, &guardInt, &h.Notes,
-			&h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP,
+			&h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
+			&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
 		); err != nil {
+			return nil, err
+		}
+		if err := h.scanRelations(tags, jumps); err != nil {
 			return nil, err
 		}
 		h.GuardEnabled = guardInt != 0
@@ -247,24 +291,37 @@ func (s *Store) ListHosts() ([]Host, error) {
 }
 
 func (s *Store) GetHost(id int64) (*Host, error) {
+	return readHost(s.db, id)
+}
+
+func readHost(db interface{ QueryRow(string, ...any) *sql.Row }, id int64) (*Host, error) {
+	return scanHost(db.QueryRow(hostFullQuery+" WHERE h.id = ?", id))
+}
+
+const hostFullQuery = `
+	SELECT h.id, h.name, h.address, h.port, h.username, h.auth_type,
+	       h.enc_secret_dek, h.enc_secret_data, h.enc_pass_dek, h.enc_pass_data,
+	       h.guard_enabled, h.notes, h.created_at, h.updated_at, COALESCE(k.fingerprint, ''), ` + hostRelationsColumns + `
+	FROM hosts h LEFT JOIN known_hosts k ON k.host_id = h.id
+`
+
+func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 	var h Host
 	var guardInt int
-	err := s.db.QueryRow(`
-		SELECT h.id, h.name, h.address, h.port, h.username, h.auth_type,
-		       h.enc_secret_dek, h.enc_secret_data, h.enc_pass_dek, h.enc_pass_data,
-		       h.guard_enabled, h.notes, h.created_at, h.updated_at, COALESCE(k.fingerprint, '')
-		FROM hosts h
-		LEFT JOIN known_hosts k ON k.host_id = h.id
-		WHERE h.id = ?
-	`, id).Scan(
+	var tags, jumps string
+	err := row.Scan(
 		&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
 		&h.EncSecretDEK, &h.EncSecretData, &h.EncPassDEK, &h.EncPassData,
-		&guardInt, &h.Notes, &h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP,
+		&guardInt, &h.Notes, &h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
+		&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := h.scanRelations(tags, jumps); err != nil {
 		return nil, err
 	}
 	h.GuardEnabled = guardInt != 0
@@ -273,20 +330,53 @@ func (s *Store) GetHost(id int64) (*Host, error) {
 	return &h, nil
 }
 
-func (s *Store) CreateHost(h *Host) (int64, error) {
-	guardInt := 0
-	if h.GuardEnabled {
-		guardInt = 1
+func (h *Host) scanRelations(tags, jumps string) error {
+	if err := json.Unmarshal([]byte(tags), &h.TagIDs); err != nil {
+		return fmt.Errorf("read tags for host %d: %w", h.ID, err)
 	}
-	res, err := s.db.Exec(`
+	if err := json.Unmarshal([]byte(jumps), &h.JumpIDs); err != nil {
+		return fmt.Errorf("read jumps for host %d: %w", h.ID, err)
+	}
+	return nil
+}
+
+func (s *Store) CreateHost(h *Host) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := createHost(tx, h)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func createHost(tx *sql.Tx, h *Host) (int64, error) {
+	id, err := insertHost(tx, h, 0, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	return id, saveHostRelations(tx, id, h)
+}
+
+func insertHost(tx *sql.Tx, h *Host, id int64, createdAt, updatedAt any) (int64, error) {
+	res, err := tx.Exec(`
 		INSERT INTO hosts (
-			name, address, port, username, auth_type,
+			id, name, address, port, username, auth_type,
 			enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data,
-			guard_enabled, notes
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, h.Name, h.Address, h.Port, h.Username, h.AuthType,
+			guard_enabled, notes, group_id, ssh_key_id, route_pending, agent_provider, agent_pipe,
+			keyboard_interactive, proxy_kind, proxy_address, keep_alive_seconds, created_at, updated_at
+		) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?,
+			COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+	`, id, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
-		guardInt, h.Notes,
+		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
+		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds, createdAt, updatedAt,
 	)
 	if err != nil {
 		return 0, err
@@ -295,21 +385,44 @@ func (s *Store) CreateHost(h *Host) (int64, error) {
 }
 
 func (s *Store) UpdateHost(h *Host) error {
-	guardInt := 0
-	if h.GuardEnabled {
-		guardInt = 1
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`
+	defer tx.Rollback()
+	result, err := tx.Exec(`
 		UPDATE hosts
 		SET name = ?, address = ?, port = ?, username = ?, auth_type = ?,
 		    enc_secret_dek = ?, enc_secret_data = ?, enc_pass_dek = ?, enc_pass_data = ?,
-		    guard_enabled = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+		    guard_enabled = ?, notes = ?, group_id = NULLIF(?, 0), ssh_key_id = NULLIF(?, 0),
+		    route_pending = ?, agent_provider = ?, agent_pipe = ?, keyboard_interactive = ?,
+		    proxy_kind = ?, proxy_address = ?, keep_alive_seconds = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
-		guardInt, h.Notes, h.ID,
+		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
+		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds, h.ID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec("DELETE FROM host_tags WHERE host_id = ?", h.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM host_jumps WHERE host_id = ?", h.ID); err != nil {
+		return err
+	}
+	if err := saveHostRelations(tx, h.ID, h); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteHost(id int64) error {
@@ -322,9 +435,9 @@ func (s *Store) DeleteHost(id int64) error {
 func (s *Store) GetKnownHost(hostID int64) (*KnownHost, error) {
 	var kh KnownHost
 	err := s.db.QueryRow(`
-		SELECT host_id, key_type, fingerprint, public_key_b64, trusted_at
+		SELECT host_id, address, port, key_type, fingerprint, public_key_b64, trusted_at
 		FROM known_hosts WHERE host_id = ?
-	`, hostID).Scan(&kh.HostID, &kh.KeyType, &kh.Fingerprint, &kh.PublicKeyBase64, &kh.TrustedAt)
+	`, hostID).Scan(&kh.HostID, &kh.Address, &kh.Port, &kh.KeyType, &kh.Fingerprint, &kh.PublicKeyBase64, &kh.TrustedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -335,15 +448,26 @@ func (s *Store) GetKnownHost(hostID int64) (*KnownHost, error) {
 }
 
 func (s *Store) UpsertKnownHost(kh *KnownHost) error {
-	_, err := s.db.Exec(`
-		INSERT INTO known_hosts (host_id, key_type, fingerprint, public_key_b64, trusted_at)
-		VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+	result, err := s.db.Exec(`
+		INSERT INTO known_hosts (host_id, address, port, key_type, fingerprint, public_key_b64, trusted_at)
+		SELECT id, address, port, ?, ?, ?, CURRENT_TIMESTAMP
+		FROM hosts
+		WHERE id = ? AND ((address = ? AND port = ?) OR (? = '' AND ? = 0))
 		ON CONFLICT(host_id) DO UPDATE SET
+			address = excluded.address,
+			port = excluded.port,
 			key_type = excluded.key_type,
 			fingerprint = excluded.fingerprint,
 			public_key_b64 = excluded.public_key_b64,
 			trusted_at = CURRENT_TIMESTAMP
-	`, kh.HostID, kh.KeyType, kh.Fingerprint, kh.PublicKeyBase64)
+	`, kh.KeyType, kh.Fingerprint, kh.PublicKeyBase64, kh.HostID, kh.Address, kh.Port, kh.Address, kh.Port)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

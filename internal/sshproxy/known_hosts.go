@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 
 	"ssh-guard/internal/store"
 
@@ -12,18 +13,35 @@ import (
 )
 
 // HostKeyUntrustedError is returned on first connection when TOFU approval is required.
+type HostEndpoint struct {
+	ID      int64
+	Name    string
+	Address string
+	Port    int
+}
+
+func (e HostEndpoint) String() string {
+	return net.JoinHostPort(e.Address, strconv.Itoa(e.Port))
+}
+
+func hostEndpoint(host store.Host) HostEndpoint {
+	return HostEndpoint{ID: host.ID, Name: host.Name, Address: host.Address, Port: host.Port}
+}
+
 type HostKeyUntrustedError struct {
+	Endpoint        HostEndpoint
 	KeyType         string
 	Fingerprint     string
 	PublicKeyBase64 string
 }
 
 func (e *HostKeyUntrustedError) Error() string {
-	return fmt.Sprintf("untrusted host key: %s (%s)", e.Fingerprint, e.KeyType)
+	return fmt.Sprintf("untrusted host key at %s: %s (%s)", e.Endpoint, e.Fingerprint, e.KeyType)
 }
 
 // HostKeyMismatchError is returned when a host's public key has changed (potential MITM).
 type HostKeyMismatchError struct {
+	Endpoint        HostEndpoint
 	ExpectedFP      string
 	ActualFP        string
 	ActualKeyType   string
@@ -31,20 +49,21 @@ type HostKeyMismatchError struct {
 }
 
 func (e *HostKeyMismatchError) Error() string {
-	return fmt.Sprintf("HOST KEY MISMATCH! expected %s, got %s", e.ExpectedFP, e.ActualFP)
+	return fmt.Sprintf("HOST KEY MISMATCH at %s: expected %s, got %s", e.Endpoint, e.ExpectedFP, e.ActualFP)
 }
 
 // NewStrictHostKeyCallback enforces TOFU + strict fingerprint matching.
 // It NEVER silently accepts unknown or changed host keys.
-func NewStrictHostKeyCallback(st *store.Store, hostID int64) ssh.HostKeyCallback {
+func NewStrictHostKeyCallback(st *store.Store, host store.Host) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		actualFP := ssh.FingerprintSHA256(key)
 		actualType := key.Type()
 		actualPubB64 := base64.StdEncoding.EncodeToString(key.Marshal())
 
-		kh, err := st.GetKnownHost(hostID)
-		if errors.Is(err, store.ErrNotFound) {
+		kh, err := st.GetKnownHost(host.ID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (kh.Address != host.Address || kh.Port != host.Port)) {
 			return &HostKeyUntrustedError{
+				Endpoint:        hostEndpoint(host),
 				KeyType:         actualType,
 				Fingerprint:     actualFP,
 				PublicKeyBase64: actualPubB64,
@@ -56,6 +75,7 @@ func NewStrictHostKeyCallback(st *store.Store, hostID int64) ssh.HostKeyCallback
 
 		if kh.Fingerprint != actualFP || kh.PublicKeyBase64 != actualPubB64 {
 			return &HostKeyMismatchError{
+				Endpoint:        hostEndpoint(host),
 				ExpectedFP:      kh.Fingerprint,
 				ActualFP:        actualFP,
 				ActualKeyType:   actualType,

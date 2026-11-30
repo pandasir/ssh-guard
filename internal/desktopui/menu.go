@@ -7,6 +7,7 @@ const (
 	menuIDAppCheckUpdates  = "app.check_updates"
 	menuIDNewLocal         = "session.new_local"
 	menuIDNewHost          = "session.new_host"
+	menuIDImportConfig     = "session.import_ssh_config"
 	menuIDReconnect        = "session.reconnect"
 	menuIDCloseTab         = "session.close_tab"
 	menuIDCloseAllTabs     = "session.close_all"
@@ -19,6 +20,10 @@ const (
 	menuIDZoomReset        = "terminal.zoom_reset"
 	menuIDToggleSidebar    = "view.toggle_sidebar"
 	menuIDLockVault        = "security.lock_vault"
+	menuIDVaultExport      = "security.export_vault"
+	menuIDVaultRestore     = "security.restore_vault"
+	menuIDVaultRotate      = "security.rotate_vault"
+	menuIDSSHKeys          = "security.ssh_keys"
 	menuIDRecordings       = "security.recordings"
 	menuIDAuditLogs        = "security.audit_logs"
 	menuIDHelpAbout        = "help.about"
@@ -30,6 +35,8 @@ const (
 // native menu rebuilds on steady-state frames.
 type menuState struct {
 	unlocked       bool
+	canLock        bool
+	canRestore     bool
 	hasTabs        bool
 	canReconnect   bool
 	sidebarVisible bool
@@ -89,6 +96,13 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 					a.openAddHostModal()
 					a.syncAppMenu()
 				})
+			},
+		},
+		{
+			ID:    menuIDImportConfig,
+			Label: "导入 OpenSSH 配置...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(a.openHostImport)
 			},
 		},
 		mygo.Separator(),
@@ -230,6 +244,35 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 
 	securityItems := []*mygo.MenuItem{
 		{
+			ID:    menuIDVaultExport,
+			Label: "导出加密备份...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() { a.openVaultDialog(vaultExport) })
+			},
+		},
+		{
+			ID:    menuIDVaultRestore,
+			Label: "从加密备份恢复...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() { a.openVaultDialog(vaultRestore) })
+			},
+		},
+		{
+			ID:    menuIDVaultRotate,
+			Label: "更换主密码...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() { a.openVaultDialog(vaultRotate) })
+			},
+		},
+		mygo.Separator(),
+		{
+			ID:    menuIDSSHKeys,
+			Label: "SSH 密钥库...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(a.openSSHKeyEditor)
+			},
+		},
+		{
 			ID:          menuIDLockVault,
 			Label:       "立即锁定凭证库",
 			Accelerator: menuShortcut(goos, "Cmd+Shift+L", "Ctrl+Shift+L"),
@@ -345,7 +388,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 }
 
 func (a *App) computeMenuState() menuState {
-	unlocked := a.unlocked
+	unlocked := a.unlocked && a.vaultDialog == nil
 	active := a.activeSessionTab()
 	hasTabs := unlocked && len(a.tabs) > 0
 	canReconnect := unlocked && active != nil && !active.closing && (active.status == "idle" || active.status == "error")
@@ -353,6 +396,8 @@ func (a *App) computeMenuState() menuState {
 
 	return menuState{
 		unlocked:       unlocked,
+		canLock:        a.unlocked,
+		canRestore:     !a.initialized && a.vaultDialog == nil,
 		hasTabs:        hasTabs,
 		canReconnect:   canReconnect,
 		sidebarVisible: !a.sidebarHidden,
@@ -382,6 +427,7 @@ func (a *App) syncAppMenu() bool {
 
 	setEnabled(menuIDNewLocal, next.unlocked)
 	setEnabled(menuIDNewHost, next.unlocked)
+	setEnabled(menuIDImportConfig, next.unlocked)
 	setEnabled(menuIDReconnect, next.canReconnect)
 	setEnabled(menuIDCloseTab, next.hasTabs)
 	setEnabled(menuIDCloseAllTabs, next.hasTabs)
@@ -398,7 +444,11 @@ func (a *App) syncAppMenu() bool {
 		it.SetChecked(next.sidebarVisible)
 	}
 
-	setEnabled(menuIDLockVault, next.unlocked)
+	setEnabled(menuIDLockVault, next.canLock)
+	setEnabled(menuIDVaultExport, next.unlocked)
+	setEnabled(menuIDVaultRestore, next.canRestore)
+	setEnabled(menuIDVaultRotate, next.unlocked)
+	setEnabled(menuIDSSHKeys, next.unlocked)
 	setEnabled(menuIDRecordings, next.unlocked)
 	setEnabled(menuIDAuditLogs, next.unlocked)
 

@@ -148,7 +148,7 @@ func (b *defaultUpdateBackend) fallbackReason(portable bool) string {
 	if b.isDev != nil && b.isDev() {
 		return "当前为开发模式构建，不支持应用内原地替换，请前往 GitHub 下载正式发布包。"
 	}
-	return "当前安装目录不可写（例如只读磁盘镜像或受限目录），不支持应用内原地替换，请前往 GitHub 下载安装包。"
+	return "当前安装目录不可写，请前往 GitHub Releases 下载对应平台的发布包。"
 }
 
 func (b *defaultUpdateBackend) checkManifestFallback(ctx context.Context, reason string) (*updateOffer, error) {

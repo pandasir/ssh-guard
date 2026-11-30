@@ -176,6 +176,38 @@ func TestUpdaterDefaultBackendManifestFallback(t *testing.T) {
 	}
 }
 
+func TestLinuxUpdaterReadOnlyChecksOnlyMatchingArchitecture(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			requests := 0
+			b := &defaultUpdateBackend{
+				updaterEnabled: func() bool { return false },
+				updaterCheck: func(context.Context) (*mygo.Update, error) {
+					t.Fatal("read-only install tried the writable updater")
+					return nil, nil
+				},
+				platformTarget: func() string { return "linux-" + arch },
+				currentVersion: func() string { return "0.9.0" },
+				httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					requests++
+					if r.Method != http.MethodGet || r.URL.String() != defaultManifestBaseURL+"/update-linux-"+arch+".json" {
+						t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"version":"0.9.1"}`)),
+					}, nil
+				})},
+			}
+			offer, err := b.Check(t.Context())
+			if err != nil || offer == nil || offer.CanInstall || offer.Install != nil ||
+				offer.ReleaseURL != defaultReleasesPageURL+"/tag/v0.9.1" || requests != 1 {
+				t.Fatalf("unexpected Linux fallback, %+v (%v), %d requests", offer, err, requests)
+			}
+		})
+	}
+}
+
 func TestUpdaterNoBackgroundNetworkOnInit(t *testing.T) {
 	backend := &fakeUpdateBackend{}
 	app, err := NewApp(Options{

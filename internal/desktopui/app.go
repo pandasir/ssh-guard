@@ -44,6 +44,7 @@ type Options struct {
 	// Test / injection hooks (nil uses production defaults).
 	DialConn      func(ctx context.Context, addr string) (net.Conn, error)
 	PickKeyFn     func() (string, error)
+	PickConfigFn  func() (string, error)
 	OpenDirFn     func(dir string) error
 	OpenURLFn     func(rawURL string) error
 	RelaunchFn    func()
@@ -64,6 +65,7 @@ type App struct {
 
 	dialConnFn     func(ctx context.Context, addr string) (net.Conn, error)
 	pickKeyFn      func() (string, error)
+	pickConfigFn   func() (string, error)
 	openDirFn      func(dir string) error
 	openURLFn      func(rawURL string) error
 	relaunchFn     func()
@@ -89,10 +91,19 @@ type App struct {
 	unlockErr     string
 	unlockInfo    string
 	unlockGen     int
+	vaultDialog   *vaultDialog
 
 	// Host inventory & search
 	hosts        []store.Host
 	hostQuery    string
+	hostGroups   []store.HostLabel
+	hostTags     []store.HostLabel
+	groupFilter  int64
+	tagFilter    int64
+	hostLabels   hostLabelDialog
+	hostImport   *hostImportState
+	sshKeys      []store.HostLabel
+	sshKeyEditor *sshKeyEditor
 	hostModal    hostFormState
 	hostOpen     bool
 	deleteAsk    bool
@@ -106,6 +117,7 @@ type App struct {
 	termFontSize  float32
 	sidebarHidden bool
 	sftpSplitPct  float32
+	forwardPanel  *forwardPanel
 	aboutOpen     bool
 	update        updateState
 
@@ -184,6 +196,7 @@ func NewApp(opts Options) (*App, error) {
 		idle:            idle,
 		dialConnFn:      opts.DialConn,
 		pickKeyFn:       opts.PickKeyFn,
+		pickConfigFn:    opts.PickConfigFn,
 		openDirFn:       opts.OpenDirFn,
 		openURLFn:       opts.OpenURLFn,
 		relaunchFn:      opts.RelaunchFn,
@@ -207,6 +220,9 @@ func NewApp(opts Options) (*App, error) {
 	}
 	if app.pickKeyFn == nil {
 		app.pickKeyFn = app.pickPrivateKeyNative
+	}
+	if app.pickConfigFn == nil {
+		app.pickConfigFn = app.pickSSHConfigNative
 	}
 	app.loadTerminalFn = func() error {
 		if err := EnsurePortableRuntime(); err != nil {
@@ -296,9 +312,16 @@ func (a *App) touchActivity() {
 // LockVault tears down all active sessions and replay players, wipes UI secrets
 // and the in-memory KEK, writes an audit log entry, and returns to the lock screen.
 func (a *App) LockVault(reason string) {
+	wasUnlocked := a.unlocked
+	a.closeVaultDialog()
+	if a.vault != nil {
+		a.vault.Lock()
+	}
 	if a.idle != nil {
 		a.idle.Stop()
 	}
+	a.closeHostImport()
+	a.closeSSHKeyEditor()
 	a.closeAllTabs()
 	a.stopReplay()
 
@@ -318,6 +341,12 @@ func (a *App) LockVault(reason string) {
 	a.recordings = nil
 	a.hosts = nil
 	a.hostQuery = ""
+	a.hostGroups = nil
+	a.hostTags = nil
+	a.sshKeys = nil
+	a.groupFilter = 0
+	a.tagFilter = 0
+	a.hostLabels = hostLabelDialog{}
 
 	a.clearUnlockInputs()
 	a.unlocked = false
@@ -325,15 +354,12 @@ func (a *App) LockVault(reason string) {
 		a.unlockInfo = reason
 	}
 
-	if a.vault != nil && a.vault.IsUnlocked() {
-		a.vault.Lock()
-		if a.store != nil {
-			detail := "手动锁定凭证库，内存主密钥已清零"
-			if reason != "" {
-				detail = reason
-			}
-			a.store.AddAuditLog(0, "Vault", "VAULT_LOCK", "INFO", "desktop-local", detail)
+	if wasUnlocked && a.store != nil {
+		detail := "手动锁定凭证库，内存主密钥已清零"
+		if reason != "" {
+			detail = reason
 		}
+		a.store.AddAuditLog(0, "Vault", "VAULT_LOCK", "INFO", "desktop-local", detail)
 	}
 	if a.store != nil {
 		_ = a.store.ShrinkMemory()
@@ -358,15 +384,18 @@ func (a *App) shutdown(uiLocked bool) {
 		}
 		a.update.gen++
 		a.cancelUpdateOp()
+		a.closeVaultDialog()
+		if a.vault != nil {
+			a.vault.Lock()
+		}
+		a.closeHostImport()
+		a.closeSSHKeyEditor()
 		a.closeAllTabs()
 		a.stopReplay()
 		a.clearUnlockInputs()
 		a.hostModal.clearSecrets()
 		if needLock {
 			a.uiMu.Unlock()
-		}
-		if a.vault != nil {
-			a.vault.Lock()
 		}
 		if a.store != nil {
 			_ = a.store.Close()
@@ -417,6 +446,7 @@ func (a *App) View(c *ui.Context) {
 	if !a.unlocked {
 		a.renderUnlockView(c)
 		a.renderAboutModal(c)
+		a.renderVaultDialog(c)
 		return
 	}
 
@@ -429,13 +459,36 @@ func (a *App) View(c *ui.Context) {
 	})
 
 	// Native modals rendered above the workspace.
+	if a.vaultDialog != nil {
+		a.renderVaultDialog(c)
+		return
+	}
 	a.renderHostModal(c)
+	a.renderHostLabels(c)
+	a.renderHostImport(c)
+	a.renderSSHKeyEditor(c)
 	a.renderDeleteHostDialog(c)
 	a.renderTofuModal(c)
+	a.renderSSHAuthPrompt(c)
+	a.renderForwardPanel(c)
 	a.renderAuditModal(c)
 	a.renderRecordingsModal(c)
 	a.renderReplayModal(c)
 	a.renderAboutModal(c)
+}
+
+func (a *App) closeSiblingModals() {
+	a.hostOpen = false
+	a.hostModal.clearSecrets()
+	a.hostLabels.open = false
+	a.closeHostImport()
+	a.closeSSHKeyEditor()
+	a.forwardPanel = nil
+	a.deleteAsk = false
+	a.deleteTarget = nil
+	a.auditOpen = false
+	a.recordingsOpen = false
+	a.aboutOpen = false
 }
 
 func (a *App) toggleSidebar() {
@@ -451,7 +504,22 @@ func (a *App) loadHosts() error {
 	if err != nil {
 		return err
 	}
+	groups, err := a.store.ListHostLabels(store.GroupLabel)
+	if err != nil {
+		return err
+	}
+	tags, err := a.store.ListHostLabels(store.TagLabel)
+	if err != nil {
+		return err
+	}
+	keys, err := a.store.ListSSHKeys()
+	if err != nil {
+		return err
+	}
 	a.hosts = hosts
+	a.hostGroups = groups
+	a.hostTags = tags
+	a.sshKeys = keys
 	return nil
 }
 

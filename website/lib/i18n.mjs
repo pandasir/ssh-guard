@@ -36,13 +36,13 @@ const MESSAGES = {
     "nav.downloadShort": "下载",
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "下载",
-    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64",
+    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64",
     "hero.title": "把 SSH 的安全边界，<br /><span>收回本机。</span>",
     "hero.lede":
       "SSH-Guard 是一款 100% 离线、零信任的 SSH 原生桌面客户端。凭据只存在本机，主机指纹变更立即阻断，高危命令在按下回车前被拦下。",
     "hero.downloadMac": "下载 macOS 版",
     "hero.viewSource": "查看源码",
-    "hero.platformNote": "当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)",
+    "hero.platformNote": "支持 macOS 13+ (Apple Silicon)、Windows 10 (1809+) / 11 (x64) 和 Ubuntu 24.04 LTS X11 (amd64、arm64)",
     "hero.trustLocal": "数据只在本机",
     "hero.trustNoAccount": "无账号",
     "hero.trustNoTelemetry": "无遥测",
@@ -78,8 +78,7 @@ const MESSAGES = {
     "security.guardStatusRunning": "匹配中…",
     "security.guardRunAgain": "再次演示",
     "features.title": "原生的，能感觉到。",
-    "features.intro":
-      "不套 WebView，不监听本机端口，不把凭据交给云端。界面、终端和会话都在一个原生进程里完成。",
+    "features.intro": "应用默认不监听端口，也没有内置 Web 服务。只有你在 SSH 会话中手动启动转发时，才会创建按需的回环监听。",
     "features.workspaceAlt": "SSH-Guard 工作区展示主机侧边栏、多个终端标签和原生命令输出",
     "features.workspaceFooter": "原生 Ghostty 终端 / 多标签 SSH / 进程内直连",
     "features.vaultTitle": "每条凭据，独立信封",
@@ -115,7 +114,7 @@ const MESSAGES = {
     "fit.yes4": "接受开源工具，并愿意核对发布产物",
     "fit.noLabel": "暂时不适合你，如果你：",
     "fit.no1": "需要团队共享主机、SSO 或云端同步",
-    "fit.no2": "需要 Linux 桌面端或 Intel Mac 版本",
+    "fit.no2": "需要 Intel Mac 或其他处理器架构的版本",
     "fit.no3": "需要浏览器内或 Web 版 SSH 客户端",
     "download.title": "从本机开始，不经过云端。",
     "download.intro":
@@ -144,7 +143,7 @@ const MESSAGES = {
       "若首次打开被 Gatekeeper 拦截，可使用仓库内脚本清除隔离属性并重新本地签名：",
     "download.dataLocationLabel": "数据保存位置",
     "download.dataLocationBody":
-      "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code>",
+      "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code><br />Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
       "保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。",
     "download.releaseErrorRetry": "无法获取最新版本信息，重试不会影响现有下载链接",
@@ -169,7 +168,7 @@ const MESSAGES = {
       "不会。只有你手动点击「检查更新」时才会访问 GitHub Releases，并通过内置 Ed25519 公钥验签。",
     "faq.q6": "数据保存在哪里？",
     "faq.a6":
-      "macOS 默认在 <code>~/Library/Application Support/SSH-Guard</code>；Windows 默认在 <code>%AppData%\\SSH-Guard</code>。可在应用侧边栏点击「数据目录」直接定位。",
+      "macOS 默认在 <code>~/Library/Application Support/SSH-Guard</code>；Windows 默认在 <code>%AppData%\\SSH-Guard</code>；Linux 默认在 <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>。可在应用侧边栏点击「数据目录」直接定位。",
     "faq.q7": "为什么 macOS 首次打开会提示无法验证开发者？",
     "faq.a7":
       "当前开源构建未经过 Apple 公证。可先核对 <code>SHA256SUMS.txt</code>，再使用仓库内 <code>scripts/fix-mac-gatekeeper.sh</code> 清除隔离属性并重新本地签名。",
@@ -177,15 +176,27 @@ const MESSAGES = {
     "footer.analytics": "网站使用无 Cookie 的 Cloudflare Web Analytics。",
     "noscript":
       "未启用 JavaScript。自动平台识别和版本信息更新不可用，但所有下载会前往 GitHub Releases 最新版本页面。",
+    "platform.downloadLinuxAMD64": "下载 Linux amd64 版",
+    "platform.downloadLinuxARM64": "下载 Linux arm64 版",
+    "platform.linuxAMD64": "Linux amd64",
+    "platform.linuxARM64": "Linux arm64",
+    "platform.linuxUnsupported": "当前 Linux 归档仅支持 amd64 和 arm64。可前往 GitHub Releases 查看全部版本。",
+    "platform.linuxBaseline": "Linux 运行环境为 Ubuntu 24.04 LTS 的 X11 会话。",
+    "platform.linuxMissing": "尚未找到对应架构的归档。请到 GitHub Releases 查看可用版本。",
+    "download.downloadArchive": "下载归档",
+    "download.viewRelease": "查看发行版",
+    "download.linuxCardCopy": "原生 .tar.gz，包含应用和对应架构的终端运行库。",
+    "download.linuxFirstOpenLabel": "Linux 首次打开",
+    "download.linuxFirstOpenBody": "用 <code>uname -m</code> 选架构，<code>x86_64</code> 对应 amd64，<code>aarch64</code> 对应 arm64。在 Ubuntu 24.04 LTS 的 X11 会话安装 <code>libgtk-3-0t64</code> 和 <code>fonts-noto-cjk</code>。从同一发行版下载 <code>SHA256SUMS.txt</code>，运行 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>。校验通过后解压到独立目录，执行 <code>./ssh-guard</code>。",
     "platform.downloadMac": "下载 macOS 版",
     "platform.downloadWindows": "下载 Windows 版",
     "platform.downloadAll": "查看全部版本",
     "platform.overrideMac": "手动选择：macOS Apple Silicon",
     "platform.overrideWindowsInstaller": "手动选择：Windows 安装版",
     "platform.overrideWindowsPortable": "手动选择：Windows 绿色版",
-    "platform.supportedNote": "当前支持 macOS 13+ (Apple Silicon) 与 Windows 10 (1809+) / 11 (x64)",
-    "platform.linuxSummary": "已识别：Linux（暂不支持）",
-    "platform.linuxNote": "当前版本暂不支持 Linux 桌面端，可前往 GitHub Releases 查看全部产物。",
+    "platform.supportedNote": "支持 macOS 13+ (Apple Silicon)、Windows 10 (1809+) / 11 (x64) 和 Ubuntu 24.04 LTS X11 (amd64、arm64)",
+    "platform.linuxSummary": "已识别：Linux",
+    "platform.linuxNote": "无法确定 Linux 架构。运行 uname -m 后在下载区选择对应归档，或前往 GitHub Releases。",
     "platform.macIntelSummary": "已识别：Intel Mac（暂不支持）",
     "platform.macIntelNote": "当前版本暂不支持 Intel Mac，可前往 GitHub Releases 查看全部产物。",
     "platform.macUnknownSummary": "macOS：无法确认芯片架构",
@@ -228,14 +239,13 @@ const MESSAGES = {
     "nav.downloadShort": "Download",
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "Download",
-    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64",
+    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64, arm64",
     "hero.title": "Bring the SSH security boundary<br /><span>back to your machine.</span>",
     "hero.lede":
       "SSH-Guard is a 100% offline, zero-trust native SSH desktop client. Credentials never leave your machine, host fingerprint changes are blocked instantly, and dangerous commands are stopped before Enter.",
     "hero.downloadMac": "Download for macOS",
     "hero.viewSource": "View source",
-    "hero.platformNote":
-      "Supports macOS 13+ (Apple Silicon) and Windows 10 (1809+) / 11 (x64)",
+    "hero.platformNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), and Ubuntu 24.04 LTS X11 (amd64 and arm64)",
     "hero.trustLocal": "Data stays on your machine",
     "hero.trustNoAccount": "No account",
     "hero.trustNoTelemetry": "No telemetry",
@@ -272,8 +282,7 @@ const MESSAGES = {
     "security.guardStatusRunning": "Matching…",
     "security.guardRunAgain": "Run again",
     "features.title": "Native you can feel.",
-    "features.intro":
-      "No WebView, no local listening port, no credentials handed to the cloud. The interface, terminal, and sessions all run inside one native process.",
+    "features.intro": "The app has no built-in web server and opens no listening ports by default. Start forwarding inside an SSH session to open an on-demand loopback listener.",
     "features.workspaceAlt":
       "SSH-Guard workspace showing the host sidebar, multiple terminal tabs, and native command output",
     "features.workspaceFooter":
@@ -312,7 +321,7 @@ const MESSAGES = {
     "fit.yes4": "Use open-source tools and verify release artifacts",
     "fit.noLabel": "Not a good fit yet if you:",
     "fit.no1": "Need shared team hosts, SSO, or cloud sync",
-    "fit.no2": "Need a Linux desktop or Intel Mac build",
+    "fit.no2": "Need an Intel Mac build or another unsupported architecture",
     "fit.no3": "Need an in-browser or web SSH client",
     "download.title": "Start on your machine. Never through the cloud.",
     "download.intro":
@@ -341,7 +350,7 @@ const MESSAGES = {
       "If Gatekeeper blocks the first launch, use the repository script to clear the quarantine attribute and re-sign locally:",
     "download.dataLocationLabel": "Where data is stored",
     "download.dataLocationBody":
-      "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code>",
+      "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code><br />Linux: <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
       "Vaults, audit records, and <code>.cast</code> recordings are readable only by the local user by default.",
     "download.releaseErrorRetry":
@@ -368,7 +377,7 @@ const MESSAGES = {
       "No. GitHub Releases is contacted only when you click Check for Updates, and the response is verified with the built-in Ed25519 public key.",
     "faq.q6": "Where is data stored?",
     "faq.a6":
-      "On macOS it defaults to <code>~/Library/Application Support/SSH-Guard</code>; on Windows, <code>%AppData%\\SSH-Guard</code>. Click Data Directory in the app sidebar to open it directly.",
+      "On macOS it defaults to <code>~/Library/Application Support/SSH-Guard</code>; on Windows, <code>%AppData%\\SSH-Guard</code>. Click Data Directory in the app sidebar to open it directly. Linux stores it in <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>.",
     "faq.q7": "Why does macOS warn about an unidentified developer on first launch?",
     "faq.a7":
       "The current open-source build is not notarized by Apple. Verify <code>SHA256SUMS.txt</code>, then use <code>scripts/fix-mac-gatekeeper.sh</code> from the repository to clear the quarantine attribute and re-sign locally.",
@@ -376,17 +385,27 @@ const MESSAGES = {
     "footer.analytics": "This site uses cookie-free Cloudflare Web Analytics.",
     "noscript":
       "JavaScript is disabled. Automatic platform detection and version updates are unavailable, but every download still opens the latest GitHub Releases page.",
+    "platform.downloadLinuxAMD64": "Download for Linux amd64",
+    "platform.downloadLinuxARM64": "Download for Linux arm64",
+    "platform.linuxAMD64": "Linux amd64",
+    "platform.linuxARM64": "Linux arm64",
+    "platform.linuxUnsupported": "Linux archives are available for amd64 and arm64. See GitHub Releases for the full list.",
+    "platform.linuxBaseline": "Linux runtime baseline: Ubuntu 24.04 LTS with an X11 session.",
+    "platform.linuxMissing": "No matching archive was found. See GitHub Releases for available versions.",
+    "download.downloadArchive": "Download archive",
+    "download.viewRelease": "View release",
+    "download.linuxCardCopy": "Native .tar.gz with the app and matching terminal library.",
+    "download.linuxFirstOpenLabel": "First launch on Linux",
+    "download.linuxFirstOpenBody": "Use <code>uname -m</code> to choose amd64 for <code>x86_64</code> or arm64 for <code>aarch64</code>. Install <code>libgtk-3-0t64</code> and <code>fonts-noto-cjk</code> on Ubuntu 24.04 LTS with X11. Download <code>SHA256SUMS.txt</code> from the same release and run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>. After verification, extract to a separate directory and run <code>./ssh-guard</code> there.",
     "platform.downloadMac": "Download for macOS",
     "platform.downloadWindows": "Download for Windows",
     "platform.downloadAll": "View all releases",
     "platform.overrideMac": "Manual selection: macOS Apple Silicon",
     "platform.overrideWindowsInstaller": "Manual selection: Windows installer",
     "platform.overrideWindowsPortable": "Manual selection: Windows portable",
-    "platform.supportedNote":
-      "Supports macOS 13+ (Apple Silicon) and Windows 10 (1809+) / 11 (x64)",
-    "platform.linuxSummary": "Detected: Linux (not supported yet)",
-    "platform.linuxNote":
-      "The desktop app does not support Linux yet. Visit GitHub Releases to see all artifacts.",
+    "platform.supportedNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), and Ubuntu 24.04 LTS X11 (amd64 and arm64)",
+    "platform.linuxSummary": "Detected: Linux",
+    "platform.linuxNote": "Linux architecture is unknown. Run uname -m and choose the matching archive below, or visit GitHub Releases.",
     "platform.macIntelSummary": "Detected: Intel Mac (not supported yet)",
     "platform.macIntelNote":
       "This release does not support Intel Mac. Visit GitHub Releases to see all artifacts.",
@@ -431,14 +450,13 @@ const MESSAGES = {
     "nav.downloadShort": "DL",
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "ダウンロード",
-    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64",
+    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64",
     "hero.title": "SSH のセキュリティ境界を、<br /><span>手元に取り戻す。</span>",
     "hero.lede":
       "SSH-Guard は 100% オフライン、ゼロトラストのネイティブ SSH デスクトップクライアントです。認証情報は端末内だけに保存され、ホスト指紋の変更は即座に遮断され、危険なコマンドは Enter を押す前に止まります。",
     "hero.downloadMac": "macOS 版をダウンロード",
     "hero.viewSource": "ソースを見る",
-    "hero.platformNote":
-      "macOS 13+（Apple Silicon）と Windows 10（1809+）/ 11（x64）に対応",
+    "hero.platformNote": "macOS 13+（Apple Silicon）、Windows 10（1809+）/ 11（x64）、Ubuntu 24.04 LTS X11（amd64、arm64）に対応",
     "hero.trustLocal": "データは端末内だけ",
     "hero.trustNoAccount": "アカウント不要",
     "hero.trustNoTelemetry": "テレメトリーなし",
@@ -474,8 +492,7 @@ const MESSAGES = {
     "security.guardStatusRunning": "照合中…",
     "security.guardRunAgain": "もう一度実行",
     "features.title": "ネイティブだから、体感できる。",
-    "features.intro":
-      "WebView も、ローカルポートの待受も、クラウドへの認証情報の預け渡しもありません。画面、ターミナル、セッションはすべて 1 つのネイティブプロセス内で完結します。",
+    "features.intro": "アプリは Web サーバーを内蔵せず、デフォルトでポートを待ち受けません。SSH セッションで転送を手動で開始すると、ループバックで待ち受けます。",
     "features.workspaceAlt":
       "SSH-Guard のワークスペース。ホストサイドバー、複数のターミナルタブ、ネイティブのコマンド出力を表示",
     "features.workspaceFooter":
@@ -514,7 +531,7 @@ const MESSAGES = {
     "fit.yes4": "オープンソースツールを受け入れ、リリース成果物を検証できる",
     "fit.noLabel": "現時点では次の方に向いていません：",
     "fit.no1": "チーム共有ホスト、SSO、クラウド同期が必要",
-    "fit.no2": "Linux デスクトップ版や Intel Mac 版が必要",
+    "fit.no2": "Intel Mac 版や、他の未対応アーキテクチャのビルドが必要",
     "fit.no3": "ブラウザ内または Web 版の SSH クライアントが必要",
     "download.title": "手元から始め、クラウドを通らない。",
     "download.intro":
@@ -544,7 +561,7 @@ const MESSAGES = {
       "初回起動が Gatekeeper にブロックされた場合は、リポジトリ内のスクリプトで隔離属性を解除し、ローカルで再署名できます：",
     "download.dataLocationLabel": "データの保存場所",
     "download.dataLocationBody":
-      "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code>",
+      "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code><br />Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
       "保険庫、監査記録、<code>.cast</code> 録画は既定でローカルユーザーのみ読み取り可能です。",
     "download.releaseErrorRetry":
@@ -571,7 +588,7 @@ const MESSAGES = {
       "いいえ。「アップデートを確認」を手動でクリックしたときだけ GitHub Releases にアクセスし、内蔵の Ed25519 公開鍵で署名を検証します。",
     "faq.q6": "データはどこに保存されますか？",
     "faq.a6":
-      "macOS は既定で <code>~/Library/Application Support/SSH-Guard</code>、Windows は <code>%AppData%\\SSH-Guard</code> です。アプリのサイドバーで「データディレクトリ」をクリックすると直接開けます。",
+      "macOS は既定で <code>~/Library/Application Support/SSH-Guard</code>、Windows は <code>%AppData%\\SSH-Guard</code> です。アプリのサイドバーで「データディレクトリ」をクリックすると直接開けます。 Linux では <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code> に保存されます。",
     "faq.q7": "macOS の初回起動で開発元を確認できないと表示されるのはなぜですか？",
     "faq.a7":
       "現在のオープンソースビルドは Apple の公証を受けていません。<code>SHA256SUMS.txt</code> を確認したうえで、リポジトリ内の <code>scripts/fix-mac-gatekeeper.sh</code> を使い、隔離属性を解除してローカルで再署名してください。",
@@ -580,17 +597,27 @@ const MESSAGES = {
       "このサイトは Cookie を使用しない Cloudflare Web Analytics を利用しています。",
     "noscript":
       "JavaScript が無効です。自動プラットフォーム検出とバージョン情報の更新は利用できませんが、すべてのダウンロードは GitHub Releases の最新ページに移動します。",
+    "platform.downloadLinuxAMD64": "Linux amd64 版をダウンロード",
+    "platform.downloadLinuxARM64": "Linux arm64 版をダウンロード",
+    "platform.linuxAMD64": "Linux amd64",
+    "platform.linuxARM64": "Linux arm64",
+    "platform.linuxUnsupported": "Linux アーカイブは amd64 と arm64 に対応しています。全バージョンは GitHub Releases で確認できます。",
+    "platform.linuxBaseline": "Linux の動作環境は Ubuntu 24.04 LTS の X11 セッションです。",
+    "platform.linuxMissing": "対応するアーカイブが見つかりません。GitHub Releases で利用できるバージョンを確認してください。",
+    "download.downloadArchive": "アーカイブをダウンロード",
+    "download.viewRelease": "リリースを確認",
+    "download.linuxCardCopy": "アプリと対応するターミナルライブラリを含むネイティブ .tar.gz です。",
+    "download.linuxFirstOpenLabel": "Linux での初回起動",
+    "download.linuxFirstOpenBody": "<code>uname -m</code> が <code>x86_64</code> なら amd64、<code>aarch64</code> なら arm64 を選びます。Ubuntu 24.04 LTS の X11 セッションで <code>libgtk-3-0t64</code> と <code>fonts-noto-cjk</code> をインストールしてください。同じリリースの <code>SHA256SUMS.txt</code> を取得し、<code>sha256sum --ignore-missing -c SHA256SUMS.txt</code> で検証します。検証後、専用ディレクトリに展開して <code>./ssh-guard</code> を実行します。",
     "platform.downloadMac": "macOS 版をダウンロード",
     "platform.downloadWindows": "Windows 版をダウンロード",
     "platform.downloadAll": "すべてのリリースを見る",
     "platform.overrideMac": "手動選択：macOS Apple Silicon",
     "platform.overrideWindowsInstaller": "手動選択：Windows インストーラー",
     "platform.overrideWindowsPortable": "手動選択：Windows ポータブル版",
-    "platform.supportedNote":
-      "macOS 13+（Apple Silicon）と Windows 10（1809+）/ 11（x64）に対応",
-    "platform.linuxSummary": "検出：Linux（未対応）",
-    "platform.linuxNote":
-      "現在のバージョンは Linux デスクトップに対応していません。GitHub Releases ですべての成果物を確認できます。",
+    "platform.supportedNote": "macOS 13+（Apple Silicon）、Windows 10（1809+）/ 11（x64）、Ubuntu 24.04 LTS X11（amd64、arm64）に対応",
+    "platform.linuxSummary": "検出：Linux",
+    "platform.linuxNote": "Linux のアーキテクチャを確認できません。uname -m を実行し、対応するアーカイブを選ぶか、GitHub Releases を開いてください。",
     "platform.macIntelSummary": "検出：Intel Mac（未対応）",
     "platform.macIntelNote":
       "現在のバージョンは Intel Mac に対応していません。GitHub Releases ですべての成果物を確認できます。",
@@ -635,14 +662,13 @@ const MESSAGES = {
     "nav.downloadShort": "다운로드",
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "다운로드",
-    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64",
+    "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64, arm64",
     "hero.title": "SSH 보안 경계를,<br /><span>내 기기로 되돌립니다.</span>",
     "hero.lede":
       "SSH-Guard는 100% 오프라인, 제로 트러스트 네이티브 SSH 데스크톱 클라이언트입니다. 자격 증명은 기기에만 저장되고, 호스트 지문 변경은 즉시 차단되며, 위험한 명령은 Enter를 누르기 전에 막힙니다.",
     "hero.downloadMac": "macOS용 다운로드",
     "hero.viewSource": "소스 보기",
-    "hero.platformNote":
-      "macOS 13+ (Apple Silicon) 및 Windows 10 (1809+) / 11 (x64) 지원",
+    "hero.platformNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), Ubuntu 24.04 LTS X11 (amd64 및 arm64) 지원",
     "hero.trustLocal": "데이터는 기기에만",
     "hero.trustNoAccount": "계정 없음",
     "hero.trustNoTelemetry": "텔레메트리 없음",
@@ -678,8 +704,7 @@ const MESSAGES = {
     "security.guardStatusRunning": "대조 중…",
     "security.guardRunAgain": "다시 실행",
     "features.title": "네이티브라서, 체감됩니다.",
-    "features.intro":
-      "WebView도, 로컬 포트 수신도, 클라우드에 자격 증명을 맡기는 일도 없습니다. 화면, 터미널, 세션이 모두 하나의 네이티브 프로세스 안에서 완결됩니다.",
+    "features.intro": "앱에 웹 서버가 내장되어 있지 않으며 기본적으로 수신 포트를 열지 않습니다. SSH 세션에서 포워딩을 직접 시작하면 루프백에서 수신합니다.",
     "features.workspaceAlt":
       "호스트 사이드바, 여러 터미널 탭, 네이티브 명령 출력을 보여 주는 SSH-Guard 작업 공간",
     "features.workspaceFooter":
@@ -718,7 +743,7 @@ const MESSAGES = {
     "fit.yes4": "오픈 소스 도구를 받아들이고 릴리스 산출물을 검증할 수 있습니다",
     "fit.noLabel": "현재로서는 다음에 해당하면 맞지 않습니다:",
     "fit.no1": "팀 공유 호스트, SSO 또는 클라우드 동기화가 필요합니다",
-    "fit.no2": "Linux 데스크톱 또는 Intel Mac 버전이 필요합니다",
+    "fit.no2": "Intel Mac 또는 지원 범위 밖의 아키텍처용 빌드가 필요합니다",
     "fit.no3": "브라우저 내 또는 웹 SSH 클라이언트가 필요합니다",
     "download.title": "내 기기에서 시작하고, 클라우드를 거치지 않습니다.",
     "download.intro":
@@ -748,7 +773,7 @@ const MESSAGES = {
       "첫 실행이 Gatekeeper에 의해 차단되면 저장소의 스크립트로 격리 속성을 제거하고 로컬에서 다시 서명할 수 있습니다:",
     "download.dataLocationLabel": "데이터 저장 위치",
     "download.dataLocationBody":
-      "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code>",
+      "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code><br />Linux: <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
       "보관소, 감사 기록, <code>.cast</code> 녹화는 기본적으로 로컬 사용자만 읽을 수 있습니다.",
     "download.releaseErrorRetry":
@@ -775,7 +800,7 @@ const MESSAGES = {
       "아니요. 업데이트 확인을 직접 클릭할 때만 GitHub Releases에 접속하며, 내장 Ed25519 공개 키로 서명을 검증합니다.",
     "faq.q6": "데이터는 어디에 저장되나요?",
     "faq.a6":
-      "macOS는 기본적으로 <code>~/Library/Application Support/SSH-Guard</code>, Windows는 <code>%AppData%\\SSH-Guard</code>에 저장됩니다. 앱 사이드바에서 데이터 디렉터리를 클릭하면 바로 열 수 있습니다.",
+      "macOS는 기본적으로 <code>~/Library/Application Support/SSH-Guard</code>, Windows는 <code>%AppData%\\SSH-Guard</code>에 저장됩니다. 앱 사이드바에서 데이터 디렉터리를 클릭하면 바로 열 수 있습니다. Linux 저장 위치는 <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>입니다.",
     "faq.q7": "macOS 첫 실행에서 개발자를 확인할 수 없다고 표시되는 이유는 무엇인가요?",
     "faq.a7":
       "현재 오픈 소스 빌드는 Apple 공증을 받지 않았습니다. <code>SHA256SUMS.txt</code>를 확인한 뒤 저장소의 <code>scripts/fix-mac-gatekeeper.sh</code>로 격리 속성을 제거하고 로컬에서 다시 서명하세요.",
@@ -784,17 +809,27 @@ const MESSAGES = {
       "이 사이트는 쿠키를 사용하지 않는 Cloudflare Web Analytics를 사용합니다.",
     "noscript":
       "JavaScript가 꺼져 있습니다. 자동 플랫폼 감지와 버전 정보 업데이트는 사용할 수 없지만, 모든 다운로드는 GitHub Releases 최신 페이지로 이동합니다.",
+    "platform.downloadLinuxAMD64": "Linux amd64 다운로드",
+    "platform.downloadLinuxARM64": "Linux arm64 다운로드",
+    "platform.linuxAMD64": "Linux amd64",
+    "platform.linuxARM64": "Linux arm64",
+    "platform.linuxUnsupported": "Linux 압축 파일은 amd64와 arm64용으로 제공됩니다. 전체 버전은 GitHub Releases에서 확인하세요.",
+    "platform.linuxBaseline": "Linux 실행 환경은 Ubuntu 24.04 LTS의 X11 세션입니다.",
+    "platform.linuxMissing": "맞는 압축 파일을 찾을 수 없습니다. GitHub Releases에서 사용 가능한 버전을 확인하세요.",
+    "download.downloadArchive": "압축 파일 다운로드",
+    "download.viewRelease": "릴리스 보기",
+    "download.linuxCardCopy": "앱과 해당 아키텍처의 터미널 라이브러리를 포함한 네이티브 .tar.gz입니다.",
+    "download.linuxFirstOpenLabel": "Linux에서 처음 실행",
+    "download.linuxFirstOpenBody": "<code>uname -m</code>이 <code>x86_64</code>이면 amd64, <code>aarch64</code>이면 arm64를 선택하세요. Ubuntu 24.04 LTS의 X11 세션에 <code>libgtk-3-0t64</code>와 <code>fonts-noto-cjk</code>를 설치하세요. 같은 릴리스에서 <code>SHA256SUMS.txt</code>를 받아 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>로 확인하세요. 검증 후 전용 디렉터리에 압축을 풀고 <code>./ssh-guard</code>를 실행하세요.",
     "platform.downloadMac": "macOS용 다운로드",
     "platform.downloadWindows": "Windows용 다운로드",
     "platform.downloadAll": "모든 릴리스 보기",
     "platform.overrideMac": "수동 선택: macOS Apple Silicon",
     "platform.overrideWindowsInstaller": "수동 선택: Windows 설치 프로그램",
     "platform.overrideWindowsPortable": "수동 선택: Windows 포터블",
-    "platform.supportedNote":
-      "macOS 13+ (Apple Silicon) 및 Windows 10 (1809+) / 11 (x64) 지원",
-    "platform.linuxSummary": "감지됨: Linux (아직 지원되지 않음)",
-    "platform.linuxNote":
-      "현재 데스크톱 앱은 Linux를 지원하지 않습니다. GitHub Releases에서 모든 산출물을 확인하세요.",
+    "platform.supportedNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), Ubuntu 24.04 LTS X11 (amd64 및 arm64) 지원",
+    "platform.linuxSummary": "감지됨: Linux",
+    "platform.linuxNote": "Linux 아키텍처를 확인할 수 없습니다. uname -m을 실행한 뒤 맞는 압축 파일을 선택하거나 GitHub Releases를 확인하세요.",
     "platform.macIntelSummary": "감지됨: Intel Mac (아직 지원되지 않음)",
     "platform.macIntelNote":
       "현재 버전은 Intel Mac을 지원하지 않습니다. GitHub Releases에서 모든 산출물을 확인하세요.",

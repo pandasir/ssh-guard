@@ -1,4 +1,4 @@
-name: Build & Release (macOS DMG + Windows EXE)
+name: Build & Release (macOS, Windows, Linux)
 
 on:
   workflow_dispatch:
@@ -138,30 +138,99 @@ jobs:
           name: ssh-guard-desktop-windows-amd64
           path: release-win/*
 
+  build-desktop-linux:
+    name: Build and smoke test Linux ${{ matrix.arch }} (Ubuntu 24.04 X11)
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - name: Install X11 runtime and smoke test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk xvfb xauth xdotool binutils
+      - name: Run tests and MyGo UI vet
+        run: |
+          go test -v ./...
+          go tool mygo vet .
+      - name: Build Linux archive
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          test "$(jq -r '.linux.webview' mygo.json)" = false
+          go tool mygo build -platform "linux/$ARCH"
+      - name: Verify and collect Linux archive
+        run: |
+          target="linux-$ARCH"
+          stage="dist/mygo/$target"
+          version="$(jq -r .version mygo.json)"
+          archive="$stage/ssh-guard-$version-$target.tar.gz"
+          bash scripts/verify-linux-package.sh "$archive" "$ARCH"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test -s "$stage/update-$target.json"
+          fi
+          mkdir release-linux
+          cp "$archive" release-linux/
+          shopt -s nullglob
+          for file in "$stage"/update-*.json "$stage"/*.delta; do
+            cp "$file" release-linux/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-guard-desktop-linux-${{ matrix.arch }}
+          path: release-linux/*
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [build-desktop-mac, build-desktop-windows]
+    needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
       - name: Download All Build Artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - name: Generate SHA256 Checksums
+      - name: Verify release files and generate SHA256 checksums
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
+          go run scripts/verify-release-assets.go mygo.json release-assets "$TAG"
           cd release-assets
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
       - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          export LC_ALL=C
+          (cd release-assets && printf '%s\n' *) | sort > expected-assets.txt
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > current-assets.txt
+            if [[ -n "$(comm -13 expected-assets.txt current-assets.txt)" ]]; then
+              echo "Existing release has assets outside the verified checksum set." >&2
+              exit 1
+            fi
             gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" release-assets/* \
@@ -169,3 +238,5 @@ jobs:
               --title "SSH-Guard ${TAG}" \
               --generate-notes
           fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > current-assets.txt
+          diff -u expected-assets.txt current-assets.txt

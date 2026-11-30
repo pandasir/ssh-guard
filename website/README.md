@@ -75,10 +75,12 @@ It matches these release assets:
 | macOS Apple Silicon | `SSH-Guard-macOS-arm64.dmg` |
 | Windows installer | `SSH-Guard-Windows-amd64-installer.exe` |
 | Windows portable | `SSH-Guard-Windows-amd64-portable.exe` |
+| Linux amd64 | `ssh-guard-<version>-linux-amd64.tar.gz` |
+| Linux arm64 | `ssh-guard-<version>-linux-arm64.tar.gz` |
 
 If the request fails, is rate-limited, or an asset is missing, the page keeps the latest-release links usable and exposes one manual retry action. No blocking modal or empty download state is allowed.
 
-Platform detection is advisory only. It changes labels and recommendation badges; it never starts an automatic download. The download section always exposes all three platform cards plus the manual platform selector.
+Visitors choose when to download. Linux users whose browser does not report its architecture can choose either archive from the download section or the platform selector. The links fall back to GitHub Releases when matching assets are unavailable.
 
 ## Refreshing the screenshots
 

@@ -30,6 +30,7 @@ type sftpOperation struct {
 	staging   string
 	commit    string
 	published bool
+	mutation  string
 }
 
 func (o *sftpOperation) abort() {
@@ -101,6 +102,9 @@ func (s *LiveSession) withSFTP(ctx context.Context, action func(context.Context,
 		defer op.mu.Unlock()
 		if op.commit != "" {
 			return &UnknownPublicationError{Destination: op.commit, Staging: op.staging, Cause: ctx.Err()}
+		}
+		if op.mutation != "" {
+			return &UnknownMutationError{Path: op.mutation, Cause: ctx.Err()}
 		}
 		if op.published {
 			return &StagingCleanupError{Path: op.staging, Cause: ctx.Err(), Published: true}

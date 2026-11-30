@@ -138,6 +138,8 @@ test("rejects untrusted release and asset URLs", () => {
     macos: null,
     "windows-installer": null,
     "windows-portable": `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
+    "linux-amd64": null,
+    "linux-arm64": null,
   });
 
   // Also verify direct calls that bypass normalizeRelease
@@ -155,7 +157,26 @@ test("returns null for missing assets and complete link maps", () => {
     macos: null,
     "windows-installer": null,
     "windows-portable": null,
+    "linux-amd64": null,
+    "linux-arm64": null,
   });
+});
+
+test("selects an architecture-matched Linux archive from the current release only", () => {
+  const amd64 = "ssh-guard-0.8.0-linux-amd64.tar.gz";
+  const arm64 = "ssh-guard-0.8.0-linux-arm64.tar.gz";
+  const release = normalizeRelease({
+    ...releasePayload,
+    assets: [
+      { name: arm64, browser_download_url: `${RELEASE_DOWNLOAD_BASE.replace("0.8.0", "0.7.0")}/${arm64}` },
+      { name: amd64, browser_download_url: `${RELEASE_DOWNLOAD_BASE}/${amd64}` },
+    ],
+  });
+  assert.equal(resolveReleaseLinks(release)["linux-amd64"], `${RELEASE_DOWNLOAD_BASE}/${amd64}`);
+  assert.equal(resolveReleaseLinks(release)["linux-arm64"], null);
+  release.assets.push({ name: arm64, browser_download_url: `${RELEASE_DOWNLOAD_BASE}/${arm64}` });
+  assert.equal(resolveReleaseLinks(release)["linux-arm64"], `${RELEASE_DOWNLOAD_BASE}/${arm64}`);
+  assert.equal(resolveReleaseLinks(normalizeRelease(releasePayload))["linux-amd64"], null);
 });
 
 test("rejects malformed release metadata", () => {

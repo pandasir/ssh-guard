@@ -3,13 +3,41 @@ import { normalizeLocale, t } from "./i18n.mjs";
 const MOBILE_PATTERN = /iPhone|iPad|iPod|Android|Mobile|Windows Phone/i;
 const WINDOWS_PATTERN = /Windows/i;
 const MAC_PATTERN = /Macintosh|Mac OS X|MacIntel|macOS/i;
-const LINUX_PATTERN = /Linux|X11|CrOS/i;
+const LINUX_PATTERN = /\bLinux\b/i;
+const CHROMEOS_PATTERN = /\bCrOS\b|Chrome OS/i;
 
 function normalizeArchitecture(value) {
   const arch = String(value || "").toLowerCase();
   if (!arch) return "unknown";
   if (arch.includes("arm") || arch.includes("aarch64")) return "arm64";
   if (arch.includes("x86") || arch.includes("x64") || arch.includes("amd64")) return "x64";
+  return "unknown";
+}
+
+function linuxArchitecture(signals, userAgent, navigatorPlatform) {
+  const family = String(signals.architecture || "").toLowerCase();
+  const bitness = String(signals.bitness || "");
+  if (bitness === "32" || /^(armv[5-8]l|i[3-6]86|riscv\w*|ppc\w*|s390\w*|loongarch\w*)$/.test(family)) {
+    return "unsupported";
+  }
+  if (/^(arm64|aarch64)$/.test(family) || (family === "arm" && bitness === "64")) {
+    return "arm64";
+  }
+  if (/^(x86_64|amd64|x64)$/.test(family) || (family === "x86" && bitness === "64")) {
+    return "amd64";
+  }
+  if (family) return "unknown";
+
+  const explicit = `${userAgent} ${navigatorPlatform}`;
+  if (/\b(aarch64|arm64)\b/i.test(explicit)) return "arm64";
+  if (/\b(i[3-6]86|armv\d+l|riscv\w*|ppc\w*|s390\w*|loongarch\w*)\b/i.test(explicit)) {
+    return "unsupported";
+  }
+  // Chromium can report an invariant x86_64 User-Agent on Linux. Its
+  // architecture and bitness client hints are needed for that signal.
+  if (!/Chrom(?:e|ium)\//i.test(userAgent) && /\b(x86_64|amd64|x64)\b/i.test(explicit)) {
+    return "amd64";
+  }
   return "unknown";
 }
 
@@ -92,14 +120,19 @@ export function detectPlatform(signals = {}) {
     };
   }
 
-  if (LINUX_PATTERN.test(userAgent) || /^Linux|^CrOS/i.test(reportedPlatform)) {
+  if (
+    (LINUX_PATTERN.test(userAgent) || /^Linux/i.test(reportedPlatform)) &&
+    !CHROMEOS_PATTERN.test(`${userAgent} ${reportedPlatform}`)
+  ) {
+    const arch = linuxArchitecture(signals, userAgent, navigatorPlatform);
+    const supported = arch === "amd64" || arch === "arm64";
     return {
-      id: "linux",
+      id: `linux-${arch}`,
       os: "linux",
-      architecture: architecture === "unknown" ? "x64" : architecture,
-      supported: false,
-      downloadKind: null,
-      reason: "linux",
+      architecture: arch,
+      supported,
+      downloadKind: supported ? `linux-${arch}` : null,
+      reason: supported ? "" : `linux-${arch}`,
     };
   }
 
@@ -114,7 +147,7 @@ export function detectPlatform(signals = {}) {
 }
 
 export function downloadKindForOverride(override) {
-  if (override === "macos" || override === "windows-installer" || override === "windows-portable") {
+  if (["macos", "windows-installer", "windows-portable", "linux-amd64", "linux-arm64"].includes(override)) {
     return override;
   }
   return null;
@@ -123,14 +156,15 @@ export function downloadKindForOverride(override) {
 export function primaryActionFor(
   platform,
   override = "auto",
-  hasLatestRelease = true,
+  links = {},
   locale = "zh",
 ) {
   const lang = normalizeLocale(locale) || "zh";
   const overrideKind = downloadKindForOverride(override);
   const kind = overrideKind || platform.downloadKind;
+  const hasAsset = Boolean(links[kind]);
 
-  if (!kind) {
+  if (!kind || (kind.startsWith("linux-") && !hasAsset)) {
     return {
       kind: null,
       label: t(lang, "platform.downloadAll"),
@@ -142,15 +176,24 @@ export function primaryActionFor(
     kind,
     label: t(
       lang,
-      kind === "macos" ? "platform.downloadMac" : "platform.downloadWindows",
+      ({
+        macos: "platform.downloadMac",
+        "linux-amd64": "platform.downloadLinuxAMD64",
+        "linux-arm64": "platform.downloadLinuxARM64",
+      })[kind] || "platform.downloadWindows",
     ),
-    useReleasePage: !hasLatestRelease,
+    useReleasePage: !hasAsset,
   };
 }
 
-export function platformCopy(platform, override = "auto", locale = "zh") {
+export function platformCopy(platform, override = "auto", locale = "zh", links = {}) {
   const lang = normalizeLocale(locale) || "zh";
   const tr = (key) => t(lang, key);
+  const kind = downloadKindForOverride(override) || platform.downloadKind;
+  if (kind?.startsWith("linux-")) {
+    const note = tr(links[kind] ? "platform.linuxBaseline" : "platform.linuxMissing");
+    return { summary: tr(kind === "linux-amd64" ? "platform.linuxAMD64" : "platform.linuxARM64"), note, banner: "" };
+  }
 
   if (downloadKindForOverride(override)) {
     return {
@@ -166,11 +209,17 @@ export function platformCopy(platform, override = "auto", locale = "zh") {
   }
 
   switch (platform.reason) {
-    case "linux":
+    case "linux-unknown":
       return {
         summary: tr("platform.linuxSummary"),
         note: tr("platform.linuxNote"),
         banner: tr("platform.linuxNote"),
+      };
+    case "linux-unsupported":
+      return {
+        summary: tr("platform.linuxSummary"),
+        note: tr("platform.linuxUnsupported"),
+        banner: tr("platform.linuxUnsupported"),
       };
     case "macos-intel":
       return {

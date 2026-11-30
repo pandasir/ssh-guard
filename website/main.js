@@ -158,6 +158,7 @@ function applyLocale(nextLocale, { persist = false, updateUrl = false } = {}) {
   if (elements.languageSelect) elements.languageSelect.value = normalized;
   applyDocumentCopy();
   applyTranslations();
+  applyDownloadLinks();
   applyPlatformState();
   applyReleaseErrorState();
   resetGuardDemo();
@@ -188,12 +189,16 @@ function updateVersionLabels(version) {
 function applyDownloadLinks() {
   for (const link of elements.downloadLinks) {
     const kind = link.dataset.downloadLink;
-    setHref(link, latestLinks[kind] || LATEST_RELEASE_PAGE);
+    const available = latestLinks[kind];
+    setHref(link, available || LATEST_RELEASE_PAGE);
+    if (kind.startsWith("linux-")) {
+      link.textContent = t(locale, available ? "download.downloadArchive" : "download.viewRelease");
+    }
   }
 }
 
 function applyPlatformState() {
-  const copy = platformCopy(detectedPlatform, platformOverride, locale);
+  const copy = platformCopy(detectedPlatform, platformOverride, locale, latestLinks);
   if (elements.platformSummary) elements.platformSummary.textContent = copy.summary;
   if (elements.platformNote) elements.platformNote.textContent = copy.note;
   if (elements.platformBanner) elements.platformBanner.textContent = copy.banner;
@@ -201,7 +206,7 @@ function applyPlatformState() {
   const action = primaryActionFor(
     detectedPlatform,
     platformOverride,
-    Boolean(latestRelease),
+    latestLinks,
     locale,
   );
   const primaryHref =
@@ -229,6 +234,7 @@ function applyPlatformState() {
 
 async function detectVisitorPlatform() {
   let architecture = "";
+  let bitness = "";
   let reportedPlatform = "";
   let mobile = false;
 
@@ -238,8 +244,9 @@ async function detectVisitorPlatform() {
     mobile = Boolean(userAgentData.mobile);
     if (typeof userAgentData.getHighEntropyValues === "function") {
       try {
-        const values = await userAgentData.getHighEntropyValues(["architecture"]);
+        const values = await userAgentData.getHighEntropyValues(["architecture", "bitness"]);
         architecture = values.architecture || "";
+        bitness = values.bitness || "";
       } catch {
         architecture = "";
       }
@@ -250,6 +257,7 @@ async function detectVisitorPlatform() {
     userAgent: navigator.userAgent,
     platform: navigator.platform,
     architecture,
+    bitness,
     maxTouchPoints: navigator.maxTouchPoints,
     mobile,
     userAgentData: { platform: reportedPlatform, mobile },

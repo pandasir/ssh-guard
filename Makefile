@@ -1,7 +1,7 @@
 BUILD_DIR=bin
 export GOPROXY ?= https://proxy.golang.org,https://goproxy.cn,direct
 
-.PHONY: tidy test vet dev-desktop build-desktop-mac-m4 build-desktop-win build-desktop-win-nsis fix-mac-sign clean
+.PHONY: tidy test vet dev-desktop build-desktop-mac-m4 build-desktop-linux build-desktop-win build-desktop-win-nsis fix-mac-sign clean
 
 tidy:
 	go mod tidy
@@ -20,6 +20,9 @@ dev-desktop:
 build-desktop-mac-m4:
 	go tool mygo build -platform darwin/arm64
 	codesign --verify --deep --strict --verbose=2 dist/mygo/darwin-arm64/SSH-Guard.app
+
+build-desktop-linux:
+	CGO_ENABLED=0 go tool mygo build -platform linux/amd64,linux/arm64
 
 fix-mac-sign:
 	./scripts/fix-mac-gatekeeper.sh dist/mygo/darwin-arm64/SSH-Guard.app

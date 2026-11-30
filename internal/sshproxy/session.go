@@ -103,6 +103,7 @@ type BridgeConfig struct {
 	// Optional callbacks consumed by native UI adapters.
 	OnStatus     func(msg string)
 	OnGuardBlock func(ruleName, cmd string)
+	OnChallenge  ChallengeHandler
 
 	// Optional custom dialer (used by tests to run full SSH over net.Pipe without TCP sockets).
 	DialConn func(ctx context.Context, addr string) (net.Conn, error)
@@ -117,9 +118,11 @@ type LiveSession struct {
 	clientIP  string
 	store     *store.Store
 
-	client  *ssh.Client
-	session *ssh.Session
-	stdin   io.WriteCloser
+	client       *ssh.Client
+	routeClients []*ssh.Client
+	routeHosts   []HostEndpoint
+	session      *ssh.Session
+	stdin        io.WriteCloser
 
 	writeMu      sync.Mutex
 	guard        *CommandGuard
@@ -128,11 +131,17 @@ type LiveSession struct {
 	recorder *CastRecorder
 	out      *memStream
 
-	done        chan struct{}
-	closeOnce   sync.Once
-	sftpMu      sync.Mutex
-	sftpActive  *sftpOperation
-	sftpClosing bool
+	done          chan struct{}
+	closeOnce     sync.Once
+	transportOnce sync.Once
+	transportDone chan struct{}
+	keepAliveOnce sync.Once
+	sftpMu        sync.Mutex
+	sftpActive    *sftpOperation
+	sftpClosing   bool
+	forwardMu     sync.Mutex
+	forwardClosed bool
+	forwards      map[int64]*activeForward
 }
 
 // DialSession decrypts host credentials just-in-time for the SSH handshake,
@@ -148,6 +157,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("store is nil")
 	}
+	if cfg.Host.AuthType == store.AuthPending {
+		return nil, errors.New("请在主机设置中配置认证方式")
+	}
+	if cfg.Host.KeepAliveSeconds < 0 || cfg.Host.KeepAliveSeconds > 3600 {
+		return nil, errors.New("SSH 心跳间隔必须介于 0 和 3600 秒之间")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -161,55 +176,26 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		rows = defaultRows
 	}
 
-	// 1. Decrypt credentials in memory and build ssh.AuthMethod.
-	authMethods, cleanupCreds, err := buildAuthMethods(cfg.Vault, cfg.Host)
+	targetAddr := hostEndpoint(*cfg.Host).String()
+	route, clients, err := connectSSHRoute(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("凭据解密失败: %w", err)
+		return nil, err
 	}
-	// Guarantee zeroization on every exit path as well as right after handshake.
-	var cleanupOnce sync.Once
-	wipeCreds := func() {
-		cleanupOnce.Do(cleanupCreds)
-	}
-	defer wipeCreds()
-
-	sshConfig := &ssh.ClientConfig{
-		User:            cfg.Host.Username,
-		Auth:            authMethods,
-		HostKeyCallback: NewStrictHostKeyCallback(cfg.Store, cfg.Host.ID),
-		Timeout:         sshDialTimeout,
-	}
-
-	targetAddr := net.JoinHostPort(cfg.Host.Address, fmt.Sprintf("%d", cfg.Host.Port))
-	if cfg.OnStatus != nil {
-		cfg.OnStatus(fmt.Sprintf("正在连接 %s@%s ...", cfg.Host.Username, targetAddr))
-	}
-
-	// 2. Dial transport with context cancellation, then perform SSH handshake.
-	client, err := dialSSHContext(ctx, targetAddr, sshConfig, cfg.DialConn)
-	// Immediately wipe decrypted password/key material right after handshake finishes.
-	wipeCreds()
-
-	if err != nil {
-		var untrustedErr *HostKeyUntrustedError
-		if errors.As(err, &untrustedErr) {
-			return nil, untrustedErr
+	client := clients[len(clients)-1]
+	setupCtx, cancelSetup := context.WithTimeout(ctx, sshDialTimeout)
+	defer cancelSetup()
+	stopSetup := context.AfterFunc(setupCtx, func() { closeSSHRoute(clients) })
+	defer stopSetup()
+	transferred := false
+	defer func() {
+		if !transferred {
+			closeSSHRoute(clients)
 		}
-		var mismatchErr *HostKeyMismatchError
-		if errors.As(err, &mismatchErr) {
-			cfg.Store.AddAuditLog(
-				cfg.Host.ID, cfg.Host.Name, "MITM_ALERT", "CRITICAL", cfg.ClientIP,
-				fmt.Sprintf("主机指纹变更！预期: %s，实际: %s", mismatchErr.ExpectedFP, mismatchErr.ActualFP),
-			)
-			return nil, mismatchErr
-		}
-		return nil, fmt.Errorf("SSH 握手失败: %w", err)
-	}
+	}()
 
-	// 3. Create SSH session & request PTY.
+	// Request a PTY only on the final endpoint.
 	session, err := client.NewSession()
 	if err != nil {
-		_ = client.Close()
 		return nil, fmt.Errorf("创建 SSH 会话失败: %w", err)
 	}
 
@@ -220,33 +206,31 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	}
 	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
 		_ = session.Close()
-		_ = client.Close()
 		return nil, fmt.Errorf("申请 PTY 失败: %w", err)
 	}
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		_ = session.Close()
-		_ = client.Close()
 		return nil, fmt.Errorf("绑定 Stdin 失败: %w", err)
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
 		_ = session.Close()
-		_ = client.Close()
 		return nil, fmt.Errorf("绑定 Stdout 失败: %w", err)
 	}
 	stderr, err := session.StderrPipe()
 	if err != nil {
 		_ = session.Close()
-		_ = client.Close()
 		return nil, fmt.Errorf("绑定 Stderr 失败: %w", err)
 	}
 
 	if err := session.Shell(); err != nil {
 		_ = session.Close()
-		_ = client.Close()
 		return nil, fmt.Errorf("启动远程 Shell 失败: %w", err)
+	}
+	if !stopSetup() || setupCtx.Err() != nil {
+		return nil, setupCtx.Err()
 	}
 
 	// 4. Start asciinema (.cast) recording & audit log.
@@ -269,19 +253,23 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	cfg.Store.AddAuditLog(cfg.Host.ID, cfg.Host.Name, "CONNECT", "INFO", cfg.ClientIP, fmt.Sprintf("建立 SSH 会话 (session=%s)", sessionID))
 
 	ls := &LiveSession{
-		sessionID:    sessionID,
-		host:         cfg.Host,
-		clientIP:     cfg.ClientIP,
-		store:        cfg.Store,
-		client:       client,
-		session:      session,
-		stdin:        stdin,
-		guard:        NewCommandGuard(cfg.Host.GuardEnabled),
-		onGuardBlock: cfg.OnGuardBlock,
-		recorder:     recorder,
-		out:          newMemStream(),
-		done:         make(chan struct{}),
+		sessionID:     sessionID,
+		host:          cfg.Host,
+		clientIP:      cfg.ClientIP,
+		store:         cfg.Store,
+		client:        client,
+		routeClients:  clients,
+		routeHosts:    route,
+		session:       session,
+		stdin:         stdin,
+		guard:         NewCommandGuard(cfg.Host.GuardEnabled),
+		onGuardBlock:  cfg.OnGuardBlock,
+		recorder:      recorder,
+		out:           newMemStream(),
+		done:          make(chan struct{}),
+		transportDone: make(chan struct{}),
 	}
+	transferred = true
 
 	// 5. Pump both stdout and stderr into the unified output stream + recorder.
 	var pumpWG sync.WaitGroup
@@ -318,11 +306,16 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		_ = session.Wait()
 		_ = ls.Close()
 	}()
+	go func() {
+		_ = client.Wait()
+		ls.closeTransport()
+	}()
+	ls.startKeepAlive(time.Duration(cfg.Host.KeepAliveSeconds)*time.Second, cfg.OnStatus)
 
 	return ls, nil
 }
 
-func dialSSHContext(ctx context.Context, addr string, cfg *ssh.ClientConfig, dialFn func(context.Context, string) (net.Conn, error)) (*ssh.Client, error) {
+func dialSSHContext(ctx context.Context, stopHandshake context.CancelFunc, addr string, cfg *ssh.ClientConfig, dialFn func(context.Context, string) (net.Conn, error)) (*ssh.Client, error) {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = sshDialTimeout
@@ -343,17 +336,21 @@ func dialSSHContext(ctx context.Context, addr string, cfg *ssh.ClientConfig, dia
 	if err != nil {
 		return nil, err
 	}
-	if deadline, ok := dialCtx.Deadline(); ok {
+	if deadline, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(deadline)
 	}
 
-	stopCancel := context.AfterFunc(dialCtx, func() {
+	stopCancel := context.AfterFunc(ctx, func() {
 		_ = rawConn.Close()
 	})
-	cc, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
+	cc, chans, reqs, err := ssh.NewClientConn(handshakeConn{Conn: rawConn, onReadError: stopHandshake}, addr, cfg)
 	stopCancel()
 	if err != nil {
 		_ = rawConn.Close()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = cc.Close()
 		return nil, err
 	}
 	// Clear handshake deadline once SSH connection is established.
@@ -369,6 +366,15 @@ func (s *LiveSession) SessionID() string {
 // Done is closed once the session has finished closing and cleaning up.
 func (s *LiveSession) Done() <-chan struct{} {
 	return s.done
+}
+
+func (s *LiveSession) UsesHost(hostID int64) bool {
+	for _, endpoint := range s.routeHosts {
+		if endpoint.ID == hostID {
+			return true
+		}
+	}
+	return false
 }
 
 // Read reads merged stdout, stderr, and inline guard warnings from the session.
@@ -436,9 +442,7 @@ func (s *LiveSession) Resize(cols, rows int) error {
 func (s *LiveSession) Close() error {
 	s.closeOnce.Do(func() {
 		s.CancelSFTP()
-		if s.client != nil {
-			_ = s.client.Close()
-		}
+		s.closeTransport()
 		if s.stdin != nil {
 			_ = s.stdin.Close()
 		}
@@ -464,13 +468,42 @@ func (s *LiveSession) Close() error {
 	return nil
 }
 
+func (s *LiveSession) closeTransport() {
+	s.transportOnce.Do(func() {
+		close(s.transportDone)
+		active := s.cancelForwards()
+		closeSSHRoute(s.routeClients)
+		for _, forward := range active {
+			forward.closeListener()
+		}
+	})
+}
+
 func randomSessionID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), hex.EncodeToString(b))
 }
 
-func buildAuthMethods(vault *crypto.Vault, host *store.Host) ([]ssh.AuthMethod, func(), error) {
+func buildAuthMethods(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host, prompt ChallengeHandler) ([]ssh.AuthMethod, func(), error) {
+	if host.AuthType == store.AuthInteractive {
+		if prompt == nil {
+			return nil, nil, errors.New("此主机需要交互认证提示")
+		}
+		return []ssh.AuthMethod{interactiveAuthentication(ctx, host, prompt)}, func() {}, nil
+	}
+	methods, cleanup, err := buildPrimaryAuth(ctx, st, vault, host)
+	if err == nil && host.KeyboardInteractive && prompt != nil {
+		methods = append(methods, interactiveAuthentication(ctx, host, prompt))
+	}
+	return methods, cleanup, err
+}
+
+func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host) ([]ssh.AuthMethod, func(), error) {
+	if host.AuthType == store.AuthAgent {
+		method, cleanup := agentAuthentication(ctx, host)
+		return []ssh.AuthMethod{method}, cleanup, nil
+	}
 	var sensitiveBuffers [][]byte
 	cleanup := func() {
 		for _, b := range sensitiveBuffers {
@@ -478,10 +511,19 @@ func buildAuthMethods(vault *crypto.Vault, host *store.Host) ([]ssh.AuthMethod, 
 		}
 	}
 
-	secretBytes, err := vault.DecryptSecret(&crypto.Envelope{
+	secret := crypto.Envelope{
 		EncDEK:    host.EncSecretDEK,
 		EncSecret: host.EncSecretData,
-	})
+	}
+	phrase := crypto.Envelope{EncDEK: host.EncPassDEK, EncSecret: host.EncPassData}
+	if host.AuthType == store.AuthPrivateKey && host.SSHKeyID != 0 {
+		key, err := st.GetSSHKey(host.SSHKeyID)
+		if err != nil {
+			return nil, cleanup, fmt.Errorf("读取共享密钥失败: %w", err)
+		}
+		secret, phrase = key.Secret, key.Pass
+	}
+	secretBytes, err := vault.DecryptSecret(&secret)
 	if err != nil {
 		return nil, cleanup, err
 	}
@@ -492,25 +534,14 @@ func buildAuthMethods(vault *crypto.Vault, host *store.Host) ([]ssh.AuthMethod, 
 
 	switch host.AuthType {
 	case store.AuthPassword:
-		passCopy := string(secretBytes)
-		return []ssh.AuthMethod{
-			ssh.Password(passCopy),
-			ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = passCopy
-				}
-				return answers, nil
-			}),
-		}, cleanup, nil
+		return []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
+			return string(secretBytes), nil
+		})}, cleanup, nil
 
 	case store.AuthPrivateKey:
 		var signer ssh.Signer
-		if host.EncPassData != "" {
-			passBytes, err := vault.DecryptSecret(&crypto.Envelope{
-				EncDEK:    host.EncPassDEK,
-				EncSecret: host.EncPassData,
-			})
+		if phrase.EncSecret != "" {
+			passBytes, err := vault.DecryptSecret(&phrase)
 			if err != nil {
 				cleanup()
 				return nil, func() {}, fmt.Errorf("解密私钥口令失败: %w", err)

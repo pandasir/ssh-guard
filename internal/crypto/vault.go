@@ -50,8 +50,9 @@ type VaultMeta struct {
 
 // Vault holds the derived KEK strictly in memory (never written to disk).
 type Vault struct {
-	mu  sync.RWMutex
-	kek []byte
+	mu       sync.RWMutex
+	kek      []byte
+	revision uint64
 }
 
 func NewVault() *Vault {
@@ -70,6 +71,10 @@ func Zeroize(b []byte) {
 // to 96 MiB for the duration of Argon2id to avoid GC thrashing, restores the previous limit on
 // exit, and immediately reclaims the transient 64 MiB work buffer back to the OS.
 func DeriveKEK(masterPassword string, salt []byte) []byte {
+	return deriveArgon2id(masterPassword, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+}
+
+func deriveArgon2id(password string, salt []byte, passes, memory uint32, threads uint8, length uint32) []byte {
 	argonLimitMu.Lock()
 	defer argonLimitMu.Unlock()
 
@@ -85,7 +90,7 @@ func DeriveKEK(masterPassword string, salt []byte) []byte {
 		debug.FreeOSMemory()
 	}()
 
-	return argon2.IDKey([]byte(masterPassword), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	return argon2.IDKey([]byte(password), salt, passes, memory, threads, length)
 }
 
 // Setup initializes a brand-new vault from a master password, keeps KEK in memory,
@@ -109,6 +114,7 @@ func (v *Vault) Setup(masterPassword string) (*VaultMeta, error) {
 	v.mu.Lock()
 	Zeroize(v.kek)
 	v.kek = kek
+	v.revision++
 	v.mu.Unlock()
 
 	return &VaultMeta{
@@ -140,6 +146,7 @@ func (v *Vault) Unlock(masterPassword string, meta *VaultMeta) error {
 	v.mu.Lock()
 	Zeroize(v.kek)
 	v.kek = kek
+	v.revision++
 	v.mu.Unlock()
 	return nil
 }
@@ -149,6 +156,7 @@ func (v *Vault) Lock() {
 	v.mu.Lock()
 	Zeroize(v.kek)
 	v.kek = nil
+	v.revision++
 	v.mu.Unlock()
 }
 

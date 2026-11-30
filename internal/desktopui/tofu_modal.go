@@ -1,6 +1,9 @@
 package desktopui
 
 import (
+	"context"
+
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
@@ -8,7 +11,8 @@ import (
 
 type tofuItem struct {
 	tabID        int
-	host         store.Host
+	attempt      uint64
+	endpoint     sshproxy.HostEndpoint
 	keyType      string
 	fingerprint  string
 	publicKeyB64 string
@@ -55,7 +59,7 @@ func (a *App) advanceTofuQueue() {
 	for len(a.tofuQueue) > 0 {
 		next := a.tofuQueue[0]
 		a.tofuQueue = a.tofuQueue[1:]
-		if a.findTabByID(next.tabID) != nil {
+		if tab := a.findTabByID(next.tabID); tab != nil && !tab.closing && tab.dialAttempt == next.attempt {
 			a.tofuPending = next
 			a.tofuOpen = true
 			a.tofuErr = ""
@@ -74,16 +78,24 @@ func (a *App) dismissActiveTofu() {
 }
 
 func (a *App) confirmActiveTofu() {
-	if a.tofuPending == nil || a.tofuBusy {
+	if !a.unlocked || a.tofuPending == nil || a.tofuBusy {
 		return
 	}
 	a.touchActivity()
 	item := a.tofuPending
+	tab := a.findTabByID(item.tabID)
+	if tab == nil || tab.closing || tab.dialAttempt != item.attempt || !a.currentTrustEndpoint(tab, item.endpoint) {
+		a.dismissActiveTofu()
+		a.pushToast("指纹确认已失效", "请使用当前主机设置重新连接。", "error")
+		return
+	}
 	a.tofuBusy = true
 	a.tofuErr = ""
 
 	if err := a.store.UpsertKnownHost(&store.KnownHost{
-		HostID:          item.host.ID,
+		HostID:          item.endpoint.ID,
+		Address:         item.endpoint.Address,
+		Port:            item.endpoint.Port,
 		KeyType:         item.keyType,
 		Fingerprint:     item.fingerprint,
 		PublicKeyBase64: item.publicKeyB64,
@@ -92,14 +104,30 @@ func (a *App) confirmActiveTofu() {
 		a.tofuErr = "保存信任指纹失败: " + err.Error()
 		return
 	}
-	a.store.AddAuditLog(item.host.ID, item.host.Name, "TOFU_TRUST", "INFO", "desktop-local", "已信任主机公钥指纹: "+item.fingerprint)
+	a.store.AddAuditLog(item.endpoint.ID, item.endpoint.Name, "TOFU_TRUST", "INFO", "desktop-local", "已信任主机公钥指纹: "+item.fingerprint)
 	_ = a.loadHosts()
 
-	tab := a.findTabByID(item.tabID)
 	a.dismissActiveTofu()
 	if tab != nil && !tab.closing {
 		a.reconnectTab(tab)
 	}
+}
+
+func (a *App) currentTrustEndpoint(tab *SessionTab, endpoint sshproxy.HostEndpoint) bool {
+	target, err := a.store.GetHost(tab.host.ID)
+	if err != nil {
+		return false
+	}
+	route, err := a.store.ResolveRoute(context.Background(), *target)
+	if err != nil {
+		return false
+	}
+	for _, h := range route {
+		if h.ID == endpoint.ID && h.Address == endpoint.Address && h.Port == endpoint.Port {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) renderTofuModal(c *ui.Context) {
@@ -128,7 +156,11 @@ func (a *App) renderTofuModal(c *ui.Context) {
 
 		ui.Column(c).Padding(12).Gap(6).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
-			ui.Text(c, "目标主机: "+item.host.Name+" ("+item.host.Address+")").FontSize(12).TextColor(colTextMuted)
+			label := "目标主机"
+			if tab := a.findTabByID(item.tabID); tab != nil && tab.host.ID != item.endpoint.ID {
+				label = "跳板主机"
+			}
+			ui.Text(c, label+" · "+item.endpoint.Name+" ("+item.endpoint.String()+")").FontSize(12).TextColor(colTextMuted)
 			ui.Text(c, "密钥类型: "+item.keyType).FontSize(12).TextColor(colTextSecondary)
 			if item.isMismatch {
 				ui.Text(c, "历史已信任指纹: "+item.expectedFP).FontSize(12).TextColor(colWarn)

@@ -35,6 +35,7 @@ const SUFFIX_PATTERNS = {
   "windows-installer": /windows[-_. ]?(?:amd64|x64).*installer\.exe$/i,
   "windows-portable": /windows[-_. ]?(?:amd64|x64).*portable\.exe$/i,
 };
+const LINUX_TARGETS = ["linux-amd64", "linux-arm64"];
 
 export function normalizeRelease(input) {
   if (!input || typeof input !== "object") {
@@ -62,9 +63,12 @@ export function normalizeRelease(input) {
 }
 
 export function selectReleaseAsset(release, kind) {
-  const exactName = RELEASE_ASSET_NAMES[kind];
+  const isLinux = LINUX_TARGETS.includes(kind);
+  const exactName = isLinux && release?.tagName
+    ? `ssh-guard-${release.tagName.slice(1)}-${kind}.tar.gz`
+    : RELEASE_ASSET_NAMES[kind];
   const suffix = SUFFIX_PATTERNS[kind];
-  if (!exactName || !suffix || !release || !Array.isArray(release.assets)) {
+  if (!exactName || (!isLinux && !suffix) || !release || !Array.isArray(release.assets)) {
     return null;
   }
 
@@ -75,8 +79,11 @@ export function selectReleaseAsset(release, kind) {
       isTrustedReleaseUrl(asset.browser_download_url),
   );
 
-  const exact = validAssets.find((asset) => asset.name === exactName);
-  if (exact) return exact;
+  const exact = validAssets.find((asset) => asset.name === exactName && (
+    !isLinux || new URL(asset.browser_download_url).pathname ===
+      `${TRUSTED_RELEASE_PATH_PREFIX}download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(exactName)}`
+  ));
+  if (exact || isLinux) return exact || null;
 
   return (
     validAssets.find((asset) => suffix.test(asset.name)) ||
@@ -89,7 +96,7 @@ export function selectReleaseAsset(release, kind) {
 
 export function resolveReleaseLinks(release) {
   const links = {};
-  for (const kind of Object.keys(RELEASE_ASSET_NAMES)) {
+  for (const kind of [...Object.keys(RELEASE_ASSET_NAMES), ...LINUX_TARGETS]) {
     links[kind] = selectReleaseAsset(release, kind)?.browser_download_url || null;
   }
   return links;

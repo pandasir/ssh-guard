@@ -92,7 +92,18 @@ func checkTarget(stat func(string) (fs.FileInfo, error), target string, overwrit
 }
 
 func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, overwrite bool, progress TransferProgress) error {
+	return s.uploadFile(ctx, localSFTPPath{name: local}, remote, overwrite, nil, progress)
+}
+
+type remoteTransferCheck func(*sftpProtocol) error
+
+func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remote string, overwrite bool, verify remoteTransferCheck, progress TransferProgress) error {
 	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
+		if verify != nil {
+			if err := verify(a.client); err != nil {
+				return err
+			}
+		}
 		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
 			return err
 		}
@@ -103,7 +114,7 @@ func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, over
 		if a.extensions[extension] != "1" {
 			return fmt.Errorf("服务器缺少 %s v1，无法安全写入 %q", extension, remote)
 		}
-		src, err := openLocalRegular(local)
+		src, err := local.openRegular()
 		if err != nil {
 			return err
 		}
@@ -144,6 +155,11 @@ func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, over
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if verify != nil {
+			if err := verify(a.client); err != nil {
+				return err
+			}
+		}
 		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
 			return transferError(ctx, err)
 		}
@@ -173,8 +189,17 @@ func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, over
 }
 
 func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, overwrite bool, progress TransferProgress) error {
+	return s.downloadFile(ctx, remote, localSFTPPath{name: local}, overwrite, nil, progress)
+}
+
+func (s *LiveSession) downloadFile(ctx context.Context, remote string, local localSFTPPath, overwrite bool, verify remoteTransferCheck, progress TransferProgress) error {
 	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
-		if err := checkTarget(os.Lstat, local, overwrite); err != nil {
+		if verify != nil {
+			if err := verify(a.client); err != nil {
+				return err
+			}
+		}
+		if err := checkTarget(local.lstat, local.name, overwrite); err != nil {
 			return err
 		}
 		info, err := a.client.lstat(remote)
@@ -188,7 +213,7 @@ func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, ov
 		if err != nil {
 			return err
 		}
-		staging := filepath.Join(filepath.Dir(local), newStagingName())
+		staging := filepath.Join(filepath.Dir(local.name), newStagingName())
 		err = func() (result error) {
 			defer func() { result = errors.Join(result, src.Close()) }()
 			opened, err := src.Stat()
@@ -198,14 +223,17 @@ func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, ov
 			if !IsRegularTransferFile(opened) {
 				return fmt.Errorf("远程源 %q 不是普通文件", remote)
 			}
+			if verify != nil && !sameRemoteEntry(info, opened) {
+				return fmt.Errorf("远程源 %q 已变化，请重新选择", remote)
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			dst, err := createPrivateLocal(staging)
+			dst, err := local.createPrivate(staging)
 			if err != nil {
 				return err
 			}
-			a.operation.setStaging(staging)
+			a.operation.setStaging(local.display(staging))
 			err = copyTransfer(ctx, dst, src, opened.Size(), progress)
 			return errors.Join(err, dst.Close())
 		}()
@@ -213,7 +241,9 @@ func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, ov
 		hasStaged := a.operation.staging != ""
 		a.operation.mu.Unlock()
 		if hasStaged {
-			defer func() { result = cleanupStaging(result, staging, os.Remove) }()
+			defer func() {
+				result = cleanupStaging(result, local.display(staging), func(string) error { return local.remove(staging) })
+			}()
 		}
 		if err != nil {
 			return transferError(ctx, err)
@@ -221,10 +251,15 @@ func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, ov
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := checkTarget(os.Lstat, local, overwrite); err != nil {
+		if verify != nil {
+			if err := verify(a.client); err != nil {
+				return err
+			}
+		}
+		if err := checkTarget(local.lstat, local.name, overwrite); err != nil {
 			return err
 		}
-		return publishLocal(staging, local, overwrite)
+		return local.publish(staging, overwrite)
 	})
 }
 

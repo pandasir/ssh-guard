@@ -166,6 +166,14 @@ func dangerActionButton(c *ui.Context, label string, padV, padH float32) ui.Elem
 	return btn
 }
 
+// applyDisabledButton applies consistent visual dimming and cursor reset when disabled.
+func applyDisabledButton(btn ui.Element, disabled bool) ui.Element {
+	if disabled {
+		return btn.Disabled(true).Opacity(0.45).Cursor(ui.CursorDefault)
+	}
+	return btn
+}
+
 // sidebarFooterItem renders one vertical icon+label navigation item in the sidebar footer.
 func sidebarFooterItem(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 	btn := ui.ButtonBase(c).Grow(1).Padding(7, 4).Radius(8).Cursor(ui.CursorPointer)

@@ -88,6 +88,10 @@ type remoteFilePanel struct {
 	renameOldName    string
 	renameNewName    string
 	renameErr        string
+	mutation         *remoteEntryMutation
+	batchMode        bool
+	batchSelected    map[string]bool
+	batch            *sftpBatchDialog
 }
 
 type fileTransfer struct {
@@ -101,7 +105,8 @@ func (p *remoteFilePanel) hasActiveInput() bool {
 	if p == nil {
 		return false
 	}
-	return p.editingPath || p.filterFocused || p.pending != nil || p.newFolderOpen || p.renameOpen
+	return p.editingPath || p.filterFocused || p.pending != nil || p.newFolderOpen || p.renameOpen ||
+		p.mutation != nil || (p.batch != nil && p.batch.open)
 }
 
 func (p *remoteFilePanel) visibleEntries() []fs.FileInfo {
@@ -248,7 +253,7 @@ func extractDroppedLocalFile(data transfer.Data) (string, error) {
 		return "", errors.New("未识别到可上传的本地文件")
 	}
 	if len(files) > 1 {
-		return "", errors.New("一次仅支持拖放上传单个普通文件")
+		return "", errors.New("拖放支持单个普通文件。多个文件请使用批量上传。")
 	}
 	localPath := strings.TrimSpace(files[0])
 	if localPath == "" {
@@ -259,7 +264,7 @@ func extractDroppedLocalFile(data transfer.Data) (string, error) {
 		return "", fmt.Errorf("无法读取拖放的文件: %w", err)
 	}
 	if info.IsDir() || !info.Mode().IsRegular() {
-		return "", errors.New("不支持拖放文件夹或特殊文件，仅支持单个普通文件")
+		return "", errors.New("拖放支持单个普通文件。文件夹请使用批量上传。")
 	}
 	return localPath, nil
 }
@@ -318,6 +323,7 @@ func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir strin
 				panel.listGen++
 				panel.cacheReady = false
 				panel.selectedName = ""
+				panel.batchSelected = nil
 				if panel.homeDir == "" && listing.Path != "" {
 					panel.homeDir = listing.Path
 				}
@@ -648,6 +654,9 @@ func (a *App) copyRemoteEntryPath(c *ui.Context, panel *remoteFilePanel, entry f
 func awaitSFTPCleanup(tabs []*SessionTab) {
 	var pending []<-chan struct{}
 	for _, tab := range tabs {
+		if tab.remoteFiles != nil && tab.remoteFiles.cancel != nil {
+			tab.remoteFiles.cancel()
+		}
 		if tab.conn != nil {
 			if live := tab.conn.liveSession(); live != nil {
 				if done := live.CancelSFTP(); done != nil {
@@ -676,7 +685,8 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		return
 	}
 	connected := a.remotePanelConnected(tab, panel)
-	canBrowse := connected && !panel.busy && panel.pending == nil
+	canBrowse := connected && !panel.busy && panel.pending == nil && panel.mutation == nil &&
+		(panel.batch == nil || !panel.batch.open)
 	dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
 
 	drawer := ui.Column(c.Key("remote-files")).Fill().Background(colSidebarBg).
@@ -699,6 +709,14 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 				}
 				if iconToolButton(c, iconNewFolderSVG, "新建文件夹", false, !canMutate).Clicked() && canMutate {
 					a.openNewFolderModal(panel)
+				}
+				batchBtn := subtleButton(c, "批量", 4, 10)
+				if panel.batchMode {
+					batchBtn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
+				}
+				if applyDisabledButton(batchBtn, !canMutate).Clicked() {
+					panel.batchMode = !panel.batchMode
+					panel.batchSelected = nil
 				}
 				closeBtn := ui.ButtonBase(c).Label("关闭文件抽屉").Tooltip("关闭文件抽屉").
 					Size(26, 26).Center().Radius(6).Cursor(ui.CursorPointer)
@@ -728,6 +746,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 
 		// 3. Filter, Hidden-Files Toggle, and Sort Bar
 		a.renderSFTPFilterBar(c, panel)
+		a.renderSFTPBatchBar(c, tab, panel, canBrowse)
 
 		// 4. Status / Error / Truncation banner (only when relevant)
 		if panel.status != "" && panel.transfer == nil {
@@ -791,6 +810,8 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 	a.renderSFTPOverwriteModal(c, tab, panel)
 	a.renderSFTPNewFolderModal(c, tab, panel)
 	a.renderSFTPRenameModal(c, tab, panel)
+	a.renderRemoteMutation(c, tab, panel)
+	a.renderSFTPBatchDialog(c, tab, panel)
 }
 
 func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
@@ -1060,6 +1081,16 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 					a.chooseRemoteTransfer(tab, panel, entry)
 				}
 			}
+			if canBrowse && (isRegular || isDir) {
+				if contextMenuItem(row.Context, cm, "修改权限").Clicked() {
+					a.openRemoteMutation(panel, entry, true)
+				}
+			}
+			if canBrowse && isRegular {
+				if contextMenuItem(row.Context, cm, "删除文件").Clicked() {
+					a.openRemoteMutation(panel, entry, false)
+				}
+			}
 			if canBrowse {
 				if contextMenuItem(row.Context, cm, "重命名").Clicked() {
 					panel.contextMenuOpen = false
@@ -1084,6 +1115,19 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		})
 
 		rowBox.Children(func() {
+			if panel.batchMode && (isDir || isRegular) {
+				selected := panel.batchSelected[name]
+				if ui.Checkbox(row.Context.Key("sftp-batch-select"), &selected, "").Label("选择 "+name).Disabled(!canBrowse).Changed() {
+					if selected {
+						if panel.batchSelected == nil {
+							panel.batchSelected = make(map[string]bool)
+						}
+						panel.batchSelected[name] = true
+					} else {
+						delete(panel.batchSelected, name)
+					}
+				}
+			}
 			icon := iconFileSVG
 			iconColor := colTextSecondary
 			switch {

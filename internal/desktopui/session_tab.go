@@ -85,9 +85,9 @@ func (tc *TabConn) Size() (int, int) {
 // Attach binds a newly established LiveSession to this TabConn and pumps its
 // output until the remote session ends (without closing the tab's terminal so
 // reconnect in-place stays possible).
-func (tc *TabConn) Attach(live *sshproxy.LiveSession, onEnded func()) {
+func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnded func()) {
 	tc.mu.Lock()
-	if tc.closed {
+	if tc.closed || ctx.Err() != nil {
 		tc.mu.Unlock()
 		_ = live.Close()
 		return
@@ -252,6 +252,8 @@ type SessionTab struct {
 	statusText string
 
 	dialCancel  context.CancelFunc
+	dialAttempt uint64
+	authPrompt  *authChallengeDialog
 	closing     bool
 	remoteFiles *remoteFilePanel
 
@@ -515,13 +517,18 @@ func (a *App) reconnectTab(tab *SessionTab) {
 	}
 	a.touchActivity()
 	// Refresh latest host credentials & metadata from SQLite before redialing.
-	if fresh, err := a.store.GetHost(tab.host.ID); err == nil {
-		tab.host = *fresh
+	fresh, err := a.store.GetHost(tab.host.ID)
+	if err != nil {
+		a.pushToast("无法重连", "找不到当前主机配置。", "error")
+		return
 	}
+	tab.host = *fresh
 	if tab.dialCancel != nil {
 		tab.dialCancel()
 		tab.dialCancel = nil
 	}
+	tab.clearAuthPrompt()
+	a.removeTofuForTab(tab.id)
 	tab.remoteFiles = nil
 	tab.conn.Detach()
 	tab.status = "connecting"
@@ -533,6 +540,8 @@ func (a *App) reconnectTab(tab *SessionTab) {
 func (a *App) startTabDial(tab *SessionTab) {
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.dialCancel = cancel
+	tab.dialAttempt++
+	attempt := tab.dialAttempt
 	hostCopy := tab.host
 	tabID := tab.id
 	tc := tab.conn
@@ -553,6 +562,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 			InitialCols:   cols,
 			InitialRows:   rows,
 			DialConn:      a.dialConnFn,
+			OnChallenge: func(promptCtx context.Context, challenge sshproxy.AuthChallenge) ([]string, error) {
+				return a.promptSSHAuthentication(promptCtx, tabID, attempt, challenge)
+			},
 			OnStatus: func(status string) {
 				tc.WriteLocal(fmt.Sprintf("\x1b[36m[SSH-Guard]\x1b[0m %s\r\n", status))
 			},
@@ -574,14 +586,15 @@ func (a *App) startTabDial(tab *SessionTab) {
 				tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
 				a.runUI(func() {
 					cur := a.findTabByID(tabID)
-					if cur == nil || cur.closing {
+					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
 					cur.status = "error"
 					cur.statusText = "等待首次指纹信任 (TOFU)"
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
-						host:         hostCopy,
+						attempt:      attempt,
+						endpoint:     untrusted.Endpoint,
 						keyType:      untrusted.KeyType,
 						fingerprint:  untrusted.Fingerprint,
 						publicKeyB64: untrusted.PublicKeyBase64,
@@ -596,14 +609,15 @@ func (a *App) startTabDial(tab *SessionTab) {
 				tc.WriteLocal("\x1b[1;31m[SSH-Guard 安全阻断]\x1b[0m 检测到主机公钥指纹变更 (疑似 MITM)！\r\n")
 				a.runUI(func() {
 					cur := a.findTabByID(tabID)
-					if cur == nil || cur.closing {
+					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
 					cur.status = "error"
 					cur.statusText = "安全阻断：检测到主机公钥变更 (疑似 MITM)"
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
-						host:         hostCopy,
+						attempt:      attempt,
+						endpoint:     mismatch.Endpoint,
 						keyType:      mismatch.ActualKeyType,
 						fingerprint:  mismatch.ActualFP,
 						publicKeyB64: mismatch.ActualPubKeyB64,
@@ -617,7 +631,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[错误]\x1b[0m %s\r\n", err.Error()))
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
-				if cur == nil || cur.closing {
+				if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 					return
 				}
 				cur.status = "error"
@@ -626,7 +640,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			return
 		}
 
-		tc.Attach(live, func() {
+		tc.Attach(ctx, live, func() {
 			tc.WriteLocal("\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n")
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
@@ -643,7 +657,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 
 		a.runUI(func() {
 			cur := a.findTabByID(tabID)
-			if cur == nil || cur.closing {
+			if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 				return
 			}
 			cur.status = "connected"
@@ -681,6 +695,7 @@ func (a *App) closeTabByID(id int) {
 	}
 	tab := a.tabs[idx]
 	tab.closing = true
+	tab.clearAuthPrompt()
 	if tab.kind == tabKindLocal && tab.localClosed != nil {
 		tab.localClosed.Store(true)
 	}
@@ -714,7 +729,14 @@ func (a *App) closeTabByID(id int) {
 func (a *App) closeTabsForHost(hostID int64) {
 	var ids []int
 	for _, t := range a.tabs {
-		if t.kind == tabKindSSH && t.host.ID == hostID {
+		if t.kind != tabKindSSH {
+			continue
+		}
+		var live *sshproxy.LiveSession
+		if t.conn != nil {
+			live = t.conn.liveSession()
+		}
+		if t.host.ID == hostID || (live != nil && live.UsesHost(hostID)) {
 			ids = append(ids, t.id)
 		}
 	}
@@ -724,13 +746,14 @@ func (a *App) closeTabsForHost(hostID int64) {
 }
 
 func (a *App) closeAllTabs() {
+	a.forwardPanel = nil
 	tabs := append([]*SessionTab(nil), a.tabs...)
 	a.tabs = nil
 	a.activeTab = 0
 	a.nextLocalSeq = 0
-	awaitSFTPCleanup(tabs)
 	for _, tab := range tabs {
 		tab.closing = true
+		tab.clearAuthPrompt()
 		if tab.kind == tabKindLocal && tab.localClosed != nil {
 			tab.localClosed.Store(true)
 		}
@@ -738,6 +761,9 @@ func (a *App) closeAllTabs() {
 			tab.dialCancel()
 			tab.dialCancel = nil
 		}
+	}
+	awaitSFTPCleanup(tabs)
+	for _, tab := range tabs {
 		if tab.conn != nil {
 			_ = tab.conn.Close()
 		}

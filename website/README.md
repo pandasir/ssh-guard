@@ -126,7 +126,7 @@ The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom do
 
 ## Release checklist
 
-- Update the static fallback `v0.8.0` labels in `index.html` when a new release should be advertised before the API resolves.
+- Update the static fallback `v1.0.1` labels in `index.html` when a new release should be advertised before the API resolves.
 - Keep the release asset names in this document and `lib/release.mjs` synchronized with the packaging workflow.
 - Recheck every product claim against the README, OpenSpec specs, and shipped app behavior.
 - Re-capture the workspace screenshot after any material desktop UI redesign.

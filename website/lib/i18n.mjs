@@ -102,6 +102,21 @@ const MESSAGES = {
     "features.sftpTitle": "右侧抽屉，随手传文件",
     "features.sftpBody":
       "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持面包屑直达、过滤排序、拖放上传、新建目录与安全重命名。",
+    "features.inventoryTitle": "把散落的服务器，收进一处",
+    "features.inventoryBody":
+      "分组与多标签随手整理，侧栏组合筛选。可直接导入 <code>~/.ssh/config</code>：先预览 <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code> 与 <code>ProxyJump</code>，确认后再写入。",
+    "features.routingTitle": "跳板与转发，逐条可控",
+    "features.routingBody":
+      "多跳跳板逐段校验指纹，首跳可走 HTTP CONNECT 或 SOCKS5 代理，心跳按主机配置。会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。",
+    "features.credentialsTitle": "密钥、Agent 与多轮认证",
+    "features.credentialsBody":
+      "加密密钥库可被多台主机引用并集中轮换；也可走本机 SSH Agent，私钥留在 Agent 内。需要口令、OTP 或多轮询问时使用 Keyboard-Interactive。",
+    "features.backupTitle": "换机，不换安全边界",
+    "features.backupBody":
+      "离线加密备份带独立备份密码，可恢复到全新数据目录；更换主密码时以事务重包 DEK，会话关闭、旧备份继续用自己的密码解开。",
+    "features.linuxTitle": "Linux 也有原生桌面",
+    "features.linuxBody":
+      "amd64 与 arm64 原生归档，内置对应架构的终端运行库，在 Ubuntu 24.04 LTS X11 上完成双架构启动验证。与 macOS、Windows 同一套零信任边界。",
     "statement.html": "本地优先不是功能，<span>是架构。</span>",
     "statement.main": "本地优先不是功能，",
     "statement.accent": "是架构。",
@@ -308,6 +323,21 @@ const MESSAGES = {
     "features.sftpTitle": "Right-side SFTP drawer, always at hand",
     "features.sftpBody":
       "Reuse the active SSH session in a resizable side drawer with breadcrumbs, instant filtering, drag-and-drop uploads, new folders, and safe rename.",
+    "features.inventoryTitle": "Every server, in one place",
+    "features.inventoryBody":
+      "Organize hosts with groups and tags, then combine them with search in the sidebar. Import <code>~/.ssh/config</code> after previewing <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, and <code>ProxyJump</code>.",
+    "features.routingTitle": "Jumps and forwards, one at a time",
+    "features.routingBody":
+      "Each hop in a jump chain is fingerprinted separately, the first hop can use an HTTP CONNECT or SOCKS5 proxy, and keepalive is per host. Start -L / -R / -D forwards inside a session; they bind loopback only and are torn down on lock.",
+    "features.credentialsTitle": "Keys, agents, and multi-round auth",
+    "features.credentialsBody":
+      "An encrypted key store can be shared by several hosts and rotated in one place, or keep signing inside your local SSH agent. Use Keyboard-Interactive when the server asks for a passphrase, OTP, or several rounds.",
+    "features.backupTitle": "New machine, same boundary",
+    "features.backupBody":
+      "Encrypted offline backups carry their own backup password and restore into a fresh data directory. Changing the master password rewraps the DEK in a transaction; sessions close and old backups keep their own password.",
+    "features.linuxTitle": "A native desktop on Linux too",
+    "features.linuxBody":
+      "Native amd64 and arm64 archives bundle the matching terminal library and are smoke-tested on Ubuntu 24.04 LTS X11. Same zero-trust boundary as macOS and Windows.",
     "statement.html":
       "Local-first is not a feature. <span>It's the architecture.</span>",
     "statement.main": "Local-first is not a feature.",
@@ -518,6 +548,21 @@ const MESSAGES = {
     "features.sftpTitle": "右側 SFTP ドロワーでそのまま転送",
     "features.sftpBody":
       "既存の SSH 接続を再利用し、幅調整可能なドロワーでパンくず移動、絞り込み、ドラッグ＆ドロップ転送、フォルダ作成と安全な名前変更を行えます。",
+    "features.inventoryTitle": "散らばったサーバーを 1 か所に",
+    "features.inventoryBody":
+      "グループと複数タグで整理し、サイドバーで組み合わせて絞り込めます。<code>~/.ssh/config</code> は <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code>、<code>ProxyJump</code> をプレビューしてから取り込めます。",
+    "features.routingTitle": "踏み台と転送を、1 つずつ制御",
+    "features.routingBody":
+      "多段の踏み台は各ホップで指紋を検証し、最初のホップは HTTP CONNECT または SOCKS5 プロキシを利用できます。キープアライブはホスト単位。-L / -R / -D 転送はセッション内で手動起動し、ループバックのみにバインド、ロック時に破棄されます。",
+    "features.credentialsTitle": "鍵、エージェント、多段認証",
+    "features.credentialsBody":
+      "暗号化キーストアは複数ホストから参照でき、まとめてローテーションできます。ローカル SSH エージェントに署名を任せることも可能。パスフレーズ、OTP、複数回の問い合わせには Keyboard-Interactive を使います。",
+    "features.backupTitle": "マシンを替えても、境界はそのまま",
+    "features.backupBody":
+      "オフライン暗号化バックアップは専用のバックアップパスワードを持ち、新しいデータディレクトリへ復元できます。マスターパスワード変更時は DEK をトランザクションで再ラップし、旧バックアップはそれぞれのパスワードで開けます。",
+    "features.linuxTitle": "Linux にもネイティブデスクトップ",
+    "features.linuxBody":
+      "amd64 と arm64 のネイティブアーカイブに対応アーキテクチャのターミナルライブラリを同梱し、Ubuntu 24.04 LTS X11 で両アーキテクチャの起動検証を実施。macOS / Windows と同じゼロトラスト境界です。",
     "statement.html":
       "ローカルファーストは機能ではなく、<span>アーキテクチャです。</span>",
     "statement.main": "ローカルファーストは機能ではなく、",
@@ -730,6 +775,21 @@ const MESSAGES = {
     "features.sftpTitle": "오른쪽 SFTP 드로어로 바로 전송",
     "features.sftpBody":
       "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 브레드크럼 이동, 실시간 필터, 드래그 앤 드롭 업로드, 새 폴더 및 안전한 이름 변경을 지원합니다.",
+    "features.inventoryTitle": "흩어진 서버를 한곳에",
+    "features.inventoryBody":
+      "그룹과 여러 태그로 정리하고 사이드바에서 조합해 필터링합니다. <code>~/.ssh/config</code>는 <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, <code>ProxyJump</code>를 미리 보고 가져올 수 있습니다.",
+    "features.routingTitle": "점프와 포워딩을 하나씩 제어",
+    "features.routingBody":
+      "다단 점프는 각 홉의 지문을 따로 검증하고, 첫 홉은 HTTP CONNECT 또는 SOCKS5 프록시를 쓸 수 있습니다. 키프얼라이브는 호스트 단위입니다. -L / -R / -D 포워딩은 세션에서 직접 시작하며 루프백에만 바인딩되고 잠금 시 정리됩니다.",
+    "features.credentialsTitle": "키, 에이전트, 다단계 인증",
+    "features.credentialsBody":
+      "암호화 키 저장소를 여러 호스트가 참조하고 한 번에 교체할 수 있으며, 로컬 SSH 에이전트에 서명을 맡길 수도 있습니다. 패스프레이즈, OTP, 여러 차례 질의에는 Keyboard-Interactive를 사용합니다.",
+    "features.backupTitle": "기기를 바꿔도 경계는 그대로",
+    "features.backupBody":
+      "오프라인 암호화 백업은 자체 백업 비밀번호를 가지며 새 데이터 디렉터리로 복원할 수 있습니다. 마스터 비밀번호를 바꾸면 DEK를 트랜잭션으로 다시 감싸고, 세션은 닫히며 기존 백업은 각자의 비밀번호로 열립니다.",
+    "features.linuxTitle": "Linux에도 네이티브 데스크톱",
+    "features.linuxBody":
+      "amd64와 arm64 네이티브 아카이브에 해당 아키텍처의 터미널 라이브러리를 포함하고, Ubuntu 24.04 LTS X11에서 두 아키텍처 기동 검증을 마쳤습니다. macOS, Windows와 같은 제로 트러스트 경계입니다.",
     "statement.html":
       "로컬 우선은 기능이 아니라 <span>아키텍처입니다.</span>",
     "statement.main": "로컬 우선은 기능이 아니라",

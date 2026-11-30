@@ -1038,8 +1038,16 @@ html[lang="ko"] .feature-card h3 {
 .feature-card--replay,
 .feature-card--local,
 .feature-card--memory,
-.feature-card--sftp {
+.feature-card--sftp,
+.feature-card--inventory,
+.feature-card--routing,
+.feature-card--credentials,
+.feature-card--backup {
   grid-column: span 6;
+}
+
+.feature-card--linux {
+  grid-column: span 12;
 }
 
 .feature-screenshot {
@@ -1815,11 +1823,15 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--replay,
   .feature-card--local,
   .feature-card--memory,
-  .feature-card--sftp {
+  .feature-card--sftp,
+  .feature-card--inventory,
+  .feature-card--routing,
+  .feature-card--credentials,
+  .feature-card--backup {
     grid-column: span 6;
   }
 
-  .feature-card--sftp {
+  .feature-card--linux {
     grid-column: span 12;
   }
 }
@@ -1925,11 +1937,15 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--replay,
   .feature-card--local,
   .feature-card--memory,
-  .feature-card--sftp {
+  .feature-card--sftp,
+  .feature-card--inventory,
+  .feature-card--routing,
+  .feature-card--credentials,
+  .feature-card--backup {
     grid-column: span 1;
   }
 
-  .feature-card--sftp {
+  .feature-card--linux {
     grid-column: span 2;
   }
 
@@ -2116,6 +2132,11 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--local,
   .feature-card--memory,
   .feature-card--sftp,
+  .feature-card--inventory,
+  .feature-card--routing,
+  .feature-card--credentials,
+  .feature-card--backup,
+  .feature-card--linux,
   .download-card:last-child {
     grid-column: auto;
   }

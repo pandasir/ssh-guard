@@ -60,6 +60,7 @@ func (a *App) submitUnlock() {
 	}
 
 	a.unlocked = true
+	a.startRecordingRecovery()
 	for _, message := range a.sftpNotices {
 		a.pushToast("SFTP 文件传输", message, "error")
 	}

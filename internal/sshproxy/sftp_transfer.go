@@ -92,7 +92,9 @@ func checkTarget(stat func(string) (fs.FileInfo, error), target string, overwrit
 }
 
 func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, overwrite bool, progress TransferProgress) error {
-	return s.uploadFile(ctx, localSFTPPath{name: local}, remote, overwrite, nil, progress)
+	return s.auditSFTP(ctx, "SFTP_UPLOAD", remote, "", "", progress, func(record TransferProgress) error {
+		return s.uploadFile(ctx, localSFTPPath{name: local}, remote, overwrite, nil, record)
+	})
 }
 
 type remoteTransferCheck func(*sftpProtocol) error
@@ -189,7 +191,9 @@ func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remot
 }
 
 func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, overwrite bool, progress TransferProgress) error {
-	return s.downloadFile(ctx, remote, localSFTPPath{name: local}, overwrite, nil, progress)
+	return s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", progress, func(record TransferProgress) error {
+		return s.downloadFile(ctx, remote, localSFTPPath{name: local}, overwrite, nil, record)
+	})
 }
 
 func (s *LiveSession) downloadFile(ctx context.Context, remote string, local localSFTPPath, overwrite bool, verify remoteTransferCheck, progress TransferProgress) error {

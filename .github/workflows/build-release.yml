@@ -24,6 +24,7 @@ jobs:
           go tool mygo vet .
       - name: Build, Verify & Package macOS DMG
         env:
+          CGO_ENABLED: "0"
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           chmod +x scripts/fix-mac-gatekeeper.sh
@@ -69,6 +70,8 @@ jobs:
   build-desktop-windows:
     name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
     runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -133,6 +136,10 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue $embedDll
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist\mygo-portable"
           }
+      - name: Smoke test installed and standalone portable applications
+        shell: pwsh
+        run: |
+          ./scripts/verify-windows-package.ps1 -Installer "release-win/SSH-Guard-Windows-amd64-installer.exe" -Portable "release-win/SSH-Guard-Windows-amd64-portable.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-guard-desktop-windows-amd64
@@ -191,6 +198,32 @@ jobs:
           name: ssh-guard-desktop-linux-${{ matrix.arch }}
           path: release-linux/*
           if-no-files-found: error
+
+  verify-manual-artifacts:
+    name: Verify signed manifests and checksums without publishing
+    needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify all signatures and checksums
+        run: |
+          version="$(jq -r .version mygo.json)"
+          go run scripts/verify-release-assets.go mygo.json release-assets "v$version"
+          cd release-assets
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-guard-manual-validation-checksums
+          path: release-assets/SHA256SUMS.txt
 
   release:
     name: Publish GitHub Release

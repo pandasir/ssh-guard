@@ -81,11 +81,12 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🚧 高危命令防误操作守卫</h3>
-      <p>在终端输入层跟踪常见行编辑操作并解析 Shell 命令语法（含引号、包装命令、多行粘贴与 heredoc），同时监听全屏切屏（如 vim/less）以避免编辑器内误拦。命中灾难级操作时拦截提交并发送 <code>Ctrl+C</code>、打印红色横幅、写入 <code>BLOCKED_CMD</code> 审计日志并弹出告警。<br/><em>注：客户端输入层守卫定位为「防手滑」辅助保护，无法感知远端别名、脚本或历史补全，不构成服务端安全边界。</em></p>
+      <p>在终端输入层跟踪常见行编辑操作并解析 Shell 命令语法（含引号、包装命令、多行粘贴与 heredoc），同时监听全屏切屏（如 vim/less）以避免编辑器内误拦。默认命中高危规则时阻断提交并记录审计。可在「安全」菜单配置内置规则、自定义正则和主机例外，选择硬阻断或单次确认放行；新策略在下次连接时生效，确认放行写入 <code>OVERRIDE_CMD</code> 审计。<br/><em>注：客户端输入层守卫定位为「防手滑」辅助保护，无法感知远端别名、脚本或历史补全，不构成服务端安全边界。</em></p>
     </td>
     <td width="50%" valign="top">
       <h3>🎬 标准录像与流式倍速回放</h3>
-      <p>会话自动录制为标准 <code>asciinema v2 (.cast)</code> 文件，仅采集 PTY 输出以天然规避无回显密码落盘。内置 Ghostty 原生流式播放器，支持 <strong>1x / 2x / 4x</strong> 倍速切换与暂停续播，无需一次性加载整份录像至内存。</p>
+      <p>会话以加密的 <code>.cast.enc</code> 格式保存 asciinema v2 录像，仅采集 PTY 输出。解锁保险库后可流式回放新录像和旧版明文 <code>.cast</code>，支持 <strong>1x / 2x / 4x</strong> 倍速与暂停续播。录像列表提供明文导出，确认保存位置后可生成供其他 asciinema 播放器使用的 <code>.cast</code> 文件。</p>
+      <p>录像保留策略默认关闭。可在录像列表设置保留天数和总容量上限，启用后旧版明文录像也会参与清理；正在录制、回放或导出的录像会等释放后处理。</p>
     </td>
   </tr>
 </table>
@@ -135,7 +136,7 @@ flowchart TB
     DEK -->|"握手瞬间解密，用完即刻 Zeroize"| SSHCore
     Desktop <-->|"进程内内存直连通道"| SSHCore
     SSHCore -->|"SSH PTY (xterm-256color)"| Target["远程 SSH 服务器"]
-    Rec -->|"仅写 PTY 输出 (0600)"| Cast[("本地 .cast 录像")]
+    Rec -->|"加密写入 PTY 输出"| Cast[("本地 .cast.enc 录像")]
 ```
 
 > [!IMPORTANT]
@@ -233,9 +234,9 @@ go tool mygo dev
 
 #### 共享 SSH 密钥
 
-解锁后在「安全 → SSH 密钥库」创建密钥，并在使用公私钥认证的主机表单中选择它。密钥库列出引用主机。确认替换后，这些主机在下一次握手时使用新密钥。移除全部主机引用后即可删除密钥。
+解锁后在「安全 → SSH 密钥库」创建密钥，并在使用公私钥认证的主机表单中选择它。密钥库列出引用主机。确认替换后，这些主机在下一次握手时使用新密钥。可导入、粘贴或移除与共享私钥配对的 OpenSSH 用户证书；界面显示有效期与剩余时间，连接时逐跳检查证书类型、时间和私钥配对。证书签发、续期与服务端授权由原有 SSH 管理流程负责。移除全部主机引用后即可删除密钥。
 
-主机也可以选择「本机 SSH Agent」。macOS 和 Linux 使用 `SSH_AUTH_SOCK` 指向的 socket，Windows 默认连接系统 OpenSSH Authentication Agent 的本机命名管道。使用现代 Pageant 时，将它通过 `--openssh-config` 导出的 `IdentityAgent` 本机管道路径填入主机表单。Agent 仅为已验证的 SSH 握手签名，私钥留在 Agent 内。[Pageant 官方说明](https://www.chiark.greenend.org.uk/~sgtatham/putty/wishlist/win-pageant-openssh-interop.html)
+主机也可以选择「本机 SSH Agent」。macOS 和 Linux 使用 `SSH_AUTH_SOCK` 指向的 socket，Windows 默认连接系统 OpenSSH Authentication Agent 的本机命名管道。使用现代 Pageant 时，将它通过 `--openssh-config` 导出的 `IdentityAgent` 本机管道路径填入主机表单。Agent 仅为已验证的 SSH 握手签名，私钥留在 Agent 内。安全密钥身份触发签名时，连接标签显示等待提示，可按照设备要求操作或取消；等待最多两分钟。[Pageant 官方说明](https://www.chiark.greenend.org.uk/~sgtatham/putty/wishlist/win-pageant-openssh-interop.html)
 
 需要口令、OTP 或多轮询问时，可将主机认证方式设为 `Keyboard-Interactive`。如果服务端在公钥、Agent 或密码认证后继续询问，勾选「允许服务端请求交互认证」。升级会为既有密码主机保留交互入口，服务端发来提示时由用户输入，应答仅用于当前 SSH 握手。
 
@@ -245,7 +246,9 @@ go tool mygo dev
 2. 在新设备使用全新的数据目录启动 SSH-Guard，点击「从加密备份恢复」，选取文件、输入备份密码并设置新主密码。恢复成功后，用新主密码解锁。已经初始化的保险库不能在原目录导入备份。
 3. 在新设备上重新配置依赖本机 SSH Agent 的主机。首次连接时，已保存的指纹继续按原主机地址和端口校验。
 
-备份包含主机、分组、标签、路由、代理和转发配置、指纹信任、保险库内的凭据及共享密钥引用。审计日志、录像、外部私钥路径、本机 Agent 管道、Agent 内部密钥及一次性认证应答不在备份范围内。远程转发规则在恢复后仍需手动启动。
+备份包含主机、分组、标签、路由、代理和转发配置、指纹信任、保险库内的凭据、共享密钥引用及其用户证书。带证书的备份使用新格式，旧版应用不能恢复；不带证书时继续使用 v1 格式。审计日志、录像、外部私钥路径、本机 Agent 管道、Agent 内部密钥及一次性认证应答不在备份范围内。远程转发规则在恢复后仍需手动启动。
+
+在「安全 → 安全审计日志」可按主机、事件、日期和关键词筛选并逐页查看。导出 CSV 或 NDJSON 时会使用当前筛选条件，包含远端路径、操作结果和传输字节数，排除凭据和历史日志详情。若连接在远端操作发出后中断，结果可能显示为“结果未知”，请核对远端路径。
 
 在「安全 → 更换主密码」重新输入当前密码，再确认新主密码。成功后应用关闭会话并锁库，新主密码在下次解锁生效。旧备份继续使用各自的备份密码。备份格式带版本，恢复需使用支持该格式的应用。需要降版时，使用与旧版匹配的原始数据目录副本。
 
@@ -380,7 +383,7 @@ SSH-Guard 的应用内更新默认**零后台静默联网**，仅在用户手动
 - **默认数据目录**：
   - macOS：`~/Library/Application Support/SSH-Guard`
   - Windows：`%AppData%\SSH-Guard`
-  - 可在侧边栏底部点击 **「数据目录」** 一键定位；数据库与 `.cast` 文件均默认设置 `0600` 仅属主可读权限。
+  - 可在侧边栏底部点击 **「数据目录」** 一键定位；数据库与录像文件使用用户私有权限。新录像保存为 `.cast.enc`，旧版 `.cast` 可以回放。
 - **Windows 绿色版运行库缓存**：`SSH-Guard-Windows-amd64-portable.exe` 在首次建立 SSH 连接、打开本地终端或回放录像时，才会将内置 `ghostty-vt.dll` 经流式 SHA-256 校验并原子释放至 `%LocalAppData%\SSH-Guard\natives\ghostty-vt-<sha256前12位>.dll`，锁屏与主机管理界面零运行库开销。
 
 ---

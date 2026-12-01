@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/sshcert"
 	"ssh-guard/internal/store"
 
 	"golang.org/x/crypto/ssh"
@@ -102,9 +103,12 @@ type BridgeConfig struct {
 	InitialRows   int
 
 	// Optional callbacks consumed by native UI adapters.
-	OnStatus     func(msg string)
-	OnGuardBlock func(ruleName, cmd string)
-	OnChallenge  ChallengeHandler
+	OnStatus            func(msg string)
+	OnHardwareSign      func(host string, waiting bool)
+	OnGuardBlock        func(ruleName, cmd string)
+	OnChallenge         ChallengeHandler
+	OnRecordingFinished func()
+	OnGuardConfirm      func(GuardConfirmation)
 
 	// Optional in-memory jump host connection pool for 2FA jump reuse.
 	JumpPool *JumpPool
@@ -136,9 +140,14 @@ type LiveSession struct {
 	session      *ssh.Session
 	stdin        io.WriteCloser
 
-	writeMu      sync.Mutex
-	guard        *CommandGuard
-	onGuardBlock func(ruleName, cmd string)
+	writeMu             sync.Mutex
+	guard               *CommandGuard
+	onGuardBlock        func(ruleName, cmd string)
+	onStatus            func(string)
+	onRecordingFinished func()
+	onGuardConfirm      func(GuardConfirmation)
+	guardPending        *guardConfirmationPending
+	guardConfirmSeq     uint64
 
 	recorder          *CastRecorder
 	recordingActive   atomic.Bool
@@ -184,6 +193,14 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	var policy *guardPolicy
+	if cfg.Host.GuardEnabled {
+		var err error
+		policy, err = loadGuardPolicy(ctx, cfg.Store, cfg.Vault, cfg.Host.ID)
+		if err != nil {
+			return nil, fmt.Errorf("加载命令守卫规则失败: %w", err)
+		}
 	}
 
 	cols := cfg.InitialCols
@@ -291,17 +308,30 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	sessionID := randomSessionID()
 	var recorder *CastRecorder
 	if cfg.RecordingsDir != "" {
-		rec, recErr := NewCastRecorder(cfg.RecordingsDir, sessionID, fmt.Sprintf("%s (%s)", cfg.Host.Name, targetAddr), cols, rows)
+		key := make([]byte, 32)
+		_, recErr := rand.Read(key)
+		var rec *CastRecorder
 		if recErr == nil {
-			recorder = rec
-			_ = cfg.Store.CreateRecording(&store.Recording{
+			rec, recErr = NewEncryptedCastRecorder(cfg.RecordingsDir, sessionID, fmt.Sprintf("%s (%s)", cfg.Host.Name, targetAddr), cols, rows, key)
+		}
+		if recErr == nil {
+			recErr = cfg.Store.CreateEncryptedRecording(ctx, cfg.Vault, &store.Recording{
 				ID:        sessionID,
 				HostID:    cfg.Host.ID,
 				HostName:  cfg.Host.Name,
 				ClientIP:  cfg.ClientIP,
-				FilePath:  filepath.Clean(recorder.FilePath()),
+				FilePath:  filepath.Clean(rec.FilePath()),
 				StartedAt: time.Now(),
-			})
+			}, key)
+			if recErr == nil {
+				recorder = rec
+			} else {
+				rec.abort()
+			}
+		}
+		crypto.Zeroize(key)
+		if recErr != nil && cfg.OnStatus != nil {
+			cfg.OnStatus(fmt.Sprintf("录像启动失败: %v", recErr))
 		}
 	}
 	cfg.Store.AddAuditLog(cfg.Host.ID, cfg.Host.Name, "CONNECT", "INFO", cfg.ClientIP, fmt.Sprintf("建立 SSH 会话 (session=%s)", sessionID))
@@ -310,25 +340,28 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	}
 
 	ls := &LiveSession{
-		sessionID:     sessionID,
-		host:          cfg.Host,
-		clientIP:      cfg.ClientIP,
-		store:         cfg.Store,
-		client:        client,
-		routeClients:  clients,
-		routeHosts:    route,
-		releaseRoute:  releaseRoute,
-		cleanupAgent:  cleanupAgent,
-		jumpPool:      cfg.JumpPool,
-		session:       session,
-		stdin:         stdin,
-		guard:         NewCommandGuard(cfg.Host.GuardEnabled),
-		onGuardBlock:  cfg.OnGuardBlock,
-		recorder:      recorder,
-		ptyJumpMode:   isPTYJump,
-		out:           newMemStream(),
-		done:          make(chan struct{}),
-		transportDone: make(chan struct{}),
+		sessionID:           sessionID,
+		host:                cfg.Host,
+		clientIP:            cfg.ClientIP,
+		store:               cfg.Store,
+		client:              client,
+		routeClients:        clients,
+		routeHosts:          route,
+		releaseRoute:        releaseRoute,
+		cleanupAgent:        cleanupAgent,
+		jumpPool:            cfg.JumpPool,
+		session:             session,
+		stdin:               stdin,
+		guard:               NewCommandGuard(cfg.Host.GuardEnabled),
+		onGuardBlock:        cfg.OnGuardBlock,
+		onStatus:            cfg.OnStatus,
+		onRecordingFinished: cfg.OnRecordingFinished,
+		onGuardConfirm:      cfg.OnGuardConfirm,
+		recorder:            recorder,
+		ptyJumpMode:         isPTYJump,
+		out:                 newMemStream(),
+		done:                make(chan struct{}),
+		transportDone:       make(chan struct{}),
 	}
 	if !isPTYJump {
 		ls.recordingActive.Store(true)
@@ -336,6 +369,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	} else {
 		ls.ptyTap = make(chan []byte, 64)
 	}
+	ls.guard.policy = policy
 	transferred = true
 
 	// 5. Pump both stdout and stderr into the unified output stream + recorder.
@@ -522,12 +556,28 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	var notify *GuardConfirmation
+	var blockedRule, blockedCommand string
+	defer func() {
+		s.writeMu.Unlock()
+		if blockedRule != "" && s.onGuardBlock != nil {
+			s.onGuardBlock(blockedRule, blockedCommand)
+		}
+		if notify != nil && s.onGuardConfirm != nil {
+			s.onGuardConfirm(*notify)
+		}
+	}()
 
 	select {
 	case <-s.done:
 		return 0, io.ErrClosedPipe
 	default:
+	}
+	if s.guardPending != nil {
+		if bytes.Contains(p, []byte{0x03}) {
+			s.cancelGuardPendingLocked()
+		}
+		return len(p), nil
 	}
 
 	if s.ptyJumpMode && !s.guardActive.Load() {
@@ -550,6 +600,15 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 					return 0, err
 				}
 			}
+			if res.Confirm && s.onGuardConfirm != nil {
+				s.guardConfirmSeq++
+				request := GuardConfirmation{ID: fmt.Sprintf("%s-%d", s.sessionID, s.guardConfirmSeq), SessionID: s.sessionID, Command: cmd, RuleName: ruleName, RuleIDs: append([]string(nil), res.RuleIDs...), Deadline: time.Now().Add(60 * time.Second)}
+				pending := &guardConfirmationPending{request: request, submission: res.Submission}
+				s.guardPending = pending
+				pending.timer = time.AfterFunc(time.Until(request.Deadline), func() { _ = s.ResolveGuardConfirmation(request.ID, false) })
+				notify = &request
+				return len(p), nil
+			}
 			_, _ = s.stdin.Write([]byte{0x03})
 			if s.store != nil && s.host != nil {
 				s.store.AddAuditLog(
@@ -562,13 +621,73 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 				s.recorder.RecordOutput([]byte(warnBanner))
 			}
 			_, _ = s.out.Write([]byte(warnBanner))
-			if s.onGuardBlock != nil {
-				s.onGuardBlock(ruleName, cmd)
-			}
+			blockedRule, blockedCommand = ruleName, cmd
 			return len(p), nil
 		}
 	}
 	return s.stdin.Write(p)
+}
+
+type GuardConfirmation struct {
+	ID, SessionID, Command, RuleName string
+	RuleIDs                          []string
+	Deadline                         time.Time
+}
+
+type guardConfirmationPending struct {
+	request    GuardConfirmation
+	submission byte
+	timer      *time.Timer
+}
+
+func (s *LiveSession) cancelGuardPendingLocked() {
+	if s.guardPending == nil {
+		return
+	}
+	if s.guardPending.timer != nil {
+		s.guardPending.timer.Stop()
+	}
+	s.guardPending = nil
+	_, _ = s.stdin.Write([]byte{0x03})
+}
+
+// ResolveGuardConfirmation permits only the original, still-pending submission.
+func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	pending := s.guardPending
+	if pending == nil || pending.request.ID != id {
+		return errors.New("命令确认已失效")
+	}
+	if !allow || !time.Now().Before(pending.request.Deadline) {
+		s.cancelGuardPendingLocked()
+		return nil
+	}
+	select {
+	case <-s.transportDone:
+		s.guardPending = nil
+		pending.timer.Stop()
+		return io.ErrClosedPipe
+	default:
+	}
+	if s.store == nil || s.host == nil {
+		s.cancelGuardPendingLocked()
+		return errors.New("无法保存命令放行审计")
+	}
+	if err := s.store.RecordGuardOverride(s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, pending.request.Command, pending.request.RuleIDs); err != nil {
+		s.cancelGuardPendingLocked()
+		return err
+	}
+	pending.timer.Stop()
+	s.guardPending = nil
+	n, err := s.stdin.Write([]byte{pending.submission})
+	if err == nil && n != 1 {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		_ = s.store.RecordGuardOverrideSendFailure(id)
+	}
+	return err
 }
 
 // Resize forwards PTY dimension updates to the remote SSH session.
@@ -593,6 +712,12 @@ func (s *LiveSession) Close() error {
 		s.detachPTYTappedOutput()
 		s.CancelSFTP()
 		s.closeTransport()
+		s.writeMu.Lock()
+		if s.guardPending != nil {
+			s.guardPending.timer.Stop()
+			s.guardPending = nil
+		}
+		s.writeMu.Unlock()
 		if s.stdin != nil {
 			_ = s.stdin.Close()
 		}
@@ -602,9 +727,18 @@ func (s *LiveSession) Close() error {
 		_ = s.out.Close()
 
 		if s.recorder != nil {
-			size, _ := s.recorder.Close()
+			size, err := s.recorder.Close()
 			if s.store != nil {
-				_ = s.store.FinishRecording(s.sessionID, time.Now(), size)
+				if saveErr := s.store.FinishEncryptedRecording(s.sessionID, time.Now(), size, err == nil); err == nil {
+					err = saveErr
+				}
+			}
+			if err != nil && s.onStatus != nil {
+				s.onStatus(fmt.Sprintf("录像保存失败: %v", err))
+			}
+			s.recorder.releaseLock()
+			if s.onRecordingFinished != nil {
+				s.onRecordingFinished()
 			}
 		}
 		if s.store != nil && s.host != nil {
@@ -681,6 +815,7 @@ func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault,
 		})}, cleanup, nil
 	}
 
+	var certificate string
 	secret := crypto.Envelope{
 		EncDEK:    host.EncSecretDEK,
 		EncSecret: host.EncSecretData,
@@ -692,6 +827,7 @@ func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault,
 			return nil, cleanup, fmt.Errorf("读取共享密钥失败: %w", err)
 		}
 		secret, phrase = key.Secret, key.Pass
+		certificate = key.Certificate
 	}
 	secretBytes, err := vault.DecryptSecret(&secret)
 	if err != nil {
@@ -727,6 +863,19 @@ func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault,
 			if err != nil {
 				cleanup()
 				return nil, func() {}, fmt.Errorf("解析私钥失败（若私钥带口令请填写口令）: %w", err)
+			}
+		}
+		if certificate != "" {
+			cert, _, certErr := sshcert.Parse(certificate)
+			if certErr == nil {
+				certErr = sshcert.ValidateTime(cert, time.Now())
+			}
+			if certErr == nil {
+				signer, certErr = sshcert.Pair(cert, signer)
+			}
+			if certErr != nil {
+				cleanup()
+				return nil, func() {}, fmt.Errorf("证书认证失败：%w", certErr)
 			}
 		}
 		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, cleanup, nil

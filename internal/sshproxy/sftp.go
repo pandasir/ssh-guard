@@ -261,8 +261,10 @@ func (s *LiveSession) CreateRemoteDir(ctx context.Context, dir, name string) (st
 	if err != nil {
 		return "", err
 	}
-	err = s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
-		return access.client.mkdir(target)
+	err = s.auditSFTP(ctx, "SFTP_MKDIR", target, "", "", nil, func(TransferProgress) error {
+		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+			return access.runMutation(ctx, target, func() error { return access.client.mkdir(target) })
+		})
 	})
 	if err != nil {
 		return "", err
@@ -288,13 +290,15 @@ func (s *LiveSession) RenameRemoteEntry(ctx context.Context, dir, oldName, newNa
 	if err != nil {
 		return "", err
 	}
-	err = s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
-		if _, statErr := access.client.lstat(newPath); statErr == nil {
-			return fmt.Errorf("目标 %q 已存在，无法覆盖重命名: %w", newName, fs.ErrExist)
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return statErr
-		}
-		return access.client.rename(oldPath, newPath)
+	err = s.auditSFTP(ctx, "SFTP_RENAME", oldPath, newPath, "", nil, func(TransferProgress) error {
+		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+			if _, statErr := access.client.lstat(newPath); statErr == nil {
+				return fmt.Errorf("目标 %q 已存在，无法覆盖重命名: %w", newName, fs.ErrExist)
+			} else if !errors.Is(statErr, fs.ErrNotExist) {
+				return statErr
+			}
+			return access.runMutation(ctx, newPath, func() error { return access.client.rename(oldPath, newPath) })
+		})
 	})
 	if err != nil {
 		return "", err

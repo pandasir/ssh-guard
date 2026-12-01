@@ -22,6 +22,7 @@ const (
 type vaultDialog struct {
 	action                   vaultAction
 	open, picking, cancelled bool
+	prepared                 bool
 	path, err                string
 	current, next, confirm   string
 	inputKey                 int
@@ -42,6 +43,7 @@ func (a *App) openVaultDialog(action vaultAction) {
 	a.clearUnlockInputs()
 	a.closeHostImport()
 	a.closeSSHKeyEditor()
+	a.closeGuardRules()
 	a.hostOpen = false
 	a.hostModal.clearSecrets()
 	a.vaultDialog = &vaultDialog{action: action, open: true}
@@ -126,7 +128,7 @@ func (a *App) startVaultAction(d *vaultDialog) {
 		case vaultRestore:
 			err = a.store.RestoreVault(ctx, path, current, next)
 		case vaultRotate:
-			err = a.store.RotateVault(ctx, a.vault, current, next)
+			err = a.store.RotateVaultPrepared(ctx, a.vault, current, next, func(ctx context.Context) error { return a.prepareVaultRotation(ctx, d) })
 		}
 		current, next = "", ""
 		cancel()
@@ -135,12 +137,47 @@ func (a *App) startVaultAction(d *vaultDialog) {
 	}()
 }
 
+func (a *App) prepareVaultRotation(ctx context.Context, d *vaultDialog) error {
+	ready := make(chan error, 1)
+	go a.runUI(func() {
+		if ctx.Err() != nil || a.vaultDialog != d || !a.unlocked {
+			ready <- context.Canceled
+			return
+		}
+		a.closeRecordingExport()
+		a.closeAuditExport()
+		a.recordingRetention = nil
+		a.stopRecordingRecovery()
+		a.cancelRouteDiagnostics()
+		a.closeQuickJumpModal()
+		a.closeHostImport()
+		a.closeSSHKeyEditor()
+		a.closeAllTabs()
+		if a.jumpPool != nil {
+			a.jumpPool.DrainAll()
+		}
+		a.stopReplay()
+		d.prepared = true
+		ready <- nil
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-ready:
+		return err
+	}
+}
+
 func (a *App) finishVaultAction(d *vaultDialog, err error) {
 	if a.vaultDialog != d {
 		return
 	}
 	d.cancel, d.done = nil, nil
 	d.cancelled = false
+	if err != nil && d.prepared && a.unlocked {
+		d.prepared = false
+		a.startRecordingRecovery()
+	}
 	switch {
 	case errors.Is(err, context.Canceled):
 		a.closeVaultDialog()

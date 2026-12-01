@@ -28,13 +28,13 @@ type mockSSHServer struct {
 	hostPubKey ssh.PublicKey
 	cfg        *ssh.ServerConfig
 
-	mu           sync.Mutex
-	receivedIn   []byte
-	resizeEvents [][2]int
-	emitStderr   string
-	sftpHandler  func(ssh.Channel)
-	shellHandler func(ssh.Channel)
-	sftpStall    bool
+	mu                      sync.Mutex
+	receivedIn              []byte
+	resizeEvents            [][2]int
+	emitStderr              string
+	sftpHandler             func(ssh.Channel)
+	shellHandler            func(ssh.Channel)
+	sftpStall               bool
 	onConnect               func(*ssh.ServerConn)
 	forward                 func(string) (net.Conn, error)
 	rejectForwardProhibited bool
@@ -504,7 +504,7 @@ func TestLiveSessionMergedOutputGuardResizeAndIdempotentClose(t *testing.T) {
 	}
 
 	// Verify streaming CastReader reads the generated recording cleanly.
-	cr, err := OpenCastReader(rec.FilePath)
+	cr, err := OpenRecordingReader(*rec, v)
 	if err != nil {
 		t.Fatalf("OpenCastReader: %v", err)
 	}

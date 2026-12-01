@@ -95,6 +95,38 @@ func TestVaultDesktopActionsAndCancellation(t *testing.T) {
 	}
 }
 
+func TestRotationDrainsPendingDialBeforeClearingVault(t *testing.T) {
+	app, err := NewApp(Options{DataDir: t.TempDir(), SkipLoadVT: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+	app.unlockPass, app.unlockConfirm = "initial-fixture", "initial-fixture"
+	app.submitUnlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	vaultUnlockedAtDrain := make(chan bool, 1)
+	go func() { <-ctx.Done(); vaultUnlockedAtDrain <- app.vault.IsUnlocked(); close(done) }()
+	app.tabs = append(app.tabs, &SessionTab{id: 1, kind: tabKindSSH, dialCancel: cancel, dialDone: done})
+	app.openVaultDialog(vaultRotate)
+	d := app.vaultDialog
+	d.current, d.next, d.confirm = "wrong-password", "rotated-fixture", "rotated-fixture"
+	app.startVaultAction(d)
+	waitCond(t, 8*time.Second, func() bool { app.uiMu.Lock(); defer app.uiMu.Unlock(); return d.done == nil && d.err != "" }, "incorrect password")
+	if len(app.tabs) != 1 {
+		t.Fatal("incorrect password closed an active tab")
+	}
+	d.current, d.next, d.confirm = "initial-fixture", "rotated-fixture", "rotated-fixture"
+	app.startVaultAction(d)
+	waitVaultDialog(t, app)
+	if !<-vaultUnlockedAtDrain {
+		t.Fatal("vault was cleared before pending dial drained")
+	}
+	if len(app.tabs) != 0 || app.vault.IsUnlocked() {
+		t.Fatal("rotation did not close sessions and lock vault")
+	}
+}
+
 func waitVaultDialog(t *testing.T, app *App) {
 	t.Helper()
 	waitCond(t, 8*time.Second, func() bool {

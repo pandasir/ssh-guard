@@ -24,6 +24,7 @@ const (
 	menuIDVaultRestore     = "security.restore_vault"
 	menuIDVaultRotate      = "security.rotate_vault"
 	menuIDSSHKeys          = "security.ssh_keys"
+	menuIDGuardRules       = "security.guard_rules"
 	menuIDRecordings       = "security.recordings"
 	menuIDAuditLogs        = "security.audit_logs"
 	menuIDHelpAbout        = "help.about"
@@ -288,6 +289,11 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
+			ID:    menuIDGuardRules,
+			Label: "命令守卫规则...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(func() { a.openGuardRules() }) },
+		},
+		{
 			ID:          menuIDRecordings,
 			Label:       "会话录像列表...",
 			Accelerator: menuShortcut(goos, "Cmd+Shift+R", "Ctrl+Alt+R"),
@@ -449,6 +455,7 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDVaultRestore, next.canRestore)
 	setEnabled(menuIDVaultRotate, next.unlocked)
 	setEnabled(menuIDSSHKeys, next.unlocked)
+	setEnabled(menuIDGuardRules, next.unlocked)
 	setEnabled(menuIDRecordings, next.unlocked)
 	setEnabled(menuIDAuditLogs, next.unlocked)
 

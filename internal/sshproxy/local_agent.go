@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"runtime"
 	"strings"
@@ -35,6 +36,10 @@ func ValidateAgentConfiguration(provider store.AgentProvider, pipe string) error
 }
 
 func agentAuthentication(ctx context.Context, host *store.Host) (ssh.AuthMethod, func()) {
+	return agentAuthenticationWithStatus(ctx, host, nil)
+}
+
+func agentAuthenticationWithStatus(ctx context.Context, host *store.Host, status func(bool)) (ssh.AuthMethod, func()) {
 	var connection net.Conn
 	var stop func() bool
 	signers := sync.OnceValues(func() ([]ssh.Signer, error) {
@@ -59,6 +64,9 @@ func agentAuthentication(ctx context.Context, host *store.Host) (ssh.AuthMethod,
 		if len(signers) == 0 {
 			return nil, errors.New("本机 SSH Agent 没有可用身份，请先在 Agent 中加载密钥")
 		}
+		for i, signer := range signers {
+			signers[i] = wrapHardwareSigner(signer, status)
+		}
 		return signers, nil
 	})
 	cleanup := func() {
@@ -70,6 +78,56 @@ func agentAuthentication(ctx context.Context, host *store.Host) (ssh.AuthMethod,
 		}
 	}
 	return ssh.PublicKeysCallback(signers), cleanup
+}
+
+// Preserve the optional algorithm interfaces exposed by the underlying agent.
+type hardwareSigner struct {
+	ssh.Signer
+	status func(bool)
+}
+
+func (s hardwareSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	s.status(true)
+	defer s.status(false)
+	return s.Signer.Sign(r, data)
+}
+
+type hardwareAlgorithmSigner struct {
+	hardwareSigner
+	algorithm ssh.AlgorithmSigner
+}
+
+func (s hardwareAlgorithmSigner) SignWithAlgorithm(r io.Reader, data []byte, alg string) (*ssh.Signature, error) {
+	s.status(true)
+	defer s.status(false)
+	return s.algorithm.SignWithAlgorithm(r, data, alg)
+}
+
+type hardwareMultiSigner struct {
+	hardwareAlgorithmSigner
+	multi ssh.MultiAlgorithmSigner
+}
+
+func (s hardwareMultiSigner) Algorithms() []string { return s.multi.Algorithms() }
+func wrapHardwareSigner(s ssh.Signer, status func(bool)) ssh.Signer {
+	if status == nil {
+		return s
+	}
+	switch s.PublicKey().Type() {
+	case ssh.KeyAlgoSKECDSA256, ssh.KeyAlgoSKED25519, ssh.CertAlgoSKECDSA256v01, ssh.CertAlgoSKED25519v01:
+	default:
+		return s
+	}
+	base := hardwareSigner{s, status}
+	algorithm, ok := s.(ssh.AlgorithmSigner)
+	if !ok {
+		return base
+	}
+	wrapped := hardwareAlgorithmSigner{base, algorithm}
+	if multi, ok := s.(ssh.MultiAlgorithmSigner); ok {
+		return hardwareMultiSigner{wrapped, multi}
+	}
+	return wrapped
 }
 
 // attachAgentForwarding registers local SSH agent forwarding on an already

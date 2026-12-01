@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,6 +34,10 @@ type SFTPBatchPlan struct {
 	Items     []SFTPBatchItem
 	Notice    string
 	session   *LiveSession
+	runMu     sync.Mutex
+	completed bool
+	results   []SFTPBatchResult
+	runErr    error
 }
 
 type SFTPBatchItem struct {

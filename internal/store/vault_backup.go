@@ -57,7 +57,20 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	backup, err := crypto.NewBackupCipher(password)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var hasCertificate bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE certificate <> '')").Scan(&hasCertificate); err != nil {
+		return err
+	}
+	version := byte(1)
+	if hasCertificate {
+		version = 2
+	}
+	backup, err := crypto.NewBackupCipherVersion(password, version)
 	if err != nil {
 		return err
 	}
@@ -77,7 +90,7 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 		return err
 	}
 	count := 0
-	err = s.writeVaultSnapshot(ctx, vault, backup.Wrap, func(kind string, value any) error {
+	err = writeVaultSnapshot(ctx, tx, vault, backup.Wrap, func(kind string, value any) error {
 		count++
 		if count > backupRecordLimit {
 			return errors.New("记录数量超出备份格式上限")
@@ -95,6 +108,10 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 		return out.Record(line)
 	})
 	if err != nil {
+		return err
+	}
+	// Release the read snapshot before syncing and verifying the output.
+	if err := tx.Rollback(); err != nil {
 		return err
 	}
 	if err := out.Close(); err != nil {
@@ -139,12 +156,8 @@ func backupReadError(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *Store) writeVaultSnapshot(ctx context.Context, source, destination *crypto.Vault, emit func(string, any) error) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault, emit func(string, any) error) error {
+	var err error
 	for _, kind := range []string{backupGroup, backupTag} {
 		table := "host_groups"
 		if kind == backupTag {
@@ -161,9 +174,9 @@ func (s *Store) writeVaultSnapshot(ctx context.Context, source, destination *cry
 			return err
 		}
 	}
-	err = visitSnapshotRows(ctx, tx, "SELECT id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data FROM ssh_keys ORDER BY id", func(r *sql.Rows) error {
+	err = visitSnapshotRows(ctx, tx, "SELECT id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data, certificate FROM ssh_keys ORDER BY id", func(r *sql.Rows) error {
 		var key SSHKey
-		if err := r.Scan(&key.ID, &key.Name, &key.Secret.EncDEK, &key.Secret.EncSecret, &key.Pass.EncDEK, &key.Pass.EncSecret); err != nil {
+		if err := r.Scan(&key.ID, &key.Name, &key.Secret.EncDEK, &key.Secret.EncSecret, &key.Pass.EncDEK, &key.Pass.EncSecret, &key.Certificate); err != nil {
 			return err
 		}
 		if err := rewrapCredentials(source, destination, &key.Secret, &key.Pass); err != nil {

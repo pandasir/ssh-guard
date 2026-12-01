@@ -15,6 +15,10 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/privatefile"
+	"ssh-guard/internal/store"
 )
 
 const (
@@ -46,13 +50,62 @@ type CastEvent struct {
 // CastRecorder writes terminal output in asciinema v2 (.cast) format.
 // Only PTY output ("o") is recorded so passwords typed with echo disabled are never stored.
 type CastRecorder struct {
-	mu        sync.Mutex
-	file      *os.File
-	writer    *bufio.Writer
-	lineBuf   bytes.Buffer
-	startTime time.Time
-	closed    bool
-	filePath  string
+	mu          sync.Mutex
+	file        *os.File
+	writer      *bufio.Writer
+	lineBuf     bytes.Buffer
+	startTime   time.Time
+	closed      bool
+	filePath    string
+	stagingPath string
+	encrypted   *crypto.RecordingWriter
+	writeErr    error
+	lock        *os.File
+}
+
+// NewEncryptedCastRecorder writes only authenticated ciphertext to a private staging file.
+func NewEncryptedCastRecorder(dir, sessionID, title string, cols, rows int, key []byte) (*CastRecorder, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	final := filepath.Join(dir, sessionID+".cast.enc")
+	staging := final + ".part"
+	lock, err := privatefile.TryLock(final + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	f, err := privatefile.Create(staging, false)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	enc, err := crypto.NewRecordingWriter(f, sessionID, key)
+	if err != nil {
+		f.Close()
+		os.Remove(staging)
+		lock.Close()
+		return nil, err
+	}
+	now := time.Now()
+	hdr := CastHeader{Version: 2, Width: cols, Height: rows, Timestamp: now.Unix(), Title: title, Env: map[string]string{"TERM": "xterm-256color"}}
+	data, err := json.Marshal(hdr)
+	if err != nil {
+		f.Close()
+		os.Remove(staging)
+		lock.Close()
+		return nil, err
+	}
+	bw := bufio.NewWriter(enc)
+	if _, err = bw.Write(append(data, '\n')); err == nil {
+		err = bw.Flush()
+	}
+	if err != nil {
+		f.Close()
+		os.Remove(staging)
+		lock.Close()
+		return nil, err
+	}
+	return &CastRecorder{file: f, writer: bw, encrypted: enc, startTime: now, filePath: final, stagingPath: staging, lock: lock}, nil
 }
 
 func NewCastRecorder(dir, sessionID, title string, cols, rows int) (*CastRecorder, error) {
@@ -117,7 +170,9 @@ func (r *CastRecorder) RecordOutput(data []byte) {
 	appendJSONString(&r.lineBuf, data)
 	r.lineBuf.WriteString("]\n")
 
-	_, _ = r.writer.Write(r.lineBuf.Bytes())
+	if r.writeErr == nil {
+		_, r.writeErr = r.writer.Write(r.lineBuf.Bytes())
+	}
 	if r.lineBuf.Cap() > recorderShrinkThreshold {
 		r.lineBuf = bytes.Buffer{}
 	}
@@ -194,14 +249,63 @@ func (r *CastRecorder) Close() (int64, error) {
 	}
 	r.closed = true
 	r.lineBuf = bytes.Buffer{}
-	_ = r.writer.Flush()
+	err := r.writeErr
+	if flushErr := r.writer.Flush(); err == nil {
+		err = flushErr
+	}
+	if r.encrypted != nil {
+		if err == nil {
+			err = r.encrypted.Close()
+		} else {
+			r.encrypted.Discard()
+		}
+		if err == nil {
+			err = r.file.Sync()
+		}
+	}
 	info, _ := r.file.Stat()
 	var size int64
 	if info != nil {
 		size = info.Size()
 	}
-	err := r.file.Close()
+	if closeErr := r.file.Close(); err == nil {
+		err = closeErr
+	}
+	if r.encrypted != nil && err == nil {
+		err = privatefile.Publish(r.stagingPath, r.filePath, false)
+		if err == nil {
+			if removeErr := os.Remove(r.stagingPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = removeErr
+			}
+		}
+	}
 	return size, err
+}
+
+func (r *CastRecorder) abort() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed = true
+		if r.encrypted != nil {
+			r.encrypted.Discard()
+		}
+		_ = r.file.Close()
+		_ = os.Remove(r.stagingPath)
+	}
+	if r.lock != nil {
+		_ = r.lock.Close()
+		r.lock = nil
+	}
+}
+
+func (r *CastRecorder) releaseLock() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lock != nil {
+		_ = r.lock.Close()
+		r.lock = nil
+	}
 }
 
 // CastReader streams an asciinema v2 (.cast) recording line by line without
@@ -225,6 +329,72 @@ func OpenCastReader(path string) (*CastReader, error) {
 	}
 	cr.closer = f
 	return cr, nil
+}
+
+func OpenRecordingReader(rec store.Recording, vault *crypto.Vault) (*CastReader, error) {
+	if vault == nil || !vault.IsUnlocked() {
+		return nil, crypto.ErrVaultLocked
+	}
+	lock, err := privatefile.TryLock(rec.FilePath + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	if rec.Format == "" || rec.Format == "cast" {
+		reader, err := OpenCastReader(rec.FilePath)
+		if err != nil {
+			lock.Close()
+			return nil, err
+		}
+		reader.closer = &recordingCloser{file: reader.closer, lock: lock}
+		return reader, nil
+	}
+	if rec.Format != "encrypted" || rec.State != "complete" {
+		lock.Close()
+		return nil, crypto.ErrInvalidRecording
+	}
+	key, err := vault.UnwrapRecordingKey(rec.ID, rec.EncDEK)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	defer crypto.Zeroize(key)
+	f, err := privatefile.OpenRegular(rec.FilePath)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	reader, err := crypto.NewRecordingReader(f, rec.ID, key)
+	if err != nil {
+		f.Close()
+		lock.Close()
+		return nil, err
+	}
+	cast, err := NewCastReader(reader)
+	if err != nil {
+		f.Close()
+		lock.Close()
+		reader.Close()
+		return nil, err
+	}
+	cast.closer = &recordingCloser{file: f, lock: lock, secret: reader}
+	return cast, nil
+}
+
+type recordingCloser struct {
+	file   io.Closer
+	lock   *os.File
+	secret io.Closer
+}
+
+func (c *recordingCloser) Close() error {
+	if c.secret != nil {
+		_ = c.secret.Close()
+	}
+	err := c.file.Close()
+	if lockErr := c.lock.Close(); err == nil {
+		err = lockErr
+	}
+	return err
 }
 
 // NewCastReader constructs a streaming CastReader from any io.Reader and parses

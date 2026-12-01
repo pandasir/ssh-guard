@@ -3,23 +3,28 @@ package desktopui
 import (
 	"fmt"
 	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/sshcert"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
 )
 
 type sshKeyEditor struct {
-	open       bool
-	key        store.HostLabel
-	name       string
-	privateKey string
-	phrase     string
-	err        string
-	generation int
-	picking    bool
-	deleting   bool
+	open        bool
+	key         store.HostLabel
+	name        string
+	privateKey  string
+	phrase      string
+	certificate string
+	err         string
+	generation  int
+	picking     bool
+	deleting    bool
 }
 
 func (e *sshKeyEditor) clearSecrets() {
@@ -31,7 +36,40 @@ func (e *sshKeyEditor) clearSecrets() {
 func (e *sshKeyEditor) selectKey(key store.HostLabel) {
 	e.clearSecrets()
 	e.key, e.name = key, key.Name
+	e.certificate = ""
 	e.deleting, e.err = false, ""
+}
+
+func (a *App) selectEditorSSHKey(e *sshKeyEditor, label store.HostLabel) {
+	e.selectKey(label)
+	if label.ID != 0 {
+		key, err := a.store.GetSSHKey(label.ID)
+		if err != nil {
+			e.err = err.Error()
+			return
+		}
+		e.certificate = key.Certificate
+	}
+}
+
+func (a *App) pickEditorCertificate(e *sshKeyEditor) {
+	a.touchActivity()
+	e.picking = true
+	generation := e.generation
+	go func() {
+		content, err := a.pickCertificateNative()
+		a.runUI(func() {
+			if a.sshKeyEditor != e || e.generation != generation || !a.unlocked {
+				return
+			}
+			e.picking = false
+			if err != nil {
+				e.err = err.Error()
+			} else if content != "" {
+				e.certificate = content
+			}
+		})
+	}()
 }
 
 func (a *App) openSSHKeyEditor() {
@@ -87,12 +125,53 @@ func (a *App) saveEditorSSHKey(e *sshKeyEditor) {
 		e.err = "请填写名称和所需的私钥内容。"
 		return
 	}
+	replaceKey := e.privateKey != ""
 	data, phrase := []byte(e.privateKey), []byte(e.phrase)
 	e.clearSecrets()
 	defer crypto.Zeroize(data)
 	defer crypto.Zeroize(phrase)
-	key := store.SSHKey{ID: e.key.ID, Name: name}
-	if len(data) > 0 {
+	key := store.SSHKey{ID: e.key.ID, Name: name, CertificateSet: true}
+	if strings.TrimSpace(e.certificate) != "" {
+		cert, normalized, err := sshcert.Parse(e.certificate)
+		if err != nil {
+			e.err = err.Error()
+			return
+		}
+		if len(data) == 0 {
+			old, err := a.store.GetSSHKey(e.key.ID)
+			if err != nil {
+				e.err = err.Error()
+				return
+			}
+			data, err = a.vault.DecryptSecret(&old.Secret)
+			if err != nil {
+				e.err = err.Error()
+				return
+			}
+			defer crypto.Zeroize(data)
+			phrase, err = a.vault.DecryptSecret(&old.Pass)
+			if err != nil {
+				e.err = err.Error()
+				return
+			}
+			defer crypto.Zeroize(phrase)
+		}
+		var signer ssh.Signer
+		if len(phrase) > 0 {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(data, phrase)
+		} else {
+			signer, err = ssh.ParsePrivateKey(data)
+		}
+		if err == nil {
+			_, err = sshcert.Pair(cert, signer)
+		}
+		if err != nil {
+			e.err = "证书或私钥无效：" + err.Error()
+			return
+		}
+		key.Certificate = normalized
+	}
+	if replaceKey {
 		replacement, err := a.prepareSSHKey(name, data, phrase)
 		if err != nil {
 			e.err = err.Error()
@@ -157,7 +236,7 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 				ui.Row(c.Key(key.ID)).Gap(6).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, key.Name).Grow(1).SingleLine().TextColor(colTextPrimary)
 					if subtleButton(c, "管理", 4, 8).Clicked() {
-						e.selectKey(key)
+						a.selectEditorSSHKey(e, key)
 					}
 				})
 			}
@@ -189,6 +268,24 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 		})
 		ui.TextArea(c.Key(fmt.Sprintf("private-key-%d", e.generation)), &e.privateKey).Height(100)
 		ui.TextInput(c.Key(fmt.Sprintf("key-phrase-%d", e.generation)), &e.phrase).Password().Placeholder("加密私钥口令（如有）")
+		ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "OpenSSH 用户证书（可选）")
+			if applyDisabledButton(subtleButton(c, "导入证书文件", 4, 9), e.picking).Clicked() {
+				a.pickEditorCertificate(e)
+			}
+			if e.certificate != "" && subtleButton(c, "移除证书", 4, 9).Clicked() {
+				e.certificate = ""
+			}
+		})
+		ui.TextArea(c.Key(fmt.Sprintf("certificate-%d", e.generation)), &e.certificate).Height(65)
+		if strings.TrimSpace(e.certificate) != "" {
+			cert, _, err := sshcert.Parse(e.certificate)
+			if err != nil {
+				ui.Text(c, err.Error()).TextColor(colDanger)
+			} else {
+				ui.Text(c, sshcert.Status(cert, time.Now())).TextColor(colTextMuted)
+			}
+		}
 		if e.err != "" {
 			ui.Text(c, e.err).TextColor(colDanger)
 		}

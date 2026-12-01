@@ -30,11 +30,21 @@ type BackupCipher struct {
 }
 
 func NewBackupCipher(password string) (*BackupCipher, error) {
+	return NewBackupCipherVersion(password, 1)
+}
+
+func (b *BackupCipher) Version() byte { return b.header[len(backupMagic)-1] }
+
+func NewBackupCipherVersion(password string, version byte) (*BackupCipher, error) {
+	if version != 1 && version != 2 {
+		return nil, ErrInvalidBackup
+	}
 	if len(password) < 8 {
 		return nil, errors.New("备份密码至少需要 8 个字符")
 	}
 	header := make([]byte, backupHeaderBytes)
 	copy(header, backupMagic)
+	header[len(backupMagic)-1] = version
 	if _, err := rand.Read(header[len(backupMagic):]); err != nil {
 		return nil, err
 	}
@@ -47,7 +57,7 @@ func NewBackupCipher(password string) (*BackupCipher, error) {
 
 func ReadBackupCipher(r io.Reader, password string) (*BackupCipher, error) {
 	header := make([]byte, backupHeaderBytes)
-	if _, err := io.ReadFull(r, header); err != nil || string(header[:len(backupMagic)]) != backupMagic {
+	if _, err := io.ReadFull(r, header); err != nil || string(header[:len(backupMagic)-1]) != backupMagic[:len(backupMagic)-1] || (header[len(backupMagic)-1] != 1 && header[len(backupMagic)-1] != 2) {
 		return nil, ErrInvalidBackup
 	}
 	return deriveBackupCipher(password, header)
@@ -57,7 +67,7 @@ func deriveBackupCipher(password string, header []byte) (*BackupCipher, error) {
 	// The v1 backup parameters are fixed independently of local vault defaults.
 	root := deriveArgon2id(password, header[len(backupMagic):], 3, 64*1024, 4, 32)
 	defer Zeroize(root)
-	frameKey, err := hkdf.Key(sha256.New, root, nil, "SSH-Guard backup v1 frame", 32)
+	frameKey, err := hkdf.Key(sha256.New, root, nil, fmt.Sprintf("SSH-Guard backup v%d frame", header[len(backupMagic)-1]), 32)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +80,7 @@ func deriveBackupCipher(password string, header []byte) (*BackupCipher, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapKey, err := hkdf.Key(sha256.New, root, nil, "SSH-Guard backup v1 DEK", 32)
+	wrapKey, err := hkdf.Key(sha256.New, root, nil, fmt.Sprintf("SSH-Guard backup v%d DEK", header[len(backupMagic)-1]), 32)
 	if err != nil {
 		return nil, err
 	}

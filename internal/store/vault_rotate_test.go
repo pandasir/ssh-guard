@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -9,6 +10,81 @@ import (
 
 	"ssh-guard/internal/crypto"
 )
+
+func TestRotateProtectedRecordingAndGuardRule(t *testing.T) {
+	s, v, _ := backupTestSource(t)
+	dek := bytes.Repeat([]byte{42}, 32)
+	wrapped, err := v.WrapRecordingKey("recording", dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.UnwrapRecordingKey("other", wrapped); !errors.Is(err, crypto.ErrCorruptedCipher) {
+		t.Fatalf("wrong ID: %v", err)
+	}
+	rule, err := v.EncryptSecret([]byte("dangerous.*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustBackupExec(t, s, `INSERT INTO recordings (id,host_id,host_name,file_path,started_at,format,enc_dek) VALUES ('recording',1,'host','recording.cast.enc',CURRENT_TIMESTAMP,'encrypted',?)`, wrapped)
+	mustBackupExec(t, s, `INSERT INTO guard_rules (name,action,enc_pattern_dek,enc_pattern_data) VALUES ('rule','block',?,?)`, rule.EncDEK, rule.EncSecret)
+	mustBackupExec(t, s, `UPDATE guard_rules SET enc_pattern_dek = 'bad'`)
+	if err := s.RotateVault(t.Context(), v, backupTestMaster, backupTestNext); !errors.Is(err, crypto.ErrCorruptedCipher) {
+		t.Fatalf("bad rule: %v", err)
+	}
+	var current string
+	if err := s.db.QueryRow(`SELECT enc_dek FROM recordings WHERE id='recording'`).Scan(&current); err != nil || current != wrapped {
+		t.Fatalf("rollback: %v", err)
+	}
+	mustBackupExec(t, s, `UPDATE guard_rules SET enc_pattern_dek = ?`, rule.EncDEK)
+	if err := s.RotateVault(t.Context(), v, backupTestMaster, backupTestNext); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := s.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Unlock(backupTestNext, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT enc_dek FROM recordings WHERE id='recording'`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	unwrapped, err := v.UnwrapRecordingKey("recording", current)
+	if err != nil || !bytes.Equal(unwrapped, dek) {
+		t.Fatalf("new recording key: %v", err)
+	}
+	crypto.Zeroize(unwrapped)
+	var updated crypto.Envelope
+	if err := s.db.QueryRow(`SELECT enc_pattern_dek,enc_pattern_data FROM guard_rules`).Scan(&updated.EncDEK, &updated.EncSecret); err != nil {
+		t.Fatal(err)
+	}
+	if updated.EncSecret != rule.EncSecret || updated.EncDEK == rule.EncDEK {
+		t.Fatal("unexpected rule rewrap")
+	}
+	assertBackupSecret(t, v, updated, "dangerous.*")
+}
+
+func TestRotationPreparationRunsAfterPasswordValidation(t *testing.T) {
+	s, v, _ := backupTestSource(t)
+	called := false
+	prepare := func(ctx context.Context) error {
+		called = true
+		_, err := s.db.ExecContext(ctx, `INSERT INTO audit_logs (event_type) VALUES ('PREPARE_TEST')`)
+		return err
+	}
+	if err := s.RotateVaultPrepared(t.Context(), v, "wrong-password", backupTestNext, prepare); !errors.Is(err, crypto.ErrInvalidMasterKey) {
+		t.Fatalf("invalid password: %v", err)
+	}
+	if called {
+		t.Fatal("preparation ran before password validation")
+	}
+	if err := s.RotateVaultPrepared(t.Context(), v, backupTestMaster, backupTestNext, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("preparation did not run")
+	}
+}
 
 func TestRotateVaultAtomicAndCompatibleWithEarlierBackup(t *testing.T) {
 	s, v, h := backupTestSource(t)
@@ -159,5 +235,54 @@ func TestRotationBlockedOnDatabaseDoesNotSurviveLockAndUnlock(t *testing.T) {
 	stored, err := s.GetVaultMeta()
 	if err != nil || *stored != *meta {
 		t.Fatalf("aborted rotation changed verifier: %v", err)
+	}
+}
+
+func TestProtectedWritesRejectStaleVaultRevision(t *testing.T) {
+	for _, kind := range []string{"recording", "rule"} {
+		t.Run(kind, func(t *testing.T) {
+			s, v, host := backupTestSource(t)
+			meta, err := s.GetVaultMeta()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := s.db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			signal := &signalVaultRead{ctx, make(chan struct{})}
+			result := make(chan error, 1)
+			go func() {
+				if kind == "recording" {
+					result <- s.CreateEncryptedRecording(signal, v, &Recording{ID: "stale", HostID: host.ID, HostName: host.Name, FilePath: "stale", StartedAt: time.Now()}, bytes.Repeat([]byte{1}, 32))
+				} else {
+					result <- s.SaveGuardRule(signal, v, GuardRule{Name: "rule", Action: "block", Pattern: "pattern"})
+				}
+			}()
+			select {
+			case <-signal.reading:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			v.Lock()
+			if err := v.Unlock(backupTestMaster, meta); err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			if err := <-result; !errors.Is(err, crypto.ErrVaultLocked) {
+				t.Fatalf("stale write: %v", err)
+			}
+			var count int
+			query := "SELECT count(*) FROM recordings WHERE id='stale'"
+			if kind == "rule" {
+				query = "SELECT count(*) FROM guard_rules"
+			}
+			if err := s.db.QueryRow(query).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("stale row: %d %v", count, err)
+			}
+		})
 	}
 }

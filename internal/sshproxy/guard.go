@@ -23,6 +23,7 @@ import (
 type CommandGuard struct {
 	mu      sync.Mutex
 	enabled bool
+	policy  *guardPolicy
 
 	line    []rune
 	cur     int
@@ -43,10 +44,13 @@ type CommandGuard struct {
 type GuardResult struct {
 	// Forward is the number of leading input bytes that are safe to send to
 	// the remote side. When Blocked is false it always equals len(input).
-	Forward int
-	Blocked bool
-	Rule    string
-	Command string
+	Forward    int
+	Blocked    bool
+	Rule       string
+	Command    string
+	Confirm    bool
+	RuleIDs    []string
+	Submission byte
 }
 
 type escState uint8
@@ -129,6 +133,10 @@ func (g *CommandGuard) Feed(data []byte) GuardResult {
 		case '\r', '\n':
 			if res, blocked := g.submit(); blocked {
 				res.Forward = safeEnd
+				if res.Confirm {
+					res.Forward = i
+					res.Submission = b
+				}
 				g.resetLocked()
 				return res
 			}
@@ -232,6 +240,32 @@ func (g *CommandGuard) submit() (GuardResult, bool) {
 		return GuardResult{}, false
 	}
 	if bytesTrimSpaceString(full) == "" {
+		g.resetLocked()
+		return GuardResult{}, false
+	}
+	if g.policy != nil {
+		matches, incomplete := g.policy.match(full, g.partial)
+		if len(matches) != 0 {
+			selected := matches[0]
+			ids := make([]string, 0, len(matches))
+			for _, rule := range matches {
+				ids = append(ids, rule.id)
+				if rule.action == "block" {
+					selected = rule
+				}
+			}
+			return GuardResult{Blocked: true, Confirm: selected.action == "confirm", Rule: selected.name, RuleIDs: ids, Command: bytesTrimSpaceString(full)}, true
+		}
+		if incomplete {
+			if len(full) >= maxGuardPendingLen {
+				g.resetLocked()
+				return GuardResult{}, false
+			}
+			g.pending = full + "\n"
+			g.line = g.line[:0]
+			g.cur = 0
+			return GuardResult{}, false
+		}
 		g.resetLocked()
 		return GuardResult{}, false
 	}

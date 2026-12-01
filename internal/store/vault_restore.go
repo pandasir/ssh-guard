@@ -13,6 +13,7 @@ import (
 
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/privatefile"
+	"ssh-guard/internal/sshcert"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -69,7 +70,7 @@ func (s *Store) RestoreVault(ctx context.Context, path, password, master string)
 			crypto.Zeroize(line)
 			return crypto.ErrInvalidBackup
 		}
-		writeErr := restoreRecord(ctx, tx, backup.Wrap, fresh, line, relations)
+		writeErr := restoreRecord(ctx, tx, backup.Wrap, fresh, line, relations, backup.Version())
 		crypto.Zeroize(line)
 		if writeErr != nil {
 			return fmt.Errorf("备份第 %d 条记录无效：%w", i+1, writeErr)
@@ -111,7 +112,7 @@ func decodeBackupRecord(data []byte, value any) error {
 	return nil
 }
 
-func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault, line []byte, relations map[int64]Host) error {
+func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault, line []byte, relations map[int64]Host, version byte) error {
 	var record backupRecord
 	if err := decodeBackupRecord(line, &record); err != nil {
 		return err
@@ -134,11 +135,42 @@ func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.
 		if err := decodeBackupRecord(record.Data, &key); err != nil || key.ID <= 0 || key.Secret.EncSecret == "" {
 			return crypto.ErrInvalidBackup
 		}
+		if key.Certificate != "" {
+			if version != 2 {
+				return crypto.ErrInvalidBackup
+			}
+			cert, _, err := sshcert.Parse(key.Certificate)
+			if err != nil {
+				return crypto.ErrInvalidBackup
+			}
+			secret, err := source.DecryptSecret(&key.Secret)
+			if err != nil {
+				return crypto.ErrInvalidBackup
+			}
+			defer crypto.Zeroize(secret)
+			phrase, err := source.DecryptSecret(&key.Pass)
+			if err != nil {
+				return crypto.ErrInvalidBackup
+			}
+			defer crypto.Zeroize(phrase)
+			var signer ssh.Signer
+			if len(phrase) > 0 {
+				signer, err = ssh.ParsePrivateKeyWithPassphrase(secret, phrase)
+			} else {
+				signer, err = ssh.ParsePrivateKey(secret)
+			}
+			if err == nil {
+				_, err = sshcert.Pair(cert, signer)
+			}
+			if err != nil {
+				return crypto.ErrInvalidBackup
+			}
+		}
 		if err := restoreCredentials(source, destination, &key.Secret, &key.Pass); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys (id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data)
-			VALUES (?, ?, ?, ?, ?, ?)`, key.ID, key.Name, key.Secret.EncDEK, key.Secret.EncSecret, key.Pass.EncDEK, key.Pass.EncSecret)
+		_, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys (id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data, certificate)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, key.ID, key.Name, key.Secret.EncDEK, key.Secret.EncSecret, key.Pass.EncDEK, key.Pass.EncSecret, key.Certificate)
 		return err
 	case backupMachine:
 		var item backupHost

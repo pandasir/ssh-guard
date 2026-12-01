@@ -36,14 +36,28 @@ func ParseSFTPMode(raw string) (fs.FileMode, error) {
 }
 
 func (s *LiveSession) DeleteRemoteFile(ctx context.Context, dir string, entry fs.FileInfo) error {
-	return s.mutateRemoteEntry(ctx, dir, entry, nil)
+	if entry == nil {
+		return errors.New("无效的远程条目")
+	}
+	target, err := RemoteFilePath(dir, entry.Name())
+	if err != nil {
+		return err
+	}
+	return s.auditSFTP(ctx, "SFTP_DELETE", target, "", "", nil, func(TransferProgress) error { return s.mutateRemoteEntry(ctx, dir, entry, nil) })
 }
 
 func (s *LiveSession) ChmodRemoteEntry(ctx context.Context, dir string, entry fs.FileInfo, mode fs.FileMode) error {
 	if mode != mode.Perm() {
 		return errors.New("权限只允许普通读写执行位")
 	}
-	return s.mutateRemoteEntry(ctx, dir, entry, &mode)
+	if entry == nil {
+		return errors.New("无效的远程条目")
+	}
+	target, err := RemoteFilePath(dir, entry.Name())
+	if err != nil {
+		return err
+	}
+	return s.auditSFTP(ctx, "SFTP_CHMOD", target, "", fmt.Sprintf("%03o", mode.Perm()), nil, func(TransferProgress) error { return s.mutateRemoteEntry(ctx, dir, entry, &mode) })
 }
 
 func (s *LiveSession) mutateRemoteEntry(ctx context.Context, dir string, entry fs.FileInfo, mode *fs.FileMode) error {

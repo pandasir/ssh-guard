@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/store"
 
 	"net"
@@ -60,7 +61,12 @@ func TestSFTPTestServer(t *testing.T) {
 	}
 }
 
-func connectSFTPTest(t *testing.T, handler func(ssh.Channel), stall bool) (*LiveSession, string) {
+type sftpRecordingFixture struct {
+	dir   string
+	vault *crypto.Vault
+}
+
+func connectSFTPTest(t *testing.T, handler func(ssh.Channel), stall bool) (*LiveSession, sftpRecordingFixture) {
 	t.Helper()
 	server := newMockSSHServer(t, "testpass", "")
 	server.sftpHandler = handler
@@ -90,7 +96,7 @@ func connectSFTPTest(t *testing.T, handler func(ssh.Channel), stall bool) (*Live
 			t.Errorf("SSH dials = %d, want 2 (TOFU and verified connection)", calls)
 		}
 	})
-	return live, recordings
+	return live, sftpRecordingFixture{dir: recordings, vault: vault}
 }
 
 func TestSFTPRoundTrip(t *testing.T) {
@@ -137,6 +143,22 @@ func TestSFTPRoundTrip(t *testing.T) {
 			}
 			if transferred != int64(len(content)) {
 				t.Fatalf("progress = %d", transferred)
+			}
+			logs, err := live.store.ListAuditLogs(100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var foundUpload bool
+			for _, entry := range logs {
+				if entry.EventType == "SFTP_UPLOAD" && entry.Result == "complete" && entry.RemotePath == target && entry.BytesTransferred == int64(len(content)) {
+					foundUpload = true
+					if strings.Contains(entry.Detail, localDir) || entry.TargetPath != "" {
+						t.Fatal("audit leaked a local path")
+					}
+				}
+			}
+			if !foundUpload {
+				t.Fatal("completed upload audit missing")
 			}
 			if info, err := os.Stat(filepath.Join(dir, "remote.txt")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 				t.Fatalf("remote permissions: %v, %v", info, err)
@@ -205,12 +227,33 @@ func TestSFTPRoundTrip(t *testing.T) {
 			if err := live.Close(); err != nil {
 				t.Fatal(err)
 			}
-			recording, err := os.ReadFile(filepath.Join(recordings, live.SessionID()+".cast"))
+			recording, err := os.ReadFile(filepath.Join(recordings.dir, live.SessionID()+".cast.enc"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if bytes.Contains(recording, []byte("transfer-data-not-terminal-output")) || bytes.Contains(recording, replacement) {
 				t.Fatal("recording contains transferred data")
+			}
+			rec, err := live.store.GetRecording(live.SessionID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, err := OpenRecordingReader(*rec, recordings.vault)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			for {
+				event, err := reader.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(event.Data, "transfer-data-not-terminal-output") || strings.Contains(event.Data, string(replacement)) {
+					t.Fatal("decrypted recording contains transferred data")
+				}
 			}
 		})
 	}
@@ -485,6 +528,19 @@ func TestSFTPOpenSSHPublicationWithCleanupRefused(t *testing.T) {
 	if !errors.As(err, &cleanup) || !cleanup.Published || cleanup.Path == "" {
 		t.Fatalf("expected confirmed publication with cleanup warning, got %v", err)
 	}
+	logs, err := live.store.ListAuditLogs(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCleanup := false
+	for _, entry := range logs {
+		if entry.EventType == "SFTP_UPLOAD" && entry.Result == "complete" && entry.Reason == "cleanup_failed" {
+			foundCleanup = true
+		}
+	}
+	if !foundCleanup {
+		t.Fatalf("confirmed publication cleanup audit missing: %+v", logs)
+	}
 	for _, name := range []string{"published", path.Base(cleanup.Path)} {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil || string(content) != "upload" {
@@ -559,5 +615,40 @@ func TestSFTPCreateDirAndRename(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "final.txt")); err != nil {
 		t.Fatalf("source file should remain intact after rejected rename: %v", err)
+	}
+	logs, err := live.store.ListAuditLogs(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mkdir, rename bool
+	for _, entry := range logs {
+		if entry.EventType == "SFTP_MKDIR" && entry.Result == "complete" && entry.RemotePath == created {
+			mkdir = true
+		}
+		if entry.EventType == "SFTP_RENAME" && entry.Result == "complete" && entry.RemotePath == path.Join(listing.Path, "draft.txt") && entry.TargetPath == renamed {
+			rename = true
+		}
+	}
+	if !mkdir || !rename {
+		t.Fatalf("missing mkdir or rename audit: %+v", logs)
+	}
+}
+
+func TestSFTPAuditFailurePreventsMutation(t *testing.T) {
+	dir := canonicalTempDir(t)
+	live, _ := connectSFTPTest(t, sftpFixtureHandler(dir), false)
+	local := filepath.Join(t.TempDir(), "input")
+	if err := os.WriteFile(local, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := path.Join(dir, "must-not-exist")
+	if err := live.UploadFile(context.Background(), local, target, false, nil); err == nil {
+		t.Fatal("upload proceeded without audit")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "must-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination changed: %v", err)
 	}
 }

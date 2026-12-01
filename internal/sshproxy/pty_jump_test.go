@@ -4,8 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -161,11 +162,27 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("expected .cast recording in %s, err=%v", recDir, err)
 	}
-	castBytes, err := os.ReadFile(filepath.Join(recDir, entries[0].Name()))
+	rec, err := st.GetRecording(live.SessionID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	castText := string(castBytes)
+	cast, err := OpenRecordingReader(*rec, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cast.Close()
+	var output strings.Builder
+	for {
+		event, err := cast.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		output.WriteString(event.Data)
+	}
+	castText := output.String()
 	if strings.Contains(castText, secondPass) {
 		t.Fatalf(".cast recording leaked secondary password!")
 	}

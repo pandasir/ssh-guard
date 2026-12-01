@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.2.0
+
+- 会话录像采用分帧认证加密，支持流式回放、经确认的明文导出、故障恢复与可选保留策略，兼容历史明文录像。
+- 高危命令守卫支持自定义规则、主机例外及带审计的单次确认；SFTP 文件操作新增逐项审计、组合筛选和脱敏导出。
+- 共享 SSH 密钥可附带 OpenSSH 用户证书；离线备份保留证书配对。通过本机 Agent 的硬件身份签名显示等待状态并支持取消。
+
 ## 1.1.0
 
 - 全场景跳板机与堡垒机登录体系：支持禁用 `AllowTcpForwarding` 的交互式 PTY 跳板（含 JumpServer 等模板、二次密文与 TOTP）、`ProxyCommand` 零信任网关接入（如 AWS SSM / Cloudflared / Teleport）、跳板连接复用池与路由诊断

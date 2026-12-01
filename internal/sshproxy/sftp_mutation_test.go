@@ -84,6 +84,22 @@ func TestSFTPRemoteMutations(t *testing.T) {
 	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("file was not deleted: %v", err)
 	}
+	logs, err := live.store.ListAuditLogs(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chmod, deleted bool
+	for _, entry := range logs {
+		if entry.EventType == "SFTP_CHMOD" && entry.Result == "complete" && entry.RequestedMode == "640" {
+			chmod = true
+		}
+		if entry.EventType == "SFTP_DELETE" && entry.Result == "complete" && entry.RemotePath == file {
+			deleted = true
+		}
+	}
+	if !chmod || !deleted {
+		t.Fatalf("missing mutation audit: %+v", logs)
+	}
 }
 
 func TestSFTPRemoveReportsUnknownAcknowledgement(t *testing.T) {
@@ -109,6 +125,19 @@ func TestSFTPRemoveReportsUnknownAcknowledgement(t *testing.T) {
 	var unknown *UnknownMutationError
 	if !errors.As(err, &unknown) || unknown.Path != file {
 		t.Fatalf("lost reply did not report original destination: %v", err)
+	}
+	logs, err := live.store.ListAuditLogs(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, entry := range logs {
+		if entry.EventType == "SFTP_DELETE" && entry.Result == "unknown" && entry.RemotePath == file {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unknown mutation audit missing: %+v", logs)
 	}
 }
 

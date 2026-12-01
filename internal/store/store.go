@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"ssh-guard/internal/crypto"
@@ -114,14 +115,24 @@ type KnownHost struct {
 }
 
 type AuditLog struct {
-	ID        int64     `json:"id"`
-	HostID    int64     `json:"host_id"`
-	HostName  string    `json:"host_name"`
-	EventType string    `json:"event_type"` // CONNECT, DISCONNECT, BLOCKED_CMD, MITM_ALERT, TOFU_TRUST, VAULT_UNLOCK, VAULT_LOCK
-	Severity  string    `json:"severity"`   // INFO, WARN, CRITICAL
-	ClientIP  string    `json:"client_ip"`
-	Detail    string    `json:"detail"`
-	CreatedAt time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	HostID           int64     `json:"host_id"`
+	HostName         string    `json:"host_name"`
+	EventType        string    `json:"event_type"` // CONNECT, DISCONNECT, BLOCKED_CMD, MITM_ALERT, TOFU_TRUST, VAULT_UNLOCK, VAULT_LOCK
+	Severity         string    `json:"severity"`   // INFO, WARN, CRITICAL
+	ClientIP         string    `json:"client_ip"`
+	Detail           string    `json:"detail"`
+	CreatedAt        time.Time `json:"created_at"`
+	OperationID      string    `json:"operation_id,omitempty"`
+	SessionID        string    `json:"session_id,omitempty"`
+	BatchID          string    `json:"batch_id,omitempty"`
+	ItemID           string    `json:"item_id,omitempty"`
+	RemotePath       string    `json:"remote_path,omitempty"`
+	TargetPath       string    `json:"target_path,omitempty"`
+	RequestedMode    string    `json:"requested_mode,omitempty"`
+	BytesTransferred int64     `json:"bytes_transferred,omitempty"`
+	Result           string    `json:"result,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
 }
 
 type Recording struct {
@@ -133,10 +144,22 @@ type Recording struct {
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at"`
 	SizeBytes int64     `json:"size_bytes"`
+	Format    string    `json:"format"`
+	State     string    `json:"state"`
+	EncDEK    string    `json:"-"`
 }
 
 type Store struct {
-	db *sql.DB
+	db           *sql.DB
+	auditOwner   string
+	auditDir     string
+	auditLock    *os.File
+	auditMu      sync.Mutex
+	auditCond    *sync.Cond
+	auditActive  map[string]bool
+	auditClosing bool
+	closeOnce    sync.Once
+	closeErr     error
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -166,11 +189,29 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate db: %w", err)
 	}
+	if err := s.startSFTPAuditOwner(filepath.Dir(dbPath)); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize audit ownership: %w", err)
+	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	s.closeOnce.Do(func() {
+		s.auditMu.Lock()
+		s.auditClosing = true
+		for len(s.auditActive) != 0 {
+			s.auditCond.Wait()
+		}
+		s.auditMu.Unlock()
+		s.closeErr = s.db.Close()
+		if s.auditLock != nil {
+			if err := s.auditLock.Close(); s.closeErr == nil {
+				s.closeErr = err
+			}
+		}
+	})
+	return s.closeErr
 }
 
 // ShrinkMemory asks SQLite to release unused page cache memory immediately.
@@ -572,7 +613,7 @@ func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
 		limit = 100
 	}
 	rows, err := s.db.Query(`
-		SELECT id, host_id, host_name, event_type, severity, client_ip, detail, created_at
+		SELECT id, host_id, host_name, event_type, severity, client_ip, detail, created_at, COALESCE(operation_id,''), session_id, batch_id, item_id, remote_path, target_path, requested_mode, bytes_transferred, result, reason
 		FROM audit_logs ORDER BY id DESC LIMIT ?
 	`, limit)
 	if err != nil {
@@ -583,7 +624,7 @@ func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
 	var logs []AuditLog
 	for rows.Next() {
 		var l AuditLog
-		if err := rows.Scan(&l.ID, &l.HostID, &l.HostName, &l.EventType, &l.Severity, &l.ClientIP, &l.Detail, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.HostID, &l.HostName, &l.EventType, &l.Severity, &l.ClientIP, &l.Detail, &l.CreatedAt, &l.OperationID, &l.SessionID, &l.BatchID, &l.ItemID, &l.RemotePath, &l.TargetPath, &l.RequestedMode, &l.BytesTransferred, &l.Result, &l.Reason); err != nil {
 			return nil, err
 		}
 		logs = append(logs, l)
@@ -598,16 +639,16 @@ func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
 
 func (s *Store) CreateRecording(r *Recording) error {
 	_, err := s.db.Exec(`
-		INSERT INTO recordings (id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, r.ID, r.HostID, r.HostName, r.ClientIP, r.FilePath, r.StartedAt, r.StartedAt, 0)
+		INSERT INTO recordings (id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, retention_ended_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.HostID, r.HostName, r.ClientIP, r.FilePath, r.StartedAt, r.StartedAt, 0, r.StartedAt.UnixNano())
 	return err
 }
 
 func (s *Store) FinishRecording(id string, endedAt time.Time, sizeBytes int64) error {
 	_, err := s.db.Exec(`
-		UPDATE recordings SET ended_at = ?, size_bytes = ? WHERE id = ?
-	`, endedAt, sizeBytes, id)
+		UPDATE recordings SET ended_at = ?, size_bytes = ?, retention_ended_ns = ? WHERE id = ?
+	`, endedAt, sizeBytes, endedAt.UnixNano(), id)
 	return err
 }
 
@@ -616,7 +657,7 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes
+		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek
 		FROM recordings ORDER BY started_at DESC LIMIT ?
 	`, limit)
 	if err != nil {
@@ -627,7 +668,7 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 	var recs []Recording
 	for rows.Next() {
 		var r Recording
-		if err := rows.Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes); err != nil {
+		if err := rows.Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK); err != nil {
 			return nil, err
 		}
 		recs = append(recs, r)
@@ -641,9 +682,9 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 func (s *Store) GetRecording(id string) (*Recording, error) {
 	var r Recording
 	err := s.db.QueryRow(`
-		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes
+		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek
 		FROM recordings WHERE id = ?
-	`, id).Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes)
+	`, id).Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

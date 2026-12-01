@@ -31,7 +31,9 @@ func (a *App) promptSSHAuthentication(ctx context.Context, tabID int, attempt ui
 		ctx: ctx, challenge: challenge, answers: make([]string, len(challenge.Questions)),
 		result: make(chan []string, 1), open: true,
 	}
-	a.runUI(func() {
+	ready := make(chan struct{})
+	go a.runUI(func() {
+		defer close(ready)
 		tab := a.findTabByID(tabID)
 		if !a.unlocked || tab == nil || tab.closing || tab.dialAttempt != attempt || ctx.Err() != nil {
 			close(dialog.result)
@@ -40,11 +42,18 @@ func (a *App) promptSSHAuthentication(ctx context.Context, tabID int, attempt ui
 		tab.authPrompt = dialog
 		tab.statusText = "等待 SSH 交互认证 · " + challenge.HostName
 	})
-	defer a.runUI(func() {
-		if tab := a.findTabByID(tabID); tab != nil && tab.authPrompt == dialog {
-			tab.clearAuthPrompt()
-		}
-	})
+	defer func() {
+		go a.runUI(func() {
+			if tab := a.findTabByID(tabID); tab != nil && tab.authPrompt == dialog {
+				tab.clearAuthPrompt()
+			}
+		})
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-ready:
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

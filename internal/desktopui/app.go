@@ -95,26 +95,26 @@ type App struct {
 	vaultDialog   *vaultDialog
 
 	// Host inventory & search
-	hosts         []store.Host
-	hostQuery     string
-	hostGroups    []store.HostLabel
-	hostTags      []store.HostLabel
+	hosts           []store.Host
+	hostQuery       string
+	hostGroups      []store.HostLabel
+	hostTags        []store.HostLabel
 	groupFilter     int64
 	tagFilter       int64
 	bastionFilter   int64
 	collapsedGroups map[int64]bool
 	hostMenuID      int64
 	hostLabels      hostLabelDialog
-	hostImport    *hostImportState
-	sshKeys       []store.HostLabel
-	sshKeyEditor  *sshKeyEditor
-	hostModal     hostFormState
-	hostOpen      bool
-	quickJump     quickJumpState
-	routeDiag     *routeDiagState
-	jumpPool      *sshproxy.JumpPool
-	deleteAsk     bool
-	deleteTarget  *store.Host
+	hostImport      *hostImportState
+	sshKeys         []store.HostLabel
+	sshKeyEditor    *sshKeyEditor
+	hostModal       hostFormState
+	hostOpen        bool
+	quickJump       quickJumpState
+	routeDiag       *routeDiagState
+	jumpPool        *sshproxy.JumpPool
+	deleteAsk       bool
+	deleteTarget    *store.Host
 
 	// Multi-tab Ghostty terminal workspace
 	tabs          []*SessionTab
@@ -136,14 +136,24 @@ type App struct {
 	tofuBusy    bool
 
 	// Audit logs & recordings tables + native streaming .cast replay
-	auditOpen      bool
-	auditLogs      []store.AuditLog
-	auditState     ui.ListState
-	recordingsOpen bool
-	recordings     []store.Recording
-	recState       ui.ListState
-	replay         *replayController
-	replayOpen     bool
+	auditOpen             bool
+	auditLogs             []store.AuditLog
+	auditState            ui.ListState
+	auditSearch           auditSearchState
+	auditExport           *auditExportDialog
+	recordingsOpen        bool
+	recordings            []store.Recording
+	recState              ui.ListState
+	replay                *replayController
+	replayOpen            bool
+	recordingExport       *recordingExportDialog
+	recordingRetention    *recordingRetentionDialog
+	recoveryCancel        context.CancelFunc
+	recoveryDone          <-chan struct{}
+	recordingSweepSignal  chan struct{}
+	recordingSweepPending bool
+	guardRules            *guardRulesDialog
+	recordingMaintenance  chan recordingMaintenanceResult
 
 	// Thread-safe toast queue drained on the UI frame.
 	pendingToasts []ui.Toast
@@ -322,10 +332,15 @@ func (a *App) touchActivity() {
 func (a *App) LockVault(reason string) {
 	wasUnlocked := a.unlocked
 	a.closeVaultDialog()
+	a.closeRecordingExport()
+	a.closeAuditExport()
+	a.recordingRetention = nil
+	a.stopRecordingRecovery()
 	a.cancelRouteDiagnostics()
 	a.closeQuickJumpModal()
 	a.closeHostImport()
 	a.closeSSHKeyEditor()
+	a.closeGuardRules()
 	a.closeAllTabs()
 	if a.jumpPool != nil {
 		a.jumpPool.DrainAll()
@@ -399,10 +414,15 @@ func (a *App) shutdown(uiLocked bool) {
 		a.update.gen++
 		a.cancelUpdateOp()
 		a.closeVaultDialog()
+		a.closeRecordingExport()
+		a.closeAuditExport()
+		a.recordingRetention = nil
+		a.stopRecordingRecovery()
 		a.cancelRouteDiagnostics()
 		a.closeQuickJumpModal()
 		a.closeHostImport()
 		a.closeSSHKeyEditor()
+		a.closeGuardRules()
 		a.closeAllTabs()
 		if a.jumpPool != nil {
 			a.jumpPool.DrainAll()
@@ -454,6 +474,7 @@ func (a *App) View(c *ui.Context) {
 		a.theme = newDesktopTheme()
 	}
 	c.SetTheme(a.theme)
+	a.drainRecordingMaintenance()
 
 	if len(a.pendingToasts) > 0 {
 		for _, toast := range a.pendingToasts {
@@ -491,14 +512,20 @@ func (a *App) View(c *ui.Context) {
 	a.renderDeleteHostDialog(c)
 	a.renderTofuModal(c)
 	a.renderSSHAuthPrompt(c)
+	a.renderGuardConfirmation(c)
+	a.renderGuardRules(c)
 	a.renderForwardPanel(c)
 	a.renderAuditModal(c)
+	a.renderAuditExport(c)
 	a.renderRecordingsModal(c)
+	a.renderRecordingExport(c)
+	a.renderRecordingRetention(c)
 	a.renderReplayModal(c)
 	a.renderAboutModal(c)
 }
 
 func (a *App) closeSiblingModals() {
+	a.closeGuardRules()
 	a.hostOpen = false
 	a.hostModal.clearSecrets()
 	a.closeQuickJumpModal()
@@ -585,13 +612,24 @@ func (a *App) pickPrivateKeyNative() (string, error) {
 	return readPrivateKeyFile(paths[0])
 }
 
+func (a *App) pickCertificateNative() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择 OpenSSH 用户证书文件", ShowHiddenFiles: true})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 || paths[0] == "" {
+		return "", nil
+	}
+	return readPrivateKeyFile(paths[0])
+}
+
 func readPrivateKeyFile(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
 	if info.Size() > MaxPrivateKeyFileBytes {
-		return "", errors.New("文件超过 64KB，请确认选择的是有效的 SSH 私钥文件")
+		return "", errors.New("文件超过 64KB，请确认选择的是有效的 SSH 密钥或证书文件")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

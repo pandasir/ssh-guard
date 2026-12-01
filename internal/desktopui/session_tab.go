@@ -242,19 +242,22 @@ func (tc *TabConn) Close() error {
 
 // SessionTab owns one native Ghostty terminal instance and its SSH or local shell lifecycle.
 type SessionTab struct {
-	id         int
-	kind       tabKind
-	title      string
-	shellTitle string
-	host       store.Host
-	conn       *TabConn
-	term       *terminal.Terminal
-	status     string // "connecting", "connected", "error", "idle"
-	statusText string
+	id              int
+	kind            tabKind
+	title           string
+	shellTitle      string
+	host            store.Host
+	conn            *TabConn
+	term            *terminal.Terminal
+	status          string // "connecting", "connected", "error", "idle"
+	statusText      string
+	hardwareWaiting bool
 
 	dialCancel     context.CancelFunc
+	dialDone       <-chan struct{}
 	dialAttempt    uint64
 	authPrompt     *authChallengeDialog
+	guardPrompt    *guardConfirmationDialog
 	closing        bool
 	remoteFiles    *remoteFilePanel
 	ephemeral      bool
@@ -572,9 +575,14 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		tab.dialCancel = nil
 	}
 	tab.clearAuthPrompt()
+	tab.clearGuardPrompt()
 	a.removeTofuForTab(tab.id)
 	tab.remoteFiles = nil
 	tab.conn.Detach()
+	if tab.dialDone != nil {
+		<-tab.dialDone
+		tab.dialDone = nil
+	}
 	tab.status = "connecting"
 	tab.statusText = fmt.Sprintf("正在重连 %s (%s@%s:%d)", tab.host.Name, tab.host.Username, tab.host.Address, tab.host.Port)
 	tab.conn.WriteLocal("\r\n")
@@ -584,11 +592,15 @@ func (a *App) reconnectTab(tab *SessionTab) {
 func (a *App) startTabDial(tab *SessionTab) {
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.dialCancel = cancel
+	dialDone := make(chan struct{})
+	tab.dialDone = dialDone
 	tab.dialAttempt++
 	attempt := tab.dialAttempt
 	hostCopy := tab.host
 	tabID := tab.id
 	tc := tab.conn
+	sweepSignal := a.recordingSweepSignal
+	var hardwareStatusSequence atomic.Uint64
 	var ephemPassCopy []byte
 	if len(tab.ephemeralPass) > 0 {
 		ephemPassCopy = make([]byte, len(tab.ephemeralPass))
@@ -601,7 +613,15 @@ func (a *App) startTabDial(tab *SessionTab) {
 	}
 
 	go func() {
-		defer crypto.Zeroize(ephemPassCopy)
+		finished := false
+		finish := func() {
+			if !finished {
+				crypto.Zeroize(ephemPassCopy)
+				close(dialDone)
+				finished = true
+			}
+		}
+		defer finish()
 		// Brief yield so terminal.View can report initial layout cols/rows if mounted.
 		time.Sleep(15 * time.Millisecond)
 		if ctx.Err() != nil {
@@ -626,6 +646,25 @@ func (a *App) startTabDial(tab *SessionTab) {
 			OnStatus: func(status string) {
 				tc.WriteLocal(fmt.Sprintf("\x1b[36m[SSH-Guard]\x1b[0m %s\r\n", status))
 			},
+			OnHardwareSign: func(host string, waiting bool) {
+				sequence := hardwareStatusSequence.Add(1)
+				go a.runUI(func() {
+					cur := a.findTabByID(tabID)
+					if cur == nil || cur.closing || cur.dialAttempt != attempt || cur.status != "connecting" || hardwareStatusSequence.Load() != sequence || ctx.Err() != nil {
+						return
+					}
+					cur.hardwareWaiting = waiting
+					if waiting {
+						cur.statusText = "等待硬件签名，请按设备要求操作 · " + host
+					} else {
+						cur.statusText = "正在验证 SSH 认证 · " + host
+					}
+				})
+			},
+			OnRecordingFinished: func() { signalRecordingSweep(sweepSignal) },
+			OnGuardConfirm: func(request sshproxy.GuardConfirmation) {
+				go a.runUI(func() { a.presentGuardConfirmation(tabID, attempt, tc, request) })
+			},
 			OnGuardBlock: func(ruleName, cmd string) {
 				a.runUI(func() {
 					a.pushToast("已拦截高危命令", fmt.Sprintf("规则: %s (%s)", ruleName, hostCopy.Name), "error")
@@ -639,6 +678,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			return
 		}
 		if err != nil {
+			finish()
 			var untrusted *sshproxy.HostKeyUntrustedError
 			if errors.As(err, &untrusted) {
 				tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
@@ -705,6 +745,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				if cur == nil || cur.closing || ctx.Err() != nil {
 					return
 				}
+				cur.clearGuardPrompt()
 				if cur.status != "error" {
 					cur.status = "idle"
 					cur.statusText = fmt.Sprintf("会话已断开 · %s", hostCopy.Name)
@@ -712,6 +753,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			})
 			debug.FreeOSMemory()
 		})
+		finish()
 
 		a.runUI(func() {
 			cur := a.findTabByID(tabID)
@@ -754,6 +796,7 @@ func (a *App) closeTabByID(id int) {
 	tab := a.tabs[idx]
 	tab.closing = true
 	tab.clearAuthPrompt()
+	tab.clearGuardPrompt()
 	if tab.kind == tabKindLocal && tab.localClosed != nil {
 		tab.localClosed.Store(true)
 	}
@@ -768,6 +811,10 @@ func (a *App) closeTabByID(id int) {
 	awaitSFTPCleanup([]*SessionTab{tab})
 	if tab.conn != nil {
 		_ = tab.conn.Close()
+	}
+	if tab.dialDone != nil {
+		<-tab.dialDone
+		tab.dialDone = nil
 	}
 	if tab.term != nil {
 		_ = tab.term.Close()
@@ -815,6 +862,7 @@ func (a *App) closeAllTabs() {
 	for _, tab := range tabs {
 		tab.closing = true
 		tab.clearAuthPrompt()
+		tab.clearGuardPrompt()
 		if tab.kind == tabKindLocal && tab.localClosed != nil {
 			tab.localClosed.Store(true)
 		}
@@ -830,6 +878,10 @@ func (a *App) closeAllTabs() {
 	for _, tab := range tabs {
 		if tab.conn != nil {
 			_ = tab.conn.Close()
+		}
+		if tab.dialDone != nil {
+			<-tab.dialDone
+			tab.dialDone = nil
 		}
 		if tab.term != nil {
 			_ = tab.term.Close()

@@ -2,14 +2,19 @@ package sshproxy
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"ssh-guard/internal/store"
 )
 
 type BatchItemState string
@@ -34,29 +39,88 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 	if plan == nil || s != plan.session {
 		return nil, errors.New("原 SSH 会话已失效，请重新选择批次")
 	}
+	plan.runMu.Lock()
+	defer plan.runMu.Unlock()
+	if plan.completed {
+		return append([]SFTPBatchResult(nil), plan.results...), plan.runErr
+	}
+	if s.store == nil || s.host == nil {
+		return nil, errors.New("无法保存 SFTP 审计")
+	}
+	batchID := rand.Text()
+	intents := make([]store.SFTPAuditIntent, 0, len(plan.Items))
+	for index, item := range plan.Items {
+		event, remote := "SFTP_DOWNLOAD", item.Source
+		if plan.Upload {
+			event, remote = "SFTP_UPLOAD", item.Target
+			if item.Directory {
+				event = "SFTP_MKDIR"
+			}
+		}
+		intent := s.auditIntent(event, remote, "", "")
+		intent.BatchID = batchID
+		intent.ItemID = strconv.Itoa(index)
+		intents = append(intents, intent)
+	}
+	if err := s.store.BeginSFTPAudits(ctx, intents); err != nil {
+		return nil, fmt.Errorf("无法保存批量 SFTP 审计: %w", err)
+	}
 	results := make([]SFTPBatchResult, 0, len(plan.Items))
 	blocked := make(map[string]bool)
+	var auditErr error
+	cleanupPending := false
 	for index, item := range plan.Items {
+		var copiedCount atomic.Int64
 		update := func(copied, total int64) {
+			copiedCount.Store(copied)
 			if progress != nil {
 				progress(index, len(plan.Items), item, copied, total)
 			}
 		}
 		result := SFTPBatchResult{Item: item, State: BatchComplete}
+		auditResult, auditReason := "complete", ""
+		operationStarted := false
 		switch {
+		case auditErr != nil:
+			result.State, result.Detail = BatchSkipped, "审计结果未保存，未执行"
+			auditResult, auditReason = "skipped", "audit_failure"
+		case cleanupPending:
+			result.State, result.Detail = BatchSkipped, "前一项仍在清理，未执行"
+			auditResult, auditReason = "skipped", "cleanup_pending"
 		case ctx.Err() != nil:
 			result.State, result.Detail = BatchCanceled, ctx.Err().Error()
+			auditResult, auditReason = "cancelled", "cancelled"
 		case item.Issue != "":
 			result.State, result.Detail = BatchFailed, item.Issue
+			auditResult, auditReason = "failed", "planning_failed"
 		case ancestorBlocked(blocked, item.Relative):
 			result.State, result.Detail = BatchSkipped, "目标上级目录未准备完成"
+			auditResult, auditReason = "skipped", "parent_failed"
 		case item.Conflict && !approved[item.Target]:
 			result.State, result.Detail = BatchSkipped, "未确认覆盖"
+			auditResult, auditReason = "skipped", "not_confirmed"
 		default:
+			operationStarted = true
 			update(0, -1)
 			if err := s.applyBatchItem(ctx, plan.Upload, item, update); err != nil {
 				result.Detail, result.State = err.Error(), classifyBatchFailure(ctx, err)
+				auditResult, auditReason = sftpAuditResult(ctx, err)
 			}
+		}
+		var cleanup <-chan struct{}
+		if operationStarted {
+			cleanup = s.activeSFTPCleanup()
+			if cleanup != nil {
+				select {
+				case <-cleanup:
+					cleanup = nil
+				default:
+					cleanupPending = true
+				}
+			}
+		}
+		if err := s.store.FinishSFTPAudit(intents[index].OperationID, auditResult, auditReason, copiedCount.Load(), cleanup); err != nil {
+			auditErr = errors.Join(auditErr, fmt.Errorf("批量 SFTP 审计结果未保存: %w", err))
 		}
 		if item.Directory && result.State != BatchComplete {
 			blocked[item.Relative] = true
@@ -66,7 +130,10 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 	if progress != nil && len(plan.Items) != 0 {
 		progress(len(plan.Items), len(plan.Items), plan.Items[len(plan.Items)-1], 0, -1)
 	}
-	return results, nil
+	plan.results = append([]SFTPBatchResult(nil), results...)
+	plan.completed = true
+	plan.runErr = auditErr
+	return results, auditErr
 }
 
 func classifyBatchFailure(ctx context.Context, err error) BatchItemState {

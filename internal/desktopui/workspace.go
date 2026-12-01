@@ -59,6 +59,16 @@ func (a *App) renderWorkspace(c *ui.Context) {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, fmt.Sprintf("原生桌面端 · %s (%s)", renderBackendLabel(), a.platform)).
 						FontSize(12).TextColor(colTextDim).SingleLine()
+					if active != nil && active.hardwareWaiting && active.status == "connecting" {
+						if subtleButton(c, "取消硬件签名", 5, 10).Clicked() {
+							active.hardwareWaiting = false
+							if active.dialCancel != nil {
+								active.dialCancel()
+							}
+							active.status = "idle"
+							active.statusText = "硬件签名已取消"
+						}
+					}
 					if len(a.bastionHosts()) > 0 {
 						if subtleButton(c.Key("topbar-quick-jump"), "跳板临时直连", 5, 10).Clicked() {
 							a.openQuickJumpModal(0)
@@ -224,10 +234,13 @@ func (a *App) hasBlockingModal(active *SessionTab) bool {
 	if a.hostOpen || a.quickJump.open || a.routeDiag != nil || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
-	if a.vaultDialog != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil {
+	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil {
 		return true
 	}
 	if active != nil && active.authPrompt != nil {
+		return true
+	}
+	if active != nil && active.guardPrompt != nil {
 		return true
 	}
 	return false

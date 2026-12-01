@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/sshcert"
 	"ssh-guard/internal/store"
 
 	"golang.org/x/crypto/ssh"
@@ -110,12 +111,23 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 		return nil, fmt.Errorf("%s (%s)：请在主机设置中配置认证方式", endpoint.Name, endpoint)
 	}
 	timeout := sshDialTimeout
-	if cfg.OnChallenge != nil && (host.KeyboardInteractive || host.AuthType == store.AuthInteractive) {
+	if host.AuthType == store.AuthAgent || (cfg.OnChallenge != nil && (host.KeyboardInteractive || host.AuthType == store.AuthInteractive)) {
 		timeout = 2 * time.Minute
 	}
 	handshakeCtx, stopHandshake := context.WithTimeout(ctx, timeout)
 	defer stopHandshake()
-	methods, cleanup, err := buildAuthMethodsWithEphemeral(handshakeCtx, cfg.Store, cfg.Vault, &host, cfg.OnChallenge, cfg.EphemeralPassword)
+	var err error
+	var methods []ssh.AuthMethod
+	var cleanup func()
+	if host.AuthType == store.AuthAgent && cfg.OnHardwareSign != nil {
+		method, release := agentAuthenticationWithStatus(handshakeCtx, &host, func(waiting bool) { cfg.OnHardwareSign(host.Name, waiting) })
+		methods, cleanup = []ssh.AuthMethod{method}, release
+		if host.KeyboardInteractive && cfg.OnChallenge != nil {
+			methods = append(methods, interactiveAuthentication(handshakeCtx, &host, cfg.OnChallenge))
+		}
+	} else {
+		methods, cleanup, err = buildAuthMethodsWithEphemeral(handshakeCtx, cfg.Store, cfg.Vault, &host, cfg.OnChallenge, cfg.EphemeralPassword)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s (%s)：准备认证失败：%w", endpoint.Name, endpoint, err)
 	}
@@ -128,6 +140,13 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 	}
 	if cfg.OnStatus != nil {
 		cfg.OnStatus(fmt.Sprintf("正在连接 %s@%s ...", host.Username, endpoint))
+		if host.AuthType == store.AuthPrivateKey && host.SSHKeyID != 0 {
+			if key, err := cfg.Store.GetSSHKey(host.SSHKeyID); err == nil && key.Certificate != "" {
+				if cert, _, err := sshcert.Parse(key.Certificate); err == nil {
+					cfg.OnStatus("证书 · " + host.Name + " · " + sshcert.Status(cert, time.Now()))
+				}
+			}
+		}
 	}
 	client, err := dialSSHContext(handshakeCtx, stopHandshake, endpoint.String(), sshConfig, dial)
 	if err != nil {

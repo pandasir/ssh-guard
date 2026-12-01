@@ -53,6 +53,7 @@ type replayController struct {
 	reader *sshproxy.CastReader
 	term   *terminal.Terminal
 	cancel context.CancelFunc
+	done   <-chan struct{}
 
 	mu       sync.Mutex
 	paused   bool
@@ -135,6 +136,9 @@ func (rc *replayController) close() {
 	if rc.cancel != nil {
 		rc.cancel()
 	}
+	if rc.done != nil {
+		<-rc.done
+	}
 	if rc.reader != nil {
 		_ = rc.reader.Close()
 	}
@@ -145,12 +149,10 @@ func (rc *replayController) close() {
 }
 
 func (a *App) openAuditModal() {
-	logs, err := a.store.ListAuditLogs(150)
-	if err != nil {
-		a.pushToast("读取审计日志失败", err.Error(), "error")
+	a.auditSearch = auditSearchState{}
+	if !a.loadAuditPage(nil) {
 		return
 	}
-	a.auditLogs = logs
 	a.auditOpen = true
 }
 
@@ -169,7 +171,7 @@ func (a *App) startReplay(rec store.Recording) {
 	a.stopReplay()
 	a.recordingsOpen = false
 
-	cr, err := sshproxy.OpenCastReader(rec.FilePath)
+	cr, err := sshproxy.OpenRecordingReader(rec, a.vault)
 	if err != nil {
 		a.pushToast("打开录像失败", err.Error(), "error")
 		return
@@ -199,6 +201,7 @@ func (a *App) startReplay(rec store.Recording) {
 	term.Resize(hdr.Width, hdr.Height)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	rc := &replayController{
 		recID:    rec.ID,
 		hostName: rec.HostName,
@@ -207,6 +210,7 @@ func (a *App) startReplay(rec store.Recording) {
 		reader:   cr,
 		term:     term,
 		cancel:   cancel,
+		done:     done,
 		speed:    2,
 		speedStr: "2x",
 		pauseCh:  make(chan struct{}, 1),
@@ -214,7 +218,7 @@ func (a *App) startReplay(rec store.Recording) {
 	a.replay = rc
 	a.replayOpen = true
 
-	go a.runReplayLoop(ctx, rc)
+	go func() { defer close(done); a.runReplayLoop(ctx, rc) }()
 }
 
 func (a *App) runReplayLoop(ctx context.Context, rc *replayController) {
@@ -230,7 +234,15 @@ func (a *App) runReplayLoop(ctx context.Context, rc *replayController) {
 				rc.mu.Lock()
 				rc.finished = true
 				rc.mu.Unlock()
-				a.runUI(func() {})
+				if a.win != nil {
+					a.win.Update(func() {})
+				}
+			} else if ctx.Err() == nil {
+				go a.runUI(func() {
+					if a.replay == rc {
+						a.pushToast("录像回放失败", err.Error(), "error")
+					}
+				})
 			}
 			return
 		}
@@ -279,7 +291,9 @@ func (a *App) runReplayLoop(ctx context.Context, rc *replayController) {
 		now := time.Now()
 		if lastUIRefresh.IsZero() || now.Sub(lastUIRefresh) >= replayUIInterval {
 			lastUIRefresh = now
-			a.runUI(func() {})
+			if a.win != nil {
+				a.win.Update(func() {})
+			}
 		}
 	}
 }
@@ -292,6 +306,7 @@ func (a *App) stopReplay() {
 	}
 	a.replayOpen = false
 	if hadReplay {
+		signalRecordingSweep(a.recordingSweepSignal)
 		debug.FreeOSMemory()
 	}
 }
@@ -321,6 +336,29 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				debug.FreeOSMemory()
 			}
 		})
+		ui.Row(c).Gap(7).AlignItems(ui.End).Children(func() {
+			hosts := make([]store.HostLabel, 0, len(a.hosts))
+			for _, host := range a.hosts {
+				hosts = append(hosts, store.HostLabel{ID: host.ID, Name: host.Name})
+			}
+			ui.Box(c).Width(160).Children(func() {
+				labelPicker(c.Key("audit-host"), &a.auditSearch.hostID, []store.HostLabel{{Name: "所有主机"}}, hosts)
+			})
+			ui.Box(c).Width(145).Children(func() { ui.TextInput(c.Key("audit-event"), &a.auditSearch.event).Placeholder("事件类型") })
+			ui.Box(c).Width(140).Children(func() { ui.TextInput(c.Key("audit-from"), &a.auditSearch.from).Placeholder("起始 YYYY-MM-DD") })
+			ui.Box(c).Width(140).Children(func() { ui.TextInput(c.Key("audit-until"), &a.auditSearch.until).Placeholder("结束 YYYY-MM-DD") })
+			ui.Box(c).Grow(1).Children(func() {
+				if ui.TextInput(c.Key("audit-keyword"), &a.auditSearch.keyword).Placeholder("关键词").Submitted() {
+					a.applyAuditSearch()
+				}
+			})
+			if glowPrimaryButton(c, "筛选", 4, 10).Clicked() {
+				a.applyAuditSearch()
+			}
+		})
+		if a.auditSearch.err != "" {
+			ui.Text(c, a.auditSearch.err).TextColor(colDanger)
+		}
 
 		if len(a.auditLogs) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
@@ -348,10 +386,34 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				case 4:
 					ui.Text(c, l.ClientIP).FontSize(12).TextColor(colTextMuted).SingleLine()
 				case 5:
-					ui.Text(c, l.Detail).FontSize(12).SingleLine()
+					detail := l.Detail
+					if l.RemotePath != "" {
+						detail = fmt.Sprintf("%s · %s · %d bytes", l.RemotePath, l.Result, l.BytesTransferred)
+						if l.TargetPath != "" {
+							detail += " → " + l.TargetPath
+						}
+						if l.RequestedMode != "" {
+							detail += " · " + l.RequestedMode
+						}
+						if l.Reason != "" {
+							detail += " · " + l.Reason
+						}
+					}
+					ui.Text(c, detail).FontSize(12).SingleLine()
 				}
 			}).Grow(1)
 		}
+		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if subtleButton(c, "上一页", 4, 10).Disabled(len(a.auditSearch.previous) == 0).Clicked() {
+				a.previousAuditPage()
+			}
+			if subtleButton(c, "下一页", 4, 10).Disabled(a.auditSearch.next == nil).Clicked() {
+				a.nextAuditPage()
+			}
+			if glowPrimaryButton(c, "导出", 4, 10).Clicked() {
+				a.beginAuditExport()
+			}
+		})
 	})
 
 	if m.Dismissed() {
@@ -369,7 +431,8 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		{Title: "主机", Width: 150},
 		{Title: "开始时间", Width: 165},
 		{Title: "大小", Width: 90, Align: ui.End},
-		{Title: "操作", Width: 100},
+		{Title: "状态", Width: 110},
+		{Title: "操作", Width: 170},
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
@@ -378,6 +441,9 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("终端会话录像 (asciinema .cast · %d 条)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
+			if subtleButton(c, "保留策略", 5, 12).Clicked() {
+				a.openRecordingRetention()
+			}
 			if subtleButton(c, "关闭", 5, 12).Clicked() {
 				a.recordingsOpen = false
 				a.recordings = nil
@@ -403,9 +469,22 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 				case 3:
 					ui.Text(c, fmt.Sprintf("%.1f KB", float64(r.SizeBytes)/1024)).FontSize(12).SingleLine()
 				case 4:
+					status := "已完成"
+					if r.State == "writing" {
+						status = "录制中或未完成"
+					}
+					if r.State == "failed" {
+						status = "保存失败"
+					}
+					if r.State == "deleting" {
+						status = "待清理"
+					}
+					ui.Text(c, status).FontSize(11).SingleLine()
+				case 5:
 					rec := r
-					glowPrimaryButton(c, "回放", 3, 10).OnClick(func() {
-						a.startReplay(rec)
+					ui.Row(c).Gap(5).Children(func() {
+						glowPrimaryButton(c, "回放", 3, 10).OnClick(func() { a.startReplay(rec) })
+						subtleButton(c, "导出", 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
 					})
 				}
 			}).Grow(1)

@@ -2,12 +2,15 @@ package sshproxy
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"ssh-guard/internal/store"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -46,6 +49,37 @@ func TestSFTPBatchRoundTripAndNoUnexpectedOverwrite(t *testing.T) {
 	assertBatchState(t, out, "tree/empty", BatchComplete)
 	assertBatchState(t, out, "tree/link", BatchFailed)
 	assertBatchState(t, out, "standalone", BatchFailed)
+	logs, err := live.store.ListAuditLogs(500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstBatch string
+	seen := make(map[string]bool)
+	for _, entry := range logs {
+		if entry.BatchID == "" {
+			continue
+		}
+		if firstBatch == "" {
+			firstBatch = entry.BatchID
+		}
+		if entry.BatchID != firstBatch || seen[entry.ItemID] {
+			t.Fatalf("duplicate or inconsistent batch entry: %+v", entry)
+		}
+		seen[entry.ItemID] = true
+		if entry.Result == "pending" {
+			t.Fatalf("unsettled batch entry: %+v", entry)
+		}
+	}
+	if len(seen) != len(plan.Items) {
+		t.Fatalf("batch audit rows=%d items=%d", len(seen), len(plan.Items))
+	}
+	if _, err := live.RunSFTPBatch(ctx, plan, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	retryLogs, err := live.store.ListAuditLogs(500)
+	if err != nil || len(retryLogs) != len(logs) {
+		t.Fatalf("retry duplicated audit: before=%d after=%d err=%v", len(logs), len(retryLogs), err)
+	}
 	if data, err := os.ReadFile(filepath.Join(remoteRoot, "standalone")); err != nil || string(data) != "late-destination" {
 		t.Fatalf("late destination changed: %q, %v", data, err)
 	}
@@ -69,6 +103,67 @@ func TestSFTPBatchRoundTripAndNoUnexpectedOverwrite(t *testing.T) {
 	info, err := os.Stat(filepath.Join(localTarget, "tree", "empty"))
 	if err != nil || !info.IsDir() {
 		t.Fatalf("empty directory not downloaded: %v", err)
+	}
+}
+
+func TestSFTPBatchAuditFailureStopsAndRecoversPending(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX permissions")
+	}
+	remote, source := canonicalTempDir(t), canonicalTempDir(t)
+	first, second := filepath.Join(source, "first"), filepath.Join(source, "second")
+	writeBatchFixture(t, first, "first")
+	writeBatchFixture(t, second, "second")
+	live, fixture := connectSFTPTest(t, sftpFixtureHandler(remote), false)
+	ctx := context.Background()
+	plan, err := live.PlanSFTPBatch(ctx, SFTPBatchSelection{RemoteDir: remote, LocalSources: []string{first, second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(filepath.Dir(fixture.dir), "test.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER fail_audit_update BEFORE UPDATE OF result ON audit_logs WHEN OLD.result='pending' BEGIN SELECT RAISE(ABORT,'test failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	results, err := live.RunSFTPBatch(ctx, plan, nil, nil)
+	if err == nil || len(results) != 2 || results[1].State != BatchSkipped {
+		t.Fatalf("batch result: %+v %v", results, err)
+	}
+	if _, err := os.Stat(filepath.Join(remote, "second")); !os.IsNotExist(err) {
+		t.Fatalf("second item executed: %v", err)
+	}
+	if _, err := db.Exec(`DROP TRIGGER fail_audit_update`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	logs, err := reopened.ListAuditLogs(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := 0
+	for _, entry := range logs {
+		if entry.BatchID != "" && entry.Result == "unknown" {
+			unknown++
+		}
+	}
+	if unknown != 2 {
+		t.Fatalf("pending entries not recovered: %+v", logs)
 	}
 }
 

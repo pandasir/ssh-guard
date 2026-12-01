@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -36,6 +38,11 @@ func (s *Store) migrate() error {
 	for i := version; i < len(migrations); i++ {
 		if _, err := conn.ExecContext(ctx, migrations[i]); err != nil {
 			return fmt.Errorf("schema version %d: %w", i+1, err)
+		}
+		if i == 9 {
+			if err := backfillRecordingRetentionTimes(ctx, conn); err != nil {
+				return fmt.Errorf("backfill recording times: %w", err)
+			}
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
 			return err
@@ -145,3 +152,105 @@ ALTER TABLE hosts ADD COLUMN enc_pty_secret_data TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN enc_pty_totp_dek TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN enc_pty_totp_data TEXT NOT NULL DEFAULT '';
 `
+
+const recordingGuardSchema = `
+ALTER TABLE recordings ADD COLUMN format TEXT NOT NULL DEFAULT 'cast';
+ALTER TABLE recordings ADD COLUMN enc_dek TEXT NOT NULL DEFAULT '';
+ALTER TABLE recordings ADD COLUMN state TEXT NOT NULL DEFAULT 'complete';
+
+CREATE TABLE guard_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	action TEXT NOT NULL CHECK (action IN ('block', 'confirm')),
+	enc_pattern_dek TEXT NOT NULL,
+	enc_pattern_data TEXT NOT NULL
+);
+CREATE TABLE guard_rule_exceptions (
+	host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	rule_id TEXT NOT NULL,
+	PRIMARY KEY (host_id, rule_id)
+);
+`
+
+const auditCertificateSchema = `
+ALTER TABLE ssh_keys ADD COLUMN certificate TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN operation_id TEXT;
+ALTER TABLE audit_logs ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN item_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN remote_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN target_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN bytes_transferred INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE audit_logs ADD COLUMN result TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN requested_mode TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX audit_logs_operation_id ON audit_logs(operation_id) WHERE operation_id IS NOT NULL;
+CREATE INDEX audit_logs_time_id ON audit_logs(created_at DESC, id DESC);
+CREATE INDEX audit_logs_host_event_time ON audit_logs(host_id, event_type, created_at DESC, id DESC);
+`
+
+const recordingRetentionSchema = `
+ALTER TABLE recordings ADD COLUMN retention_ended_ns INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX recording_retention_order ON recordings(retention_ended_ns, id);
+CREATE TABLE recording_retention (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+	days INTEGER NOT NULL DEFAULT 0 CHECK (days >= 0),
+	max_bytes INTEGER NOT NULL DEFAULT 0 CHECK (max_bytes >= 0)
+);
+INSERT INTO recording_retention (id) VALUES (1);
+`
+
+const guardBuiltinActionsSchema = `
+CREATE TABLE guard_builtin_actions (
+	rule_id TEXT PRIMARY KEY,
+	action TEXT NOT NULL CHECK (action IN ('block','confirm'))
+);
+`
+
+const sftpAuditOwnerSchema = `
+ALTER TABLE audit_logs ADD COLUMN operation_owner TEXT NOT NULL DEFAULT '';
+CREATE INDEX audit_pending_owner ON audit_logs(operation_owner, result) WHERE result='pending';
+`
+
+func backfillRecordingRetentionTimes(ctx context.Context, conn *sql.Conn) error {
+	var after string
+	for {
+		rows, err := conn.QueryContext(ctx, `SELECT id,started_at,ended_at FROM recordings WHERE id > ? ORDER BY id LIMIT 32`, after)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id      string
+			started time.Time
+			ended   sql.NullTime
+		}
+		var batch []row
+		for rows.Next() {
+			var item row
+			if err := rows.Scan(&item.id, &item.started, &item.ended); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, item := range batch {
+			ended := item.started
+			if item.ended.Valid {
+				ended = item.ended.Time
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE recordings SET retention_ended_ns=? WHERE id=?`, ended.UnixNano(), item.id); err != nil {
+				return err
+			}
+			after = item.id
+		}
+		if len(batch) < 32 {
+			return nil
+		}
+	}
+}

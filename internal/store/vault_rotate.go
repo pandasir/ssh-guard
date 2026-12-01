@@ -13,6 +13,12 @@ var ErrVaultChanged = errors.New("保险库密码已更改，请重新解锁后�
 // RotateVault checks the current password, replaces only the DEK wrappers and
 // the verifier in one transaction, then wipes the active vault key.
 func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, next string) error {
+	return s.RotateVaultPrepared(ctx, active, current, next, nil)
+}
+
+// RotateVaultPrepared invokes prepare after verifying the current password and
+// before acquiring the write transaction. It lets callers drain active work.
+func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, current, next string, prepare func(context.Context) error) error {
 	revision, err := active.Revision()
 	if err != nil {
 		return err
@@ -31,6 +37,14 @@ func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, 
 	}
 	if !active.HasSameKey(old) {
 		return ErrVaultChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -61,6 +75,12 @@ func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, 
 	if err := rotateHostPTYSecrets(ctx, tx, old, fresh); err != nil {
 		return err
 	}
+	if err := rotateRecordingKeys(ctx, tx, old, fresh); err != nil {
+		return err
+	}
+	if err := rotateGuardRules(ctx, tx, old, fresh); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
 		replacement.SaltBase64, replacement.VerifierBase64); err != nil {
 		return err
@@ -71,6 +91,86 @@ func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, 
 		}
 		return tx.Commit()
 	})
+}
+
+func rotateRecordingKeys(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+	var after string
+	for {
+		rows, err := tx.QueryContext(ctx, "SELECT id, enc_dek FROM recordings WHERE id > ? AND enc_dek <> '' ORDER BY id LIMIT 32", after)
+		if err != nil {
+			return err
+		}
+		type recordingKey struct{ id, wrapped string }
+		var batch []recordingKey
+		for rows.Next() {
+			var row recordingKey
+			if err := rows.Scan(&row.id, &row.wrapped); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, row := range batch {
+			dek, err := source.UnwrapRecordingKey(row.id, row.wrapped)
+			if err != nil {
+				return err
+			}
+			wrapped, err := destination.WrapRecordingKey(row.id, dek)
+			crypto.Zeroize(dek)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE recordings SET enc_dek = ? WHERE id = ?", wrapped, row.id); err != nil {
+				return err
+			}
+			after = row.id
+		}
+		if len(batch) < 32 {
+			return nil
+		}
+	}
+}
+
+func rotateGuardRules(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+	var after int64
+	for {
+		rows, err := tx.QueryContext(ctx, "SELECT id, enc_pattern_dek, enc_pattern_data FROM guard_rules WHERE id > ? ORDER BY id LIMIT 32", after)
+		if err != nil {
+			return err
+		}
+		var batch []credentialWrappers
+		for rows.Next() {
+			var row credentialWrappers
+			if err := rows.Scan(&row.id, &row.secret.EncDEK, &row.secret.EncSecret); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, row := range batch {
+			wrapped, err := source.Rewrap(row.secret, destination)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE guard_rules SET enc_pattern_dek = ? WHERE id = ?", wrapped.EncDEK, row.id); err != nil {
+				return err
+			}
+			after = row.id
+		}
+		if len(batch) < 32 {
+			return nil
+		}
+	}
 }
 
 type credentialWrappers struct {

@@ -107,14 +107,18 @@ func analyzeCommandLine(line string, partial bool) guardVerdict {
 }
 
 func analyzeDepth(line string, partial bool, cwd string, depth int) guardVerdict {
+	return analyzeDepthIgnoring(line, partial, cwd, depth, nil)
+}
+
+func analyzeDepthIgnoring(line string, partial bool, cwd string, depth int, ignored map[string]bool) guardVerdict {
 	if depth > maxAnalyzeDepth {
 		return guardVerdict{}
 	}
-	if isForkBomb(line) {
+	if isForkBomb(line) && !ignored[ruleForkBomb] {
 		return guardVerdict{Hit: true, Rule: ruleForkBomb}
 	}
 	toks, incomplete := lexShell(line)
-	a := &analyzer{partial: partial, depth: depth, cwd: cwd}
+	a := &analyzer{partial: partial, depth: depth, cwd: cwd, ignored: ignored}
 	if rule, hit := a.run(toks); hit {
 		if partial {
 			rule += partialRuleSuffix
@@ -509,6 +513,7 @@ type analyzer struct {
 	partial bool
 	depth   int
 	cwd     string // "" when unknown
+	ignored map[string]bool
 }
 
 func splitSegments(toks []shToken) []shSegment {
@@ -539,7 +544,7 @@ func splitSegments(toks []shToken) []shSegment {
 func (a *analyzer) run(toks []shToken) (string, bool) {
 	var cwdStack []string
 	for _, seg := range splitSegments(toks) {
-		if rule, hit := a.checkSegment(seg); hit {
+		if rule, hit := a.checkSegment(seg); hit && !a.ignored[rule] {
 			return rule, true
 		}
 		switch seg.op {
@@ -564,7 +569,7 @@ func (a *analyzer) checkSegment(seg shSegment) (string, bool) {
 	for _, r := range seg.redirs {
 		switch r.op {
 		case ">", ">>", ">|", "&>", "&>>", "<>":
-			if a.isBlockDevice(r.target) {
+			if a.isBlockDevice(r.target) && !a.ignored[ruleDevWrite] {
 				return ruleDevWrite, true
 			}
 		}
@@ -778,7 +783,7 @@ func (a *analyzer) unwrap(name string, args []string) []string {
 }
 
 func (a *analyzer) recurse(script string) (string, bool) {
-	v := analyzeDepth(script, a.partial, a.cwd, a.depth+1)
+	v := analyzeDepthIgnoring(script, a.partial, a.cwd, a.depth+1, a.ignored)
 	if !v.Hit {
 		return "", false
 	}

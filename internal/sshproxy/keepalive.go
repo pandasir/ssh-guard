@@ -52,6 +52,9 @@ func (s *LiveSession) keepAlive(conn *ssh.Client, endpoint HostEndpoint, interva
 				if status != nil {
 					status(fmt.Sprintf("SSH 心跳失败 · %s (%s)：%v", endpoint.Name, endpoint, err))
 				}
+				if s.jumpPool != nil && endpoint.ID != 0 {
+					s.jumpPool.EvictHost(endpoint.ID)
+				}
 				s.Close()
 			})
 			return

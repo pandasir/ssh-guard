@@ -104,7 +104,7 @@ const MESSAGES = {
       "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持面包屑直达、过滤排序、拖放上传、新建目录与安全重命名。",
     "features.inventoryTitle": "把散落的服务器，收进一处",
     "features.inventoryBody":
-      "分组与多标签随手整理，侧栏组合筛选。可直接导入 <code>~/.ssh/config</code>：先预览 <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code> 与 <code>ProxyJump</code>，确认后再写入。",
+      "侧栏采用分组折叠与紧凑双行列表，支持标签与搜索筛选、双击直连及右键/悬停快捷菜单。可直接导入 <code>~/.ssh/config</code>：先预览 <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code> 与 <code>ProxyJump</code>，确认后再写入。",
     "features.routingTitle": "跳板与转发，逐条可控",
     "features.routingBody":
       "多跳跳板逐段校验指纹，首跳可走 HTTP CONNECT 或 SOCKS5 代理，心跳按主机配置。会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。",
@@ -325,7 +325,7 @@ const MESSAGES = {
       "Reuse the active SSH session in a resizable side drawer with breadcrumbs, instant filtering, drag-and-drop uploads, new folders, and safe rename.",
     "features.inventoryTitle": "Every server, in one place",
     "features.inventoryBody":
-      "Organize hosts with groups and tags, then combine them with search in the sidebar. Import <code>~/.ssh/config</code> after previewing <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, and <code>ProxyJump</code>.",
+      "Collapsible groups and a compact two-line host list with tag and search filtering, double-click connect, and hover/context menus. Import <code>~/.ssh/config</code> after previewing <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, and <code>ProxyJump</code>.",
     "features.routingTitle": "Jumps and forwards, one at a time",
     "features.routingBody":
       "Each hop in a jump chain is fingerprinted separately, the first hop can use an HTTP CONNECT or SOCKS5 proxy, and keepalive is per host. Start -L / -R / -D forwards inside a session; they bind loopback only and are torn down on lock.",
@@ -550,7 +550,7 @@ const MESSAGES = {
       "既存の SSH 接続を再利用し、幅調整可能なドロワーでパンくず移動、絞り込み、ドラッグ＆ドロップ転送、フォルダ作成と安全な名前変更を行えます。",
     "features.inventoryTitle": "散らばったサーバーを 1 か所に",
     "features.inventoryBody":
-      "グループと複数タグで整理し、サイドバーで組み合わせて絞り込めます。<code>~/.ssh/config</code> は <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code>、<code>ProxyJump</code> をプレビューしてから取り込めます。",
+      "折りたたみ可能なグループとコンパクトな 2 行ホスト一覧で整理し、タグや検索による絞り込み、ダブルクリック接続、ホバー／右クリックメニューに対応。<code>~/.ssh/config</code> は <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code>、<code>ProxyJump</code> をプレビューしてから取り込めます。",
     "features.routingTitle": "踏み台と転送を、1 つずつ制御",
     "features.routingBody":
       "多段の踏み台は各ホップで指紋を検証し、最初のホップは HTTP CONNECT または SOCKS5 プロキシを利用できます。キープアライブはホスト単位。-L / -R / -D 転送はセッション内で手動起動し、ループバックのみにバインド、ロック時に破棄されます。",
@@ -777,7 +777,7 @@ const MESSAGES = {
       "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 브레드크럼 이동, 실시간 필터, 드래그 앤 드롭 업로드, 새 폴더 및 안전한 이름 변경을 지원합니다.",
     "features.inventoryTitle": "흩어진 서버를 한곳에",
     "features.inventoryBody":
-      "그룹과 여러 태그로 정리하고 사이드바에서 조합해 필터링합니다. <code>~/.ssh/config</code>는 <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, <code>ProxyJump</code>를 미리 보고 가져올 수 있습니다.",
+      "접을 수 있는 그룹과 컴팩트한 2줄 호스트 목록으로 정리하며 태그·검색 필터링, 더블클릭 연결, 호버/우클릭 메뉴를 지원합니다. <code>~/.ssh/config</code>는 <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, <code>ProxyJump</code>를 미리 보고 가져올 수 있습니다.",
     "features.routingTitle": "점프와 포워딩을 하나씩 제어",
     "features.routingBody":
       "다단 점프는 각 홉의 지문을 따로 검증하고, 첫 홉은 HTTP CONNECT 또는 SOCKS5 프록시를 쓸 수 있습니다. 키프얼라이브는 호스트 단위입니다. -L / -R / -D 포워딩은 세션에서 직접 시작하며 루프백에만 바인딩되고 잠금 시 정리됩니다.",

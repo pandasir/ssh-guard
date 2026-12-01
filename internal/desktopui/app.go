@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo"
@@ -94,20 +95,26 @@ type App struct {
 	vaultDialog   *vaultDialog
 
 	// Host inventory & search
-	hosts        []store.Host
-	hostQuery    string
-	hostGroups   []store.HostLabel
-	hostTags     []store.HostLabel
-	groupFilter  int64
-	tagFilter    int64
-	hostLabels   hostLabelDialog
-	hostImport   *hostImportState
-	sshKeys      []store.HostLabel
-	sshKeyEditor *sshKeyEditor
-	hostModal    hostFormState
-	hostOpen     bool
-	deleteAsk    bool
-	deleteTarget *store.Host
+	hosts         []store.Host
+	hostQuery     string
+	hostGroups    []store.HostLabel
+	hostTags      []store.HostLabel
+	groupFilter     int64
+	tagFilter       int64
+	bastionFilter   int64
+	collapsedGroups map[int64]bool
+	hostMenuID      int64
+	hostLabels      hostLabelDialog
+	hostImport    *hostImportState
+	sshKeys       []store.HostLabel
+	sshKeyEditor  *sshKeyEditor
+	hostModal     hostFormState
+	hostOpen      bool
+	quickJump     quickJumpState
+	routeDiag     *routeDiagState
+	jumpPool      *sshproxy.JumpPool
+	deleteAsk     bool
+	deleteTarget  *store.Host
 
 	// Multi-tab Ghostty terminal workspace
 	tabs          []*SessionTab
@@ -205,6 +212,7 @@ func NewApp(opts Options) (*App, error) {
 		theme:           newDesktopTheme(),
 		initialized:     initialized,
 		termFontSize:    DefaultTerminalFontSize,
+		jumpPool:        sshproxy.NewJumpPool(sshproxy.DefaultJumpPoolIdleGrace),
 	}
 	if app.openDirFn == nil {
 		app.openDirFn = openPathInOS
@@ -314,16 +322,21 @@ func (a *App) touchActivity() {
 func (a *App) LockVault(reason string) {
 	wasUnlocked := a.unlocked
 	a.closeVaultDialog()
+	a.cancelRouteDiagnostics()
+	a.closeQuickJumpModal()
+	a.closeHostImport()
+	a.closeSSHKeyEditor()
+	a.closeAllTabs()
+	if a.jumpPool != nil {
+		a.jumpPool.DrainAll()
+	}
+	a.stopReplay()
 	if a.vault != nil {
 		a.vault.Lock()
 	}
 	if a.idle != nil {
 		a.idle.Stop()
 	}
-	a.closeHostImport()
-	a.closeSSHKeyEditor()
-	a.closeAllTabs()
-	a.stopReplay()
 
 	a.tofuPending = nil
 	a.tofuQueue = nil
@@ -346,6 +359,7 @@ func (a *App) LockVault(reason string) {
 	a.sshKeys = nil
 	a.groupFilter = 0
 	a.tagFilter = 0
+	a.bastionFilter = 0
 	a.hostLabels = hostLabelDialog{}
 
 	a.clearUnlockInputs()
@@ -385,13 +399,18 @@ func (a *App) shutdown(uiLocked bool) {
 		a.update.gen++
 		a.cancelUpdateOp()
 		a.closeVaultDialog()
-		if a.vault != nil {
-			a.vault.Lock()
-		}
+		a.cancelRouteDiagnostics()
+		a.closeQuickJumpModal()
 		a.closeHostImport()
 		a.closeSSHKeyEditor()
 		a.closeAllTabs()
+		if a.jumpPool != nil {
+			a.jumpPool.DrainAll()
+		}
 		a.stopReplay()
+		if a.vault != nil {
+			a.vault.Lock()
+		}
 		a.clearUnlockInputs()
 		a.hostModal.clearSecrets()
 		if needLock {
@@ -464,6 +483,8 @@ func (a *App) View(c *ui.Context) {
 		return
 	}
 	a.renderHostModal(c)
+	a.renderQuickJumpModal(c)
+	a.renderRouteDiagModal(c)
 	a.renderHostLabels(c)
 	a.renderHostImport(c)
 	a.renderSSHKeyEditor(c)
@@ -480,6 +501,8 @@ func (a *App) View(c *ui.Context) {
 func (a *App) closeSiblingModals() {
 	a.hostOpen = false
 	a.hostModal.clearSecrets()
+	a.closeQuickJumpModal()
+	a.cancelRouteDiagnostics()
 	a.hostLabels.open = false
 	a.closeHostImport()
 	a.closeSSHKeyEditor()

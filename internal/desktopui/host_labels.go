@@ -60,15 +60,10 @@ func labelPicker(c *ui.Context, selected *int64, defaults, labels []store.HostLa
 
 func (a *App) renderInventoryFilters(c *ui.Context) {
 	hasFilter := a.groupFilter != 0 || a.tagFilter != 0 || strings.TrimSpace(a.hostQuery) != ""
-	ui.Row(c).Padding(2, 12, 6, 12).Gap(5).AlignItems(ui.Center).Children(func() {
-		if len(a.hostGroups) > 0 {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				defaults := []store.HostLabel{{Name: "所有分组"}, {ID: ungroupedHostFilter, Name: "未分组"}}
-				if labelPicker(c.Key("group-filter"), &a.groupFilter, defaults, a.hostGroups) {
-					a.touchActivity()
-				}
-			})
-		}
+	if len(a.hostTags) == 0 && !hasFilter {
+		return
+	}
+	ui.Row(c).Padding(2, 12, 4, 12).Gap(5).AlignItems(ui.Center).Children(func() {
 		if len(a.hostTags) > 0 {
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
 				if labelPicker(c.Key("tag-filter"), &a.tagFilter, []store.HostLabel{{Name: "所有标签"}}, a.hostTags) {
@@ -77,21 +72,12 @@ func (a *App) renderInventoryFilters(c *ui.Context) {
 			})
 		}
 		if hasFilter {
-			if subtleButton(c, "清除", 4, 8).Clicked() {
+			if subtleButton(c, "清除筛选", 4, 8).Clicked() {
 				a.touchActivity()
 				a.groupFilter = 0
 				a.tagFilter = 0
 				a.hostQuery = ""
 			}
-		}
-		manageBtnLabel := "⚙"
-		if len(a.hostGroups) == 0 && len(a.hostTags) == 0 {
-			manageBtnLabel = "管理分组和标签"
-		}
-		if subtleButton(c, manageBtnLabel, 4, 9).Label("管理分组和标签").Clicked() {
-			a.touchActivity()
-			a.closeSiblingModals()
-			a.hostLabels = hostLabelDialog{open: true}
 		}
 	})
 }

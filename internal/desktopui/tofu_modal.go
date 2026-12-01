@@ -92,20 +92,32 @@ func (a *App) confirmActiveTofu() {
 	a.tofuBusy = true
 	a.tofuErr = ""
 
-	if err := a.store.UpsertKnownHost(&store.KnownHost{
-		HostID:          item.endpoint.ID,
-		Address:         item.endpoint.Address,
-		Port:            item.endpoint.Port,
-		KeyType:         item.keyType,
-		Fingerprint:     item.fingerprint,
-		PublicKeyBase64: item.publicKeyB64,
-	}); err != nil {
-		a.tofuBusy = false
-		a.tofuErr = "保存信任指纹失败: " + err.Error()
-		return
+	if item.endpoint.ID == 0 && tab.ephemeral {
+		tab.ephemeralTrust = &store.KnownHost{
+			HostID:          0,
+			Address:         item.endpoint.Address,
+			Port:            item.endpoint.Port,
+			KeyType:         item.keyType,
+			Fingerprint:     item.fingerprint,
+			PublicKeyBase64: item.publicKeyB64,
+		}
+		a.store.AddAuditLog(0, item.endpoint.Name, "TOFU_TRUST", "INFO", "desktop-local", "临时信任主机公钥指纹: "+item.fingerprint)
+	} else {
+		if err := a.store.UpsertKnownHost(&store.KnownHost{
+			HostID:          item.endpoint.ID,
+			Address:         item.endpoint.Address,
+			Port:            item.endpoint.Port,
+			KeyType:         item.keyType,
+			Fingerprint:     item.fingerprint,
+			PublicKeyBase64: item.publicKeyB64,
+		}); err != nil {
+			a.tofuBusy = false
+			a.tofuErr = "保存信任指纹失败: " + err.Error()
+			return
+		}
+		a.store.AddAuditLog(item.endpoint.ID, item.endpoint.Name, "TOFU_TRUST", "INFO", "desktop-local", "已信任主机公钥指纹: "+item.fingerprint)
+		_ = a.loadHosts()
 	}
-	a.store.AddAuditLog(item.endpoint.ID, item.endpoint.Name, "TOFU_TRUST", "INFO", "desktop-local", "已信任主机公钥指纹: "+item.fingerprint)
-	_ = a.loadHosts()
 
 	a.dismissActiveTofu()
 	if tab != nil && !tab.closing {
@@ -114,11 +126,17 @@ func (a *App) confirmActiveTofu() {
 }
 
 func (a *App) currentTrustEndpoint(tab *SessionTab, endpoint sshproxy.HostEndpoint) bool {
-	target, err := a.store.GetHost(tab.host.ID)
-	if err != nil {
-		return false
+	var target store.Host
+	if tab.ephemeral {
+		target = tab.host
+	} else {
+		saved, err := a.store.GetHost(tab.host.ID)
+		if err != nil {
+			return false
+		}
+		target = *saved
 	}
-	route, err := a.store.ResolveRoute(context.Background(), *target)
+	route, err := a.store.ResolveRoute(context.Background(), target)
 	if err != nil {
 		return false
 	}

@@ -1,13 +1,24 @@
 package desktopui
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
 )
+
+type routeDiagState struct {
+	open    bool
+	running bool
+	cancel  context.CancelFunc
+	result  sshproxy.RouteDiagResult
+}
 
 func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 	var choices []store.HostLabel
@@ -46,11 +57,188 @@ func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 			if removeIdx >= 0 && removeIdx < len(form.jumpIDs) {
 				form.jumpIDs = slices.Delete(form.jumpIDs, removeIdx, removeIdx+1)
 			}
-			if len(choices) > 0 && labelPicker(c.Key("host-add-jump"), &form.addJumpID, []store.HostLabel{{Name: "添加已保存的跳板"}}, choices) && form.addJumpID != 0 {
-				form.jumpIDs = append(form.jumpIDs, form.addJumpID)
-				form.addJumpID = 0
-				form.confirmDirect = false
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if len(choices) > 0 {
+					ui.Box(c).Grow(1).Children(func() {
+						if labelPicker(c.Key("host-add-jump"), &form.addJumpID, []store.HostLabel{{Name: "添加已保存的跳板"}}, choices) && form.addJumpID != 0 {
+							form.jumpIDs = append(form.jumpIDs, form.addJumpID)
+							form.addJumpID = 0
+							form.confirmDirect = false
+						}
+					})
+				}
+				if len(form.jumpIDs) > 0 {
+					if subtleButton(c.Key("btn-diag-route"), "测试跳板链路", 4, 10).Clicked() {
+						a.startRouteDiagnostics(form)
+					}
+				}
+			})
+		})
+	})
+}
+
+func (a *App) buildDiagCandidateHost(f *hostFormState) (*store.Host, error) {
+	addr := strings.TrimSpace(f.address)
+	user := strings.TrimSpace(f.username)
+	name := strings.TrimSpace(f.name)
+	if name == "" {
+		name = addr
+	}
+	if addr == "" || user == "" {
+		return nil, fmt.Errorf("请先在「连接与认证」中填写主机地址和用户名")
+	}
+	port := 22
+	if raw := strings.TrimSpace(f.port); raw != "" {
+		p, err := strconv.Atoi(raw)
+		if err != nil || p <= 0 || p > 65535 {
+			return nil, fmt.Errorf("端口必须为 1 到 65535 之间的整数")
+		}
+		port = p
+	}
+	var h store.Host
+	if f.editingID != 0 {
+		if existing, err := a.store.GetHost(f.editingID); err == nil && existing != nil {
+			h = *existing
+		}
+	}
+	h.Name = name
+	h.Address = addr
+	h.Port = port
+	h.Username = user
+	h.AuthType = f.authType
+	h.SSHKeyID = f.sshKeyID
+	h.AgentProvider = f.agentProvider
+	h.AgentPipe = strings.TrimSpace(f.agentPipe)
+	h.JumpIDs = append([]int64(nil), f.jumpIDs...)
+	h.ProxyKind = f.proxyKind
+	h.ProxyAddress = strings.TrimSpace(f.proxyAddress)
+	h.RouteMode = f.routeMode
+	if h.RouteMode == "" {
+		h.RouteMode = store.RouteTCPJump
+	}
+	h.ProxyCmdBin = strings.TrimSpace(f.proxyCmdBin)
+	h.ProxyCmdArgs = parseProxyArgsLines(f.proxyCmdArgsText)
+	h.RoutePending = false
+	return &h, nil
+}
+
+func (a *App) startRouteDiagnostics(f *hostFormState) {
+	a.touchActivity()
+	candidate, err := a.buildDiagCandidateHost(f)
+	if err != nil {
+		f.errMsg = err.Error()
+		return
+	}
+	a.cancelRouteDiagnostics()
+	ctx, cancel := context.WithCancel(context.Background())
+	state := &routeDiagState{
+		open:    true,
+		running: true,
+		cancel:  cancel,
+		result: sshproxy.RouteDiagResult{
+			Summary: "正在逐跳检测 DNS / TCP / SSH 握手 / TOFU / direct-tcpip 转发能力...",
+		},
+	}
+	a.routeDiag = state
+
+	go func() {
+		res := sshproxy.DiagnoseRoute(ctx, sshproxy.BridgeConfig{
+			Store:    a.store,
+			Vault:    a.vault,
+			Host:     candidate,
+			DialConn: a.dialConnFn,
+		}, func(partial sshproxy.RouteDiagResult) {
+			a.runUI(func() {
+				if a.routeDiag == state {
+					state.result = partial
+				}
+			})
+		})
+		a.runUI(func() {
+			if a.routeDiag == state {
+				state.running = false
+				state.result = res
+			}
+		})
+	}()
+}
+
+func (a *App) cancelRouteDiagnostics() {
+	if a.routeDiag != nil {
+		if a.routeDiag.cancel != nil {
+			a.routeDiag.cancel()
+		}
+		a.routeDiag = nil
+	}
+}
+
+func (a *App) renderRouteDiagModal(c *ui.Context) {
+	if a.routeDiag == nil || !a.routeDiag.open {
+		return
+	}
+	st := a.routeDiag
+	m := ui.DialogBase(c, &st.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 560)
+		panel.MaxHeight(560)
+
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "逐跳链路诊断").FontSize(16).Bold().TextColor(colTextPrimary)
+			if subtleButton(c, "×", 3, 9).Clicked() {
+				a.cancelRouteDiagnostics()
+			}
+		})
+
+		ui.Text(c, st.result.Summary).FontSize(12).TextColor(colTextSecondary)
+
+		ui.Scroll(c.Key("route-diag-scroll")).Shrink(1).Gap(8).Children(func() {
+			for _, hop := range st.result.Hops {
+				border := colBorder
+				if hop.Error != "" {
+					border = colDangerBorder
+				}
+				ui.Column(c.Key(hop.HopIndex)).Padding(10).Radius(8).Background(colCardBg).Border(1, border).Gap(4).Children(func() {
+					ui.Text(c, fmt.Sprintf("第 %d 跳 · %s (%s)", hop.HopIndex+1, hop.HostName, hop.Endpoint)).
+						FontSize(12).Bold().TextColor(colTextPrimary)
+					ui.Text(c, fmt.Sprintf("DNS: %s  |  TCP: %s  |  握手: %s  |  TOFU: %s  |  转发: %s",
+						hop.DNSStatus, hop.TCPStatus, hop.HandshakeStatus, hop.TOFUStatus, hop.ForwardStatus)).
+						FontSize(11).TextColor(colTextMuted)
+					if hop.Error != "" {
+						ui.Text(c, hop.Error).FontSize(11).TextColor(colDanger)
+					}
+				})
+			}
+		})
+
+		if st.result.TCPForwardingDenied {
+			ui.Box(c).Padding(10).Radius(8).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, fmt.Sprintf("检测到跳板机「%s」禁用了 TCP 转发（administratively prohibited）。", st.result.DeniedHopName)).
+						FontSize(12).TextColor(colWarn)
+					if glowPrimaryButton(c.Key("btn-switch-pty-jump"), "一键切换至交互式 PTY 跳板模式", 5, 12).Clicked() {
+						a.hostModal.routeMode = store.RoutePTYJump
+						if strings.TrimSpace(a.hostModal.ptyStepsJSON) == "" {
+							a.hostModal.applyPTYTemplate(sshproxy.PTYTemplateJumpServerDirect)
+						}
+						a.hostModal.activeTab = 1
+						a.cancelRouteDiagnostics()
+						a.pushToast("已切换至交互式 PTY 跳板模式", "请确认模板或 Expect/Send 步骤后保存", "info")
+					}
+				})
+			})
+		}
+
+		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			closeLabel := "关闭"
+			if st.running {
+				closeLabel = "取消诊断"
+			}
+			if subtleButton(c, closeLabel, 6, 14).Clicked() {
+				a.cancelRouteDiagnostics()
 			}
 		})
 	})
+
+	if m.Dismissed() {
+		a.cancelRouteDiagnostics()
+	}
 }

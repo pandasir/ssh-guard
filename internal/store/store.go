@@ -41,6 +41,21 @@ const (
 	ProxySOCKS5 ProxyKind = "socks5"
 )
 
+type RouteMode string
+
+const (
+	RouteTCPJump      RouteMode = "tcp_jump"
+	RoutePTYJump      RouteMode = "pty_jump"
+	RouteProxyCommand RouteMode = "proxy_command"
+)
+
+func normalizeRouteMode(mode RouteMode) RouteMode {
+	if mode == "" {
+		return RouteTCPJump
+	}
+	return mode
+}
+
 // Host represents a managed SSH target server.
 // Secrets are stored strictly as envelope-encrypted strings.
 type Host struct {
@@ -63,17 +78,29 @@ type Host struct {
 	ProxyKind           ProxyKind     `json:"proxy_kind,omitempty"`
 	ProxyAddress        string        `json:"proxy_address,omitempty"`
 	KeepAliveSeconds    int           `json:"keep_alive_seconds,omitempty"`
+	RouteMode           RouteMode     `json:"route_mode,omitempty"`
+	IsBastion           bool          `json:"is_bastion,omitempty"`
+	ForwardAgent        bool          `json:"forward_agent,omitempty"`
+	PTYJumpConfig       string        `json:"pty_jump_config,omitempty"`
+	ProxyCmdBin         string        `json:"proxy_cmd_bin,omitempty"`
+	ProxyCmdArgs        []string      `json:"proxy_cmd_args,omitempty"`
 	KnownHostFP         string        `json:"known_host_fp,omitempty"`
 	HasSecret           bool          `json:"has_secret"`
 	HasPassphrase       bool          `json:"has_passphrase"`
+	HasPTYSecret        bool          `json:"has_pty_secret,omitempty"`
+	HasPTYTOTP          bool          `json:"has_pty_totp,omitempty"`
 	CreatedAt           time.Time     `json:"created_at"`
 	UpdatedAt           time.Time     `json:"updated_at"`
 
 	// Encrypted secret fields (never serialized to JSON responses)
-	EncSecretDEK  string `json:"-"`
-	EncSecretData string `json:"-"`
-	EncPassDEK    string `json:"-"`
-	EncPassData   string `json:"-"`
+	EncSecretDEK     string `json:"-"`
+	EncSecretData    string `json:"-"`
+	EncPassDEK       string `json:"-"`
+	EncPassData      string `json:"-"`
+	EncPTYSecretDEK  string `json:"-"`
+	EncPTYSecretData string `json:"-"`
+	EncPTYTOTPDEK    string `json:"-"`
+	EncPTYTOTPData   string `json:"-"`
 }
 
 type KnownHost struct {
@@ -246,13 +273,15 @@ const hostRelationsColumns = `
 	COALESCE(h.group_id, 0), (SELECT json_group_array(tag_id) FROM host_tags WHERE host_id = h.id),
 	COALESCE(h.ssh_key_id, 0), h.route_pending,
 	(SELECT json_group_array(jump_id ORDER BY position) FROM host_jumps WHERE host_id = h.id),
-	h.agent_provider, h.agent_pipe, h.keyboard_interactive, h.proxy_kind, h.proxy_address, h.keep_alive_seconds
+	h.agent_provider, h.agent_pipe, h.keyboard_interactive, h.proxy_kind, h.proxy_address, h.keep_alive_seconds,
+	h.route_mode, h.is_bastion, h.forward_agent, h.pty_jump_config, h.proxy_cmd_bin, h.proxy_cmd_args
 `
 
 func (s *Store) ListHosts() ([]Host, error) {
 	rows, err := s.db.Query(`
 		SELECT h.id, h.name, h.address, h.port, h.username, h.auth_type,
-		       h.enc_secret_data, h.enc_pass_data, h.guard_enabled, h.notes,
+		       h.enc_secret_data, h.enc_pass_data, h.enc_pty_secret_data, h.enc_pty_totp_data,
+		       h.guard_enabled, h.notes,
 		       h.created_at, h.updated_at, COALESCE(k.fingerprint, ''), ` + hostRelationsColumns + `
 		FROM hosts h
 		LEFT JOIN known_hosts k ON k.host_id = h.id
@@ -266,22 +295,29 @@ func (s *Store) ListHosts() ([]Host, error) {
 	var hosts []Host
 	for rows.Next() {
 		var h Host
-		var secData, passData, tags, jumps string
-		var guardInt int
+		var secData, passData, ptySecData, ptyTOTPData, tags, jumps, proxyArgs string
+		var guardInt, bastionInt, fwdAgentInt int
 		if err := rows.Scan(
 			&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
-			&secData, &passData, &guardInt, &h.Notes,
+			&secData, &passData, &ptySecData, &ptyTOTPData,
+			&guardInt, &h.Notes,
 			&h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 			&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
+			&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs,
 		); err != nil {
 			return nil, err
 		}
-		if err := h.scanRelations(tags, jumps); err != nil {
+		if err := h.scanRelations(tags, jumps, proxyArgs); err != nil {
 			return nil, err
 		}
+		h.RouteMode = normalizeRouteMode(h.RouteMode)
 		h.GuardEnabled = guardInt != 0
+		h.IsBastion = bastionInt != 0
+		h.ForwardAgent = fwdAgentInt != 0
 		h.HasSecret = secData != ""
 		h.HasPassphrase = passData != ""
+		h.HasPTYSecret = ptySecData != ""
+		h.HasPTYTOTP = ptyTOTPData != ""
 		hosts = append(hosts, h)
 	}
 	if hosts == nil {
@@ -301,19 +337,22 @@ func readHost(db interface{ QueryRow(string, ...any) *sql.Row }, id int64) (*Hos
 const hostFullQuery = `
 	SELECT h.id, h.name, h.address, h.port, h.username, h.auth_type,
 	       h.enc_secret_dek, h.enc_secret_data, h.enc_pass_dek, h.enc_pass_data,
+	       h.enc_pty_secret_dek, h.enc_pty_secret_data, h.enc_pty_totp_dek, h.enc_pty_totp_data,
 	       h.guard_enabled, h.notes, h.created_at, h.updated_at, COALESCE(k.fingerprint, ''), ` + hostRelationsColumns + `
 	FROM hosts h LEFT JOIN known_hosts k ON k.host_id = h.id
 `
 
 func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 	var h Host
-	var guardInt int
-	var tags, jumps string
+	var guardInt, bastionInt, fwdAgentInt int
+	var tags, jumps, proxyArgs string
 	err := row.Scan(
 		&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
 		&h.EncSecretDEK, &h.EncSecretData, &h.EncPassDEK, &h.EncPassData,
+		&h.EncPTYSecretDEK, &h.EncPTYSecretData, &h.EncPTYTOTPDEK, &h.EncPTYTOTPData,
 		&guardInt, &h.Notes, &h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 		&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
+		&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -321,23 +360,44 @@ func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := h.scanRelations(tags, jumps); err != nil {
+	if err := h.scanRelations(tags, jumps, proxyArgs); err != nil {
 		return nil, err
 	}
+	h.RouteMode = normalizeRouteMode(h.RouteMode)
 	h.GuardEnabled = guardInt != 0
+	h.IsBastion = bastionInt != 0
+	h.ForwardAgent = fwdAgentInt != 0
 	h.HasSecret = h.EncSecretData != ""
 	h.HasPassphrase = h.EncPassData != ""
+	h.HasPTYSecret = h.EncPTYSecretData != ""
+	h.HasPTYTOTP = h.EncPTYTOTPData != ""
 	return &h, nil
 }
 
-func (h *Host) scanRelations(tags, jumps string) error {
+func (h *Host) scanRelations(tags, jumps, proxyArgs string) error {
 	if err := json.Unmarshal([]byte(tags), &h.TagIDs); err != nil {
 		return fmt.Errorf("read tags for host %d: %w", h.ID, err)
 	}
 	if err := json.Unmarshal([]byte(jumps), &h.JumpIDs); err != nil {
 		return fmt.Errorf("read jumps for host %d: %w", h.ID, err)
 	}
+	if proxyArgs != "" && proxyArgs != "[]" {
+		if err := json.Unmarshal([]byte(proxyArgs), &h.ProxyCmdArgs); err != nil {
+			return fmt.Errorf("read proxy_cmd_args for host %d: %w", h.ID, err)
+		}
+	}
 	return nil
+}
+
+func encodeProxyCmdArgs(args []string) (string, error) {
+	if len(args) == 0 {
+		return "[]", nil
+	}
+	b, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func (s *Store) CreateHost(h *Host) (int64, error) {
@@ -365,18 +425,29 @@ func createHost(tx *sql.Tx, h *Host) (int64, error) {
 }
 
 func insertHost(tx *sql.Tx, h *Host, id int64, createdAt, updatedAt any) (int64, error) {
+	proxyArgsJSON, err := encodeProxyCmdArgs(h.ProxyCmdArgs)
+	if err != nil {
+		return 0, err
+	}
 	res, err := tx.Exec(`
 		INSERT INTO hosts (
 			id, name, address, port, username, auth_type,
 			enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data,
+			enc_pty_secret_dek, enc_pty_secret_data, enc_pty_totp_dek, enc_pty_totp_data,
 			guard_enabled, notes, group_id, ssh_key_id, route_pending, agent_provider, agent_pipe,
-			keyboard_interactive, proxy_kind, proxy_address, keep_alive_seconds, created_at, updated_at
-		) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?,
+			keyboard_interactive, proxy_kind, proxy_address, keep_alive_seconds,
+			route_mode, is_bastion, forward_agent, pty_jump_config, proxy_cmd_bin, proxy_cmd_args,
+			created_at, updated_at
+		) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
 			COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
 	`, id, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
+		h.EncPTYSecretDEK, h.EncPTYSecretData, h.EncPTYTOTPDEK, h.EncPTYTOTPData,
 		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
-		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds, createdAt, updatedAt,
+		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
+		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig, h.ProxyCmdBin, proxyArgsJSON,
+		createdAt, updatedAt,
 	)
 	if err != nil {
 		return 0, err
@@ -385,6 +456,10 @@ func insertHost(tx *sql.Tx, h *Host, id int64, createdAt, updatedAt any) (int64,
 }
 
 func (s *Store) UpdateHost(h *Host) error {
+	proxyArgsJSON, err := encodeProxyCmdArgs(h.ProxyCmdArgs)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -394,14 +469,21 @@ func (s *Store) UpdateHost(h *Host) error {
 		UPDATE hosts
 		SET name = ?, address = ?, port = ?, username = ?, auth_type = ?,
 		    enc_secret_dek = ?, enc_secret_data = ?, enc_pass_dek = ?, enc_pass_data = ?,
+		    enc_pty_secret_dek = ?, enc_pty_secret_data = ?, enc_pty_totp_dek = ?, enc_pty_totp_data = ?,
 		    guard_enabled = ?, notes = ?, group_id = NULLIF(?, 0), ssh_key_id = NULLIF(?, 0),
 		    route_pending = ?, agent_provider = ?, agent_pipe = ?, keyboard_interactive = ?,
-		    proxy_kind = ?, proxy_address = ?, keep_alive_seconds = ?, updated_at = CURRENT_TIMESTAMP
+		    proxy_kind = ?, proxy_address = ?, keep_alive_seconds = ?,
+		    route_mode = ?, is_bastion = ?, forward_agent = ?, pty_jump_config = ?,
+		    proxy_cmd_bin = ?, proxy_cmd_args = ?,
+		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
+		h.EncPTYSecretDEK, h.EncPTYSecretData, h.EncPTYTOTPDEK, h.EncPTYTOTPData,
 		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
-		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds, h.ID,
+		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
+		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig,
+		h.ProxyCmdBin, proxyArgsJSON, h.ID,
 	)
 	if err != nil {
 		return err

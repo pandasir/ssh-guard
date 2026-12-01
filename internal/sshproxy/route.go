@@ -15,30 +15,90 @@ import (
 
 type transportDialer func(context.Context, string) (net.Conn, error)
 
-func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, error) {
+func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, func(), error) {
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	return connectSSHHosts(ctx, cfg, hosts, true, false)
+}
+
+func connectPTYJumpRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, func(), error) {
+	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(hosts) < 2 {
+		return nil, nil, nil, fmt.Errorf("%s：交互式 PTY 跳板模式至少需要配置一台跳板机", cfg.Host.Name)
+	}
+	return connectSSHHosts(ctx, cfg, hosts[:len(hosts)-1], true, true)
+}
+
+func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, poolIntermediate, poolLast bool) ([]HostEndpoint, []*ssh.Client, func(), error) {
 	var clients []*ssh.Client
 	var endpoints []HostEndpoint
-	dial, err := upstreamTransport(cfg.Host.ProxyKind, cfg.Host.ProxyAddress, cfg.DialConn)
-	if err != nil {
-		return nil, nil, err
+	var releases []func()
+	releaseAll := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			if releases[i] != nil {
+				releases[i]()
+			}
+		}
 	}
-	for _, host := range hosts {
-		client, err := connectSSHEndpoint(ctx, cfg, host, dial)
+	var dial transportDialer
+	var err error
+	if len(hosts) > 0 && hosts[0].RouteMode == store.RouteProxyCommand {
+		first := hosts[0]
+		dial = func(dialCtx context.Context, _ string) (net.Conn, error) {
+			return dialProxyCommand(dialCtx, first)
+		}
+	} else {
+		dial, err = upstreamTransport(cfg.Host.ProxyKind, cfg.Host.ProxyAddress, cfg.DialConn)
 		if err != nil {
-			closeSSHRoute(clients)
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+	}
+	for i, host := range hosts {
+		isJump := i < len(hosts)-1
+		shouldPool := (isJump && poolIntermediate) || (!isJump && poolLast)
+		var (
+			client  *ssh.Client
+			release func()
+			reused  bool
+		)
+		if shouldPool && cfg.JumpPool != nil && host.ID != 0 {
+			key := JumpPoolKey{
+				HostID:    host.ID,
+				RouteHash: BuildJumpRouteHash(hosts[:i+1]),
+			}
+			curHost := host
+			curDial := dial
+			client, release, reused, err = cfg.JumpPool.Acquire(ctx, key, func(dialCtx context.Context) (*ssh.Client, error) {
+				return connectSSHEndpoint(dialCtx, cfg, curHost, curDial)
+			})
+			if err == nil && reused && cfg.OnStatus != nil {
+				cfg.OnStatus(fmt.Sprintf("已复用跳板连接 %s (%s)", curHost.Name, hostEndpoint(curHost)))
+			}
+		} else {
+			client, err = connectSSHEndpoint(ctx, cfg, host, dial)
+			if err == nil {
+				c := client
+				release = func() { _ = c.Close() }
+			}
+		}
+		if err != nil {
+			releaseAll()
+			return nil, nil, nil, err
 		}
 		clients = append(clients, client)
 		endpoints = append(endpoints, hostEndpoint(host))
+		releases = append(releases, release)
+		hopClient := client
 		dial = func(ctx context.Context, addr string) (net.Conn, error) {
-			return client.DialContext(ctx, "tcp", addr)
+			return hopClient.DialContext(ctx, "tcp", addr)
 		}
 	}
-	return endpoints, clients, nil
+	return endpoints, clients, releaseAll, nil
 }
 
 func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, dial transportDialer) (*ssh.Client, error) {
@@ -55,7 +115,7 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 	}
 	handshakeCtx, stopHandshake := context.WithTimeout(ctx, timeout)
 	defer stopHandshake()
-	methods, cleanup, err := buildAuthMethods(handshakeCtx, cfg.Store, cfg.Vault, &host, cfg.OnChallenge)
+	methods, cleanup, err := buildAuthMethodsWithEphemeral(handshakeCtx, cfg.Store, cfg.Vault, &host, cfg.OnChallenge, cfg.EphemeralPassword)
 	if err != nil {
 		return nil, fmt.Errorf("%s (%s)：准备认证失败：%w", endpoint.Name, endpoint, err)
 	}
@@ -63,7 +123,7 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 	sshConfig := &ssh.ClientConfig{
 		User:            host.Username,
 		Auth:            methods,
-		HostKeyCallback: NewStrictHostKeyCallback(cfg.Store, host),
+		HostKeyCallback: newStrictHostKeyCallbackWithEphemeral(cfg.Store, host, cfg.EphemeralTrust),
 		Timeout:         sshDialTimeout,
 	}
 	if cfg.OnStatus != nil {

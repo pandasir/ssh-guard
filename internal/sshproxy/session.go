@@ -11,6 +11,7 @@ import (
 	"net"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ssh-guard/internal/crypto"
@@ -105,6 +106,14 @@ type BridgeConfig struct {
 	OnGuardBlock func(ruleName, cmd string)
 	OnChallenge  ChallengeHandler
 
+	// Optional in-memory jump host connection pool for 2FA jump reuse.
+	JumpPool *JumpPool
+
+	// Optional ephemeral ad-hoc quick-jump credentials (only for unsaved host.ID == 0).
+	// EphemeralPassword is zeroized immediately after handshake completion.
+	EphemeralPassword []byte
+	EphemeralTrust    *store.KnownHost
+
 	// Optional custom dialer (used by tests to run full SSH over net.Pipe without TCP sockets).
 	DialConn func(ctx context.Context, addr string) (net.Conn, error)
 }
@@ -121,6 +130,9 @@ type LiveSession struct {
 	client       *ssh.Client
 	routeClients []*ssh.Client
 	routeHosts   []HostEndpoint
+	releaseRoute func()
+	cleanupAgent func()
+	jumpPool     *JumpPool
 	session      *ssh.Session
 	stdin        io.WriteCloser
 
@@ -128,8 +140,15 @@ type LiveSession struct {
 	guard        *CommandGuard
 	onGuardBlock func(ruleName, cmd string)
 
-	recorder *CastRecorder
-	out      *memStream
+	recorder          *CastRecorder
+	recordingActive   atomic.Bool
+	guardActive       atomic.Bool
+	ptyJumpMode       bool
+	ptyManualTakeover atomic.Bool
+	ptyTapMu          sync.Mutex
+	ptyTap            chan []byte
+	ptyAutoCancel     context.CancelFunc
+	out               *memStream
 
 	done          chan struct{}
 	closeOnce     sync.Once
@@ -176,20 +195,40 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		rows = defaultRows
 	}
 
+	isPTYJump := cfg.Host.RouteMode == store.RoutePTYJump
+	var ptyCfg PTYJumpConfig
+	if isPTYJump {
+		var err error
+		ptyCfg, err = ParsePTYJumpConfig(cfg.Host.PTYJumpConfig)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	targetAddr := hostEndpoint(*cfg.Host).String()
-	route, clients, err := connectSSHRoute(ctx, cfg)
+	var (
+		route        []HostEndpoint
+		clients      []*ssh.Client
+		releaseRoute func()
+		err          error
+	)
+	if isPTYJump {
+		route, clients, releaseRoute, err = connectPTYJumpRoute(ctx, cfg)
+	} else {
+		route, clients, releaseRoute, err = connectSSHRoute(ctx, cfg)
+	}
 	if err != nil {
 		return nil, err
 	}
 	client := clients[len(clients)-1]
 	setupCtx, cancelSetup := context.WithTimeout(ctx, sshDialTimeout)
 	defer cancelSetup()
-	stopSetup := context.AfterFunc(setupCtx, func() { closeSSHRoute(clients) })
+	stopSetup := context.AfterFunc(setupCtx, func() { releaseRoute() })
 	defer stopSetup()
 	transferred := false
 	defer func() {
 		if !transferred {
-			closeSSHRoute(clients)
+			releaseRoute()
 		}
 	}()
 
@@ -225,11 +264,26 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		return nil, fmt.Errorf("绑定 Stderr 失败: %w", err)
 	}
 
+	var cleanupAgent func()
+	if cfg.Host.ForwardAgent {
+		cleanupAgent, err = attachAgentForwarding(setupCtx, client, session, cfg.Host)
+		if err != nil {
+			_ = session.Close()
+			return nil, err
+		}
+	}
+
 	if err := session.Shell(); err != nil {
+		if cleanupAgent != nil {
+			cleanupAgent()
+		}
 		_ = session.Close()
 		return nil, fmt.Errorf("启动远程 Shell 失败: %w", err)
 	}
 	if !stopSetup() || setupCtx.Err() != nil {
+		if cleanupAgent != nil {
+			cleanupAgent()
+		}
 		return nil, setupCtx.Err()
 	}
 
@@ -251,6 +305,9 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		}
 	}
 	cfg.Store.AddAuditLog(cfg.Host.ID, cfg.Host.Name, "CONNECT", "INFO", cfg.ClientIP, fmt.Sprintf("建立 SSH 会话 (session=%s)", sessionID))
+	if cfg.Host.ForwardAgent {
+		cfg.Store.AddAuditLog(cfg.Host.ID, cfg.Host.Name, "AGENT_FWD", "WARN", cfg.ClientIP, fmt.Sprintf("已启用显式 SSH Agent Forwarding (session=%s)", sessionID))
+	}
 
 	ls := &LiveSession{
 		sessionID:     sessionID,
@@ -260,14 +317,24 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		client:        client,
 		routeClients:  clients,
 		routeHosts:    route,
+		releaseRoute:  releaseRoute,
+		cleanupAgent:  cleanupAgent,
+		jumpPool:      cfg.JumpPool,
 		session:       session,
 		stdin:         stdin,
 		guard:         NewCommandGuard(cfg.Host.GuardEnabled),
 		onGuardBlock:  cfg.OnGuardBlock,
 		recorder:      recorder,
+		ptyJumpMode:   isPTYJump,
 		out:           newMemStream(),
 		done:          make(chan struct{}),
 		transportDone: make(chan struct{}),
+	}
+	if !isPTYJump {
+		ls.recordingActive.Store(true)
+		ls.guardActive.Store(true)
+	} else {
+		ls.ptyTap = make(chan []byte, 64)
 	}
 	transferred = true
 
@@ -281,10 +348,13 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 			if n > 0 {
 				slice := buf[:n]
 				if observe {
-					// Track alternate-screen switches (vim/less/top) for the guard.
-					ls.guard.ObserveOutput(slice)
+					ls.feedPTYTappedOutput(slice)
+					if ls.guardActive.Load() {
+						// Track alternate-screen switches (vim/less/top) for the guard.
+						ls.guard.ObserveOutput(slice)
+					}
 				}
-				if ls.recorder != nil {
+				if ls.recorder != nil && ls.recordingActive.Load() {
 					ls.recorder.RecordOutput(slice)
 				}
 				if _, werr := ls.out.Write(slice); werr != nil {
@@ -299,6 +369,35 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	pumpWG.Add(2)
 	go pumpOutput(stdout, true)
 	go pumpOutput(stderr, false)
+
+	if isPTYJump {
+		autoCtx, autoCancel := context.WithCancel(context.Background())
+		ls.ptyAutoCancel = autoCancel
+		tap := ls.ptyTap
+		go func() {
+			defer autoCancel()
+			if cfg.OnStatus != nil {
+				cfg.OnStatus("正在执行 PTY 堡垒机自动登录（已暂停录像以保护凭据）...")
+			}
+			autoErr := runPTYJumpAutoLogin(autoCtx, ptyCfg, cfg.Host, cfg.Vault, stdin, tap, nil)
+			ls.detachPTYTappedOutput()
+			if ls.ptyManualTakeover.Load() {
+				if cfg.OnStatus != nil {
+					cfg.OnStatus("已切换为人工操作")
+				}
+			} else if autoErr != nil && autoCtx.Err() == nil {
+				notice := fmt.Sprintf("\r\n\x1b[1;33m[SSH-Guard] PTY 自动登录未完成（%v），已安全回退为人工接管\x1b[0m\r\n", autoErr)
+				_, _ = ls.out.Write([]byte(notice))
+				if cfg.OnStatus != nil {
+					cfg.OnStatus("PTY 自动登录未完成，已安全回退为人工接管")
+				}
+			} else if autoErr == nil && cfg.OnStatus != nil {
+				cfg.OnStatus("PTY 跳板自动登录完成")
+			}
+			ls.guardActive.Store(true)
+			ls.recordingActive.Store(true)
+		}()
+	}
 
 	// Wait until remote shell exits and output pipes drain, then close cleanly.
 	go func() {
@@ -382,6 +481,41 @@ func (s *LiveSession) Read(p []byte) (int, error) {
 	return s.out.Read(p)
 }
 
+// IsPTYJump reports whether this session uses interactive PTY bastion routing.
+func (s *LiveSession) IsPTYJump() bool {
+	return s.ptyJumpMode
+}
+
+func (s *LiveSession) feedPTYTappedOutput(slice []byte) {
+	s.ptyTapMu.Lock()
+	tap := s.ptyTap
+	s.ptyTapMu.Unlock()
+	if tap == nil {
+		return
+	}
+	cp := make([]byte, len(slice))
+	copy(cp, slice)
+	select {
+	case tap <- cp:
+	default:
+		// Drop oldest chunk if auto-login consumer is temporarily behind.
+		select {
+		case <-tap:
+		default:
+		}
+		select {
+		case tap <- cp:
+		default:
+		}
+	}
+}
+
+func (s *LiveSession) detachPTYTappedOutput() {
+	s.ptyTapMu.Lock()
+	s.ptyTap = nil
+	s.ptyTapMu.Unlock()
+}
+
 // Write inspects interactive input through CommandGuard before forwarding to remote stdin.
 func (s *LiveSession) Write(p []byte) (int, error) {
 	if len(p) == 0 {
@@ -396,31 +530,43 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 	default:
 	}
 
-	if res := s.guard.Feed(p); res.Blocked {
-		ruleName, cmd := res.Rule, res.Command
-		// Forward any complete, safe commands that preceded the blocked one in
-		// this chunk (e.g. multi-line paste), then cancel the pending line.
-		if res.Forward > 0 {
-			if _, err := s.stdin.Write(p[:res.Forward]); err != nil {
-				return 0, err
+	if s.ptyJumpMode && !s.guardActive.Load() {
+		s.ptyManualTakeover.Store(true)
+		if s.ptyAutoCancel != nil {
+			s.ptyAutoCancel()
+		}
+		s.detachPTYTappedOutput()
+		s.guardActive.Store(true)
+		s.recordingActive.Store(true)
+	}
+
+	if s.guardActive.Load() {
+		if res := s.guard.Feed(p); res.Blocked {
+			ruleName, cmd := res.Rule, res.Command
+			// Forward any complete, safe commands that preceded the blocked one in
+			// this chunk (e.g. multi-line paste), then cancel the pending line.
+			if res.Forward > 0 {
+				if _, err := s.stdin.Write(p[:res.Forward]); err != nil {
+					return 0, err
+				}
 			}
+			_, _ = s.stdin.Write([]byte{0x03})
+			if s.store != nil && s.host != nil {
+				s.store.AddAuditLog(
+					s.host.ID, s.host.Name, "BLOCKED_CMD", "WARN", s.clientIP,
+					fmt.Sprintf("已拦截高危命令 [%s]: %s", ruleName, cmd),
+				)
+			}
+			warnBanner := fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", ruleName, cmd)
+			if s.recorder != nil && s.recordingActive.Load() {
+				s.recorder.RecordOutput([]byte(warnBanner))
+			}
+			_, _ = s.out.Write([]byte(warnBanner))
+			if s.onGuardBlock != nil {
+				s.onGuardBlock(ruleName, cmd)
+			}
+			return len(p), nil
 		}
-		_, _ = s.stdin.Write([]byte{0x03})
-		if s.store != nil && s.host != nil {
-			s.store.AddAuditLog(
-				s.host.ID, s.host.Name, "BLOCKED_CMD", "WARN", s.clientIP,
-				fmt.Sprintf("已拦截高危命令 [%s]: %s", ruleName, cmd),
-			)
-		}
-		warnBanner := fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", ruleName, cmd)
-		if s.recorder != nil {
-			s.recorder.RecordOutput([]byte(warnBanner))
-		}
-		_, _ = s.out.Write([]byte(warnBanner))
-		if s.onGuardBlock != nil {
-			s.onGuardBlock(ruleName, cmd)
-		}
-		return len(p), nil
 	}
 	return s.stdin.Write(p)
 }
@@ -441,6 +587,10 @@ func (s *LiveSession) Resize(cols, rows int) error {
 // Close releases all network, PTY, recording, and audit resources exactly once.
 func (s *LiveSession) Close() error {
 	s.closeOnce.Do(func() {
+		if s.ptyAutoCancel != nil {
+			s.ptyAutoCancel()
+		}
+		s.detachPTYTappedOutput()
 		s.CancelSFTP()
 		s.closeTransport()
 		if s.stdin != nil {
@@ -472,7 +622,14 @@ func (s *LiveSession) closeTransport() {
 	s.transportOnce.Do(func() {
 		close(s.transportDone)
 		active := s.cancelForwards()
-		closeSSHRoute(s.routeClients)
+		if s.cleanupAgent != nil {
+			s.cleanupAgent()
+		}
+		if s.releaseRoute != nil {
+			s.releaseRoute()
+		} else {
+			closeSSHRoute(s.routeClients)
+		}
 		for _, forward := range active {
 			forward.closeListener()
 		}
@@ -486,20 +643,24 @@ func randomSessionID() string {
 }
 
 func buildAuthMethods(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host, prompt ChallengeHandler) ([]ssh.AuthMethod, func(), error) {
+	return buildAuthMethodsWithEphemeral(ctx, st, vault, host, prompt, nil)
+}
+
+func buildAuthMethodsWithEphemeral(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host, prompt ChallengeHandler, ephemeralPass []byte) ([]ssh.AuthMethod, func(), error) {
 	if host.AuthType == store.AuthInteractive {
 		if prompt == nil {
 			return nil, nil, errors.New("此主机需要交互认证提示")
 		}
 		return []ssh.AuthMethod{interactiveAuthentication(ctx, host, prompt)}, func() {}, nil
 	}
-	methods, cleanup, err := buildPrimaryAuth(ctx, st, vault, host)
+	methods, cleanup, err := buildPrimaryAuth(ctx, st, vault, host, ephemeralPass)
 	if err == nil && host.KeyboardInteractive && prompt != nil {
 		methods = append(methods, interactiveAuthentication(ctx, host, prompt))
 	}
 	return methods, cleanup, err
 }
 
-func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host) ([]ssh.AuthMethod, func(), error) {
+func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault, host *store.Host, ephemeralPass []byte) ([]ssh.AuthMethod, func(), error) {
 	if host.AuthType == store.AuthAgent {
 		method, cleanup := agentAuthentication(ctx, host)
 		return []ssh.AuthMethod{method}, cleanup, nil
@@ -509,6 +670,15 @@ func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault,
 		for _, b := range sensitiveBuffers {
 			crypto.Zeroize(b)
 		}
+	}
+
+	if host.ID == 0 && host.AuthType == store.AuthPassword && len(ephemeralPass) > 0 {
+		buf := make([]byte, len(ephemeralPass))
+		copy(buf, ephemeralPass)
+		sensitiveBuffers = append(sensitiveBuffers, buf)
+		return []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
+			return string(buf), nil
+		})}, cleanup, nil
 	}
 
 	secret := crypto.Envelope{

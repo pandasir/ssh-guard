@@ -155,14 +155,26 @@ func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.
 		default:
 			return errors.New("未知的主机认证类型")
 		}
+		switch h.RouteMode {
+		case "", RouteTCPJump:
+			h.RouteMode = RouteTCPJump
+		case RoutePTYJump, RouteProxyCommand:
+		default:
+			return errors.New("未知的主机路由模式")
+		}
 		if h.SSHKeyID != 0 && (h.AuthType != AuthPrivateKey || item.Secret.EncSecret != "" || item.Pass.EncSecret != "") {
 			return errors.New("共享密钥引用与主机认证不一致")
 		}
 		if err := restoreCredentials(source, destination, &item.Secret, &item.Pass); err != nil {
 			return err
 		}
+		if err := restoreCredentials(source, destination, &item.PTYSecret, &item.PTYTOTP); err != nil {
+			return err
+		}
 		h.EncSecretDEK, h.EncSecretData = item.Secret.EncDEK, item.Secret.EncSecret
 		h.EncPassDEK, h.EncPassData = item.Pass.EncDEK, item.Pass.EncSecret
+		h.EncPTYSecretDEK, h.EncPTYSecretData = item.PTYSecret.EncDEK, item.PTYSecret.EncSecret
+		h.EncPTYTOTPDEK, h.EncPTYTOTPData = item.PTYTOTP.EncDEK, item.PTYTOTP.EncSecret
 		if _, err := insertHost(tx, h, h.ID, h.CreatedAt, h.UpdatedAt); err != nil {
 			return err
 		}

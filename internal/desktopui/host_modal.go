@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -36,6 +37,19 @@ type hostFormState struct {
 	proxyKind           store.ProxyKind
 	proxyAddress        string
 	keepAliveSeconds    string
+	routeMode           store.RouteMode
+	isBastion           bool
+	forwardAgent        bool
+	ptyTemplate         string
+	ptyPromptRegex      string
+	ptyTimeoutSec       string
+	ptyStepsJSON        string
+	ptySecret           string
+	ptyTOTP             string
+	hasPTYSecret        bool
+	hasPTYTOTP          bool
+	proxyCmdBin         string
+	proxyCmdArgsText    string
 	routePending        bool
 	confirmDirect       bool
 	activeTab           int // 0=连接与认证, 1=路由与网络, 2=分组与备注
@@ -48,7 +62,61 @@ func (f *hostFormState) clearSecrets() {
 	f.password = ""
 	f.privateKey = ""
 	f.passphrase = ""
+	f.ptySecret = ""
+	f.ptyTOTP = ""
 	f.secretGen++
+}
+
+func (f *hostFormState) applyPTYTemplate(tmpl string) {
+	def := sshproxy.DefaultPTYJumpConfig(tmpl)
+	f.ptyTemplate = def.Template
+	f.ptyPromptRegex = def.TargetPromptRegex
+	f.ptyTimeoutSec = strconv.Itoa(def.StepTimeoutSec)
+	if b, err := json.MarshalIndent(def.Steps, "", "  "); err == nil {
+		f.ptyStepsJSON = string(b)
+	}
+}
+
+func parseProxyArgsLines(text string) []string {
+	var args []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			args = append(args, line)
+		}
+	}
+	return args
+}
+
+func (f *hostFormState) buildPTYConfigJSON() (string, error) {
+	timeoutSec := 15
+	if raw := strings.TrimSpace(f.ptyTimeoutSec); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > 120 {
+			return "", fmt.Errorf("PTY 步骤超时必须为 1 到 120 之间的整数")
+		}
+		timeoutSec = v
+	}
+	var steps []sshproxy.PTYJumpStep
+	if rawSteps := strings.TrimSpace(f.ptyStepsJSON); rawSteps != "" {
+		if err := json.Unmarshal([]byte(rawSteps), &steps); err != nil {
+			return "", fmt.Errorf("PTY Expect/Send 步骤 JSON 格式无效：%w", err)
+		}
+	}
+	cfg := sshproxy.PTYJumpConfig{
+		Template:          f.ptyTemplate,
+		TargetPromptRegex: strings.TrimSpace(f.ptyPromptRegex),
+		StepTimeoutSec:    timeoutSec,
+		Steps:             steps,
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	if _, err := sshproxy.ParsePTYJumpConfig(string(b)); err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func (a *App) openAddHostModal() {
@@ -72,6 +140,14 @@ func (a *App) openAddHostModal() {
 	a.hostModal.addJumpID = 0
 	a.hostModal.proxyKind, a.hostModal.proxyAddress = "", ""
 	a.hostModal.keepAliveSeconds = "0"
+	a.hostModal.routeMode = store.RouteTCPJump
+	a.hostModal.isBastion = false
+	a.hostModal.forwardAgent = false
+	a.hostModal.applyPTYTemplate(sshproxy.PTYTemplateJumpServerDirect)
+	a.hostModal.hasPTYSecret = false
+	a.hostModal.hasPTYTOTP = false
+	a.hostModal.proxyCmdBin = ""
+	a.hostModal.proxyCmdArgsText = ""
 	a.hostModal.routePending = false
 	a.hostModal.confirmDirect = false
 	a.hostModal.activeTab = 0
@@ -104,6 +180,29 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.addJumpID = 0
 	a.hostModal.proxyKind, a.hostModal.proxyAddress = h.ProxyKind, h.ProxyAddress
 	a.hostModal.keepAliveSeconds = strconv.Itoa(h.KeepAliveSeconds)
+	a.hostModal.routeMode = h.RouteMode
+	if a.hostModal.routeMode == "" {
+		a.hostModal.routeMode = store.RouteTCPJump
+	}
+	a.hostModal.isBastion = h.IsBastion
+	a.hostModal.forwardAgent = h.ForwardAgent
+	if cfg, err := sshproxy.ParsePTYJumpConfig(h.PTYJumpConfig); err == nil && h.PTYJumpConfig != "" {
+		a.hostModal.ptyTemplate = cfg.Template
+		if a.hostModal.ptyTemplate == "" {
+			a.hostModal.ptyTemplate = sshproxy.PTYTemplateCustom
+		}
+		a.hostModal.ptyPromptRegex = cfg.TargetPromptRegex
+		a.hostModal.ptyTimeoutSec = strconv.Itoa(cfg.StepTimeoutSec)
+		if b, err := json.MarshalIndent(cfg.Steps, "", "  "); err == nil {
+			a.hostModal.ptyStepsJSON = string(b)
+		}
+	} else {
+		a.hostModal.applyPTYTemplate(sshproxy.PTYTemplateJumpServerDirect)
+	}
+	a.hostModal.hasPTYSecret = h.HasPTYSecret
+	a.hostModal.hasPTYTOTP = h.HasPTYTOTP
+	a.hostModal.proxyCmdBin = h.ProxyCmdBin
+	a.hostModal.proxyCmdArgsText = strings.Join(h.ProxyCmdArgs, "\n")
 	a.hostModal.routePending = h.RoutePending
 	a.hostModal.confirmDirect = false
 	a.hostModal.activeTab = 0
@@ -163,6 +262,37 @@ func (a *App) saveHostForm() {
 		keepAliveSeconds = seconds
 	}
 
+	routeMode := f.routeMode
+	if routeMode == "" {
+		routeMode = store.RouteTCPJump
+	}
+	var ptyCfgJSON string
+	var proxyCmdBin string
+	var proxyCmdArgs []string
+	switch routeMode {
+	case store.RoutePTYJump:
+		if len(f.jumpIDs) == 0 {
+			f.activeTab = 1
+			f.errMsg = "交互式 PTY 跳板模式至少需要选择一台跳板机"
+			return
+		}
+		var err error
+		ptyCfgJSON, err = f.buildPTYConfigJSON()
+		if err != nil {
+			f.activeTab = 1
+			f.errMsg = err.Error()
+			return
+		}
+	case store.RouteProxyCommand:
+		proxyCmdBin = strings.TrimSpace(f.proxyCmdBin)
+		proxyCmdArgs = parseProxyArgsLines(f.proxyCmdArgsText)
+		if err := sshproxy.ValidateProxyCommand(proxyCmdBin, proxyCmdArgs); err != nil {
+			f.activeTab = 1
+			f.errMsg = err.Error()
+			return
+		}
+	}
+
 	h := &store.Host{}
 	if f.editingID != 0 {
 		var err error
@@ -178,16 +308,31 @@ func (a *App) saveHostForm() {
 	h.JumpIDs = f.jumpIDs
 	h.ProxyKind, h.ProxyAddress = f.proxyKind, proxyAddr
 	h.KeepAliveSeconds = keepAliveSeconds
+	h.RouteMode = routeMode
+	h.IsBastion = f.isBastion
+	h.ForwardAgent = f.forwardAgent
+	if routeMode == store.RoutePTYJump {
+		h.PTYJumpConfig = ptyCfgJSON
+	}
+	if routeMode == store.RouteProxyCommand {
+		h.ProxyCmdBin = proxyCmdBin
+		h.ProxyCmdArgs = proxyCmdArgs
+	} else {
+		h.ProxyCmdBin = ""
+		h.ProxyCmdArgs = nil
+	}
 	if f.confirmDirect && len(h.JumpIDs) == 0 {
 		h.RoutePending = false
 		h.JumpIDs = nil
 	}
-	if len(h.JumpIDs) > 0 {
+	if len(h.JumpIDs) > 0 || routeMode == store.RouteProxyCommand {
 		h.RoutePending = false
-		if _, err := a.store.ResolveRoute(context.Background(), *h); err != nil {
-			f.activeTab = 1
-			f.errMsg = err.Error()
-			return
+		if len(h.JumpIDs) > 0 {
+			if _, err := a.store.ResolveRoute(context.Background(), *h); err != nil {
+				f.activeTab = 1
+				f.errMsg = err.Error()
+				return
+			}
 		}
 	}
 
@@ -196,12 +341,36 @@ func (a *App) saveHostForm() {
 		secret = f.password
 	}
 	phrase := f.passphrase
+	ptySecret := f.ptySecret
+	ptyTOTP := f.ptyTOTP
 	f.clearSecrets()
 
 	if err := a.saveHostCredentials(h, f, secret, phrase); err != nil {
 		f.activeTab = 0
 		f.errMsg = err.Error()
 		return
+	}
+	if ptySecret != "" {
+		buf := []byte(ptySecret)
+		env, err := a.vault.EncryptSecret(buf)
+		crypto.Zeroize(buf)
+		if err != nil {
+			f.activeTab = 1
+			f.errMsg = "加密 PTY 二级密码失败: " + err.Error()
+			return
+		}
+		h.EncPTYSecretDEK, h.EncPTYSecretData = env.EncDEK, env.EncSecret
+	}
+	if ptyTOTP != "" {
+		buf := []byte(ptyTOTP)
+		env, err := a.vault.EncryptSecret(buf)
+		crypto.Zeroize(buf)
+		if err != nil {
+			f.activeTab = 1
+			f.errMsg = "加密 PTY TOTP 密钥失败: " + err.Error()
+			return
+		}
+		h.EncPTYTOTPDEK, h.EncPTYTOTPData = env.EncDEK, env.EncSecret
 	}
 	h.KeyboardInteractive = f.keyboardInteractive && (h.AuthType == store.AuthPassword || h.AuthType == store.AuthPrivateKey || h.AuthType == store.AuthAgent)
 
@@ -217,6 +386,9 @@ func (a *App) saveHostForm() {
 		if err := a.store.UpdateHost(h); err != nil {
 			f.errMsg = "更新主机失败: " + err.Error()
 			return
+		}
+		if a.jumpPool != nil {
+			a.jumpPool.EvictHost(h.ID)
 		}
 		a.store.AddAuditLog(h.ID, h.Name, "HOST_UPDATE", "INFO", "desktop-local", "更新主机配置")
 	}
@@ -549,21 +721,127 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 	sectionBg := ui.RGBA(15, 23, 42, 0.55)
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
-		a.renderJumpChain(c, f)
-		ui.Field(c, "首跳代理", func() {
-			ui.RadioGroup(c, func() {
-				ui.Radio(c, &f.proxyKind, store.ProxyDirect, "不使用代理")
-				ui.Radio(c, &f.proxyKind, store.ProxyHTTP, "HTTP CONNECT")
-				ui.Radio(c, &f.proxyKind, store.ProxySOCKS5, "SOCKS5")
-			}).Row().Gap(10)
-			if f.proxyKind != store.ProxyDirect {
-				ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口")
+		ui.Field(c, "路由模式", func() {
+			modes := []struct {
+				mode  store.RouteMode
+				label string
+			}{
+				{store.RouteTCPJump, "TCP 跳板/直连"},
+				{store.RoutePTYJump, "交互式 PTY 跳板"},
+				{store.RouteProxyCommand, "ProxyCommand 网关"},
 			}
+			ui.Row(c).Gap(4).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+				for _, item := range modes {
+					selected := f.routeMode == item.mode || (f.routeMode == "" && item.mode == store.RouteTCPJump)
+					btn := ui.ButtonBase(c.Key("route-mode-"+string(item.mode))).Grow(1).Padding(5, 6).Radius(6).Cursor(ui.CursorPointer)
+					fg := colTextMuted
+					if selected {
+						btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+						fg = colTextPrimary
+					} else if btn.Hovered() {
+						btn.Background(ui.RGBA(148, 163, 184, 0.08))
+						fg = colTextSecondary
+					}
+					btn.Center().Children(func() {
+						ui.Text(c, item.label).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
+					})
+					if btn.Clicked() {
+						f.routeMode = item.mode
+					}
+				}
+			})
 		})
+
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			ui.Checkbox(c.Key("host-is-bastion"), &f.isBastion, "标记为跳板机 / 堡垒机角色")
+			ui.Checkbox(c.Key("host-forward-agent"), &f.forwardAgent, "允许 SSH Agent Forwarding")
+		})
+		if f.forwardAgent {
+			ui.Box(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+				ui.Text(c, "安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并记录 AGENT_FWD 审计日志。").
+					FontSize(11).TextColor(colWarn)
+			})
+		}
+
+		if f.routeMode == store.RouteProxyCommand {
+			ui.Field(c, "ProxyCommand 可执行程序路径 *", func() {
+				ui.TextInput(c.Key("host-proxy-cmd-bin"), &f.proxyCmdBin).Placeholder("例如：aws、cloudflared 或 tsh")
+			})
+			ui.Field(c, "参数数组（每行一个参数，仅允许 %h / %p / %r，禁止 sh -c）", func() {
+				ui.TextArea(c.Key("host-proxy-cmd-args"), &f.proxyCmdArgsText).Height(72).
+					Placeholder("access\nssh\n--hostname\n%h")
+			})
+		} else {
+			a.renderJumpChain(c, f)
+		}
+
+		if f.routeMode == store.RoutePTYJump {
+			ui.Field(c, "交互式堡垒机模板", func() {
+				templates := []struct {
+					id    string
+					label string
+				}{
+					{sshproxy.PTYTemplateJumpServerV4TUI, "JumpServer v4 (TUI)"},
+					{sshproxy.PTYTemplateJumpServerDirect, "JumpServer (Opt>)"},
+					{sshproxy.PTYTemplateMenuSelect, "菜单选号"},
+					{sshproxy.PTYTemplateSecondarySSH, "二级 ssh"},
+				}
+				ui.Row(c).Wrap().Gap(6).Children(func() {
+					for _, tmpl := range templates {
+						if subtleButton(c.Key("pty-tmpl-"+tmpl.id), tmpl.label, 4, 9).Clicked() {
+							f.applyPTYTemplate(tmpl.id)
+						}
+					}
+				})
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Column(c).Grow(2).Children(func() {
+					ui.Field(c, "目标 Shell 提示符正则", func() {
+						ui.TextInput(c.Key("pty-prompt-re"), &f.ptyPromptRegex).Placeholder(`[$#>]\s*$`)
+					})
+				})
+				ui.Column(c).Width(100).Children(func() {
+					ui.Field(c, "步骤超时(秒)", func() {
+						ui.TextInput(c.Key("pty-timeout"), &f.ptyTimeoutSec).Placeholder("15")
+					})
+				})
+			})
+			ui.Field(c, "声明式 Expect/Send 步骤 (JSON，自动登录期间暂停 .cast 录像)", func() {
+				ui.TextArea(c.Key("pty-steps-json"), &f.ptyStepsJSON).Height(78)
+			})
+			secHint := "（可选，加密存储）"
+			if f.hasPTYSecret {
+				secHint = "（已加密保存，留空保留原值）"
+			}
+			totpHint := "（可选 Base32，加密存储）"
+			if f.hasPTYTOTP {
+				totpHint = "（已加密保存，留空保留原值）"
+			}
+			ui.Field(c, "PTY 二级密码"+secHint, func() {
+				ui.TextInput(c.Key(fmt.Sprintf("pty-sec-%d", f.secretGen)), &f.ptySecret).Password().Placeholder("留空不修改")
+			})
+			ui.Field(c, "PTY TOTP 密钥"+totpHint, func() {
+				ui.TextInput(c.Key(fmt.Sprintf("pty-totp-%d", f.secretGen)), &f.ptyTOTP).Password().Placeholder("Base32 密钥，如 JBSWY3DPEHPK3PXP")
+			})
+		}
+
+		if f.routeMode != store.RouteProxyCommand {
+			ui.Field(c, "首跳代理", func() {
+				ui.RadioGroup(c, func() {
+					ui.Radio(c, &f.proxyKind, store.ProxyDirect, "不使用代理")
+					ui.Radio(c, &f.proxyKind, store.ProxyHTTP, "HTTP CONNECT")
+					ui.Radio(c, &f.proxyKind, store.ProxySOCKS5, "SOCKS5")
+				}).Row().Gap(10)
+				if f.proxyKind != store.ProxyDirect {
+					ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口")
+				}
+			})
+		}
+
 		ui.Field(c, "SSH 心跳间隔（秒）", func() {
 			ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder("0 表示关闭")
 		})
-		if f.routePending && len(f.jumpIDs) == 0 {
+		if f.routePending && len(f.jumpIDs) == 0 && f.routeMode != store.RouteProxyCommand {
 			ui.Checkbox(c.Key("host-confirm-direct"), &f.confirmDirect, "导入的路由待配置，我已确认改为直连")
 		}
 	})
@@ -626,6 +904,12 @@ func (a *App) deleteHost(target store.Host) {
 		return
 	}
 	a.closeTabsForHost(target.ID)
+	if a.jumpPool != nil {
+		a.jumpPool.EvictHost(target.ID)
+	}
+	if a.bastionFilter == target.ID {
+		a.bastionFilter = 0
+	}
 	if err := a.store.DeleteHost(target.ID); err != nil {
 		a.pushToast("删除主机失败", err.Error(), "error")
 		return

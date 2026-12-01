@@ -12,7 +12,7 @@ import (
 
 func (a *App) filteredHosts() []store.Host {
 	q := strings.ToLower(strings.TrimSpace(a.hostQuery))
-	if q == "" && a.groupFilter == 0 && a.tagFilter == 0 {
+	if q == "" && a.groupFilter == 0 && a.tagFilter == 0 && a.bastionFilter == 0 {
 		return a.hosts
 	}
 	wantGroup := a.groupFilter
@@ -25,6 +25,9 @@ func (a *App) filteredHosts() []store.Host {
 			continue
 		}
 		if a.tagFilter != 0 && !slices.Contains(h.TagIDs, a.tagFilter) {
+			continue
+		}
+		if a.bastionFilter != 0 && !slices.Contains(h.JumpIDs, a.bastionFilter) {
 			continue
 		}
 		if q == "" || strings.Contains(strings.ToLower(h.Name), q) ||
@@ -64,59 +67,370 @@ func formatHostEndpoint(h store.Host) string {
 	return fmt.Sprintf("%s@%s:%d", h.Username, h.Address, h.Port)
 }
 
+type hostGroupSection struct {
+	id    int64
+	name  string
+	hosts []store.Host
+}
+
+func (a *App) groupHostsForSidebar(hosts []store.Host) []hostGroupSection {
+	if len(a.hostGroups) == 0 {
+		return []hostGroupSection{{id: 0, hosts: hosts}}
+	}
+	byGroup := make(map[int64][]store.Host, len(a.hostGroups)+1)
+	for _, h := range hosts {
+		byGroup[h.GroupID] = append(byGroup[h.GroupID], h)
+	}
+	var sections []hostGroupSection
+	seen := make(map[int64]bool, len(a.hostGroups))
+	for _, g := range a.hostGroups {
+		seen[g.ID] = true
+		if list := byGroup[g.ID]; len(list) > 0 {
+			sections = append(sections, hostGroupSection{id: g.ID, name: g.Name, hosts: list})
+		}
+	}
+	// Ungrouped or orphaned group IDs fall into "未分组"
+	var ungrouped []store.Host
+	for _, h := range hosts {
+		if h.GroupID == 0 || !seen[h.GroupID] {
+			ungrouped = append(ungrouped, h)
+		}
+	}
+	if len(ungrouped) > 0 {
+		sections = append(sections, hostGroupSection{id: 0, name: "未分组", hosts: ungrouped})
+	}
+	return sections
+}
+
+func hostAuthSummary(h store.Host) (label string, color ui.Color, icon *ui.SVG) {
+	switch {
+	case h.AuthType == store.AuthPending:
+		return "待配置凭据", colWarn, iconKeySVG
+	case h.SSHKeyID != 0:
+		return "共享密钥", colAccentText, iconKeySVG
+	case h.AuthType == store.AuthPrivateKey:
+		return "公私钥", colAccentText, iconKeySVG
+	case h.AuthType == store.AuthAgent:
+		return "SSH Agent", colAccentText, iconKeySVG
+	case h.AuthType == store.AuthInteractive:
+		return "交互认证", ui.Hex("#c084fc"), iconKeySVG
+	default:
+		return "密码", colTextMuted, iconLockSVG
+	}
+}
+
+func hostRouteSummary(h store.Host) string {
+	var parts []string
+	if h.IsBastion {
+		parts = append(parts, "跳板机")
+	}
+	if h.RouteMode == store.RoutePTYJump {
+		parts = append(parts, "PTY跳板")
+	} else if h.RouteMode == store.RouteProxyCommand {
+		parts = append(parts, "ProxyCommand")
+	}
+	if len(h.JumpIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("跳板×%d", len(h.JumpIDs)))
+	}
+	if h.ForwardAgent {
+		parts = append(parts, "Agent转发")
+	}
+	if h.ProxyKind == store.ProxyHTTP {
+		parts = append(parts, "HTTP代理")
+	} else if h.ProxyKind == store.ProxySOCKS5 {
+		parts = append(parts, "SOCKS5代理")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func buildHostTooltip(h store.Host, authLabel, routeSummary string, tagNames map[int64]string, openCount int) string {
+	lines := []string{
+		fmt.Sprintf("%s (%s)", h.Name, formatHostEndpoint(h)),
+		"认证: " + authLabel,
+	}
+	if h.GuardEnabled {
+		lines = append(lines, "命令守卫: 已开启")
+	}
+	if h.RoutePending {
+		lines = append(lines, "状态: 路由待配置")
+	} else if h.KnownHostFP != "" {
+		lines = append(lines, "指纹: 已绑定")
+	} else {
+		lines = append(lines, "指纹: 待首次验证")
+	}
+	if routeSummary != "" {
+		lines = append(lines, "路由: "+routeSummary)
+	}
+	if len(h.TagIDs) > 0 {
+		var tags []string
+		for _, tid := range h.TagIDs {
+			if name := tagNames[tid]; name != "" {
+				tags = append(tags, "#"+name)
+			}
+		}
+		if len(tags) > 0 {
+			lines = append(lines, "标签: "+strings.Join(tags, " "))
+		}
+	}
+	if openCount > 0 {
+		lines = append(lines, fmt.Sprintf("活跃会话: %d 个", openCount))
+	}
+	lines = append(lines, "双击连接 · 右键更多操作")
+	return strings.Join(lines, "\n")
+}
+
+func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, active *SessionTab, tagNames map[int64]string) {
+	isActive := active != nil && active.kind == tabKindSSH && active.host.ID == h.ID
+	openCount := a.openTabCountForHost(h.ID)
+	canConnect := !h.RoutePending && h.AuthType != store.AuthPending
+	authLabel, authColor, authIcon := hostAuthSummary(h)
+	routeSummary := hostRouteSummary(h)
+	hasJumpBadge := h.IsBastion || len(h.JumpIDs) > 0 || h.RouteMode == store.RoutePTYJump || h.RouteMode == store.RouteProxyCommand
+	menuOpen := a.hostMenuID == h.ID
+
+	rowBg := ui.RGBA(17, 24, 36, 0.45)
+	rowBorder := ui.RGBA(28, 38, 55, 0.55)
+	if isActive {
+		rowBg = ui.Hex("#111c28")
+		rowBorder = ui.RGBA(52, 211, 153, 0.52)
+	}
+
+	row := ui.Column(c.Key(h.ID)).FillWidth().Padding(7, 9).Gap(2).Radius(8).
+		Background(rowBg).Border(1, rowBorder).Cursor(ui.CursorPointer).
+		Tooltip(buildHostTooltip(h, authLabel, routeSummary, tagNames, openCount))
+	isHovered := row.Hovered() || menuOpen
+	if !isActive && isHovered {
+		row.Background(colCardBgHover).Border(1, colBorderStrong)
+	}
+	if row.DoubleClicked() && canConnect {
+		a.touchActivity()
+		a.connectHost(h.ID)
+	}
+
+	// Context menu (triggered by right-click on the row or clicking the "⋯" button)
+	cm := ui.ContextMenuBase(c.Key(fmt.Sprintf("host-menu-%d", h.ID)), row, &menuOpen)
+	if menuOpen && a.hostMenuID != h.ID {
+		a.hostMenuID = h.ID
+	} else if !menuOpen && a.hostMenuID == h.ID {
+		a.hostMenuID = 0
+	}
+	cm.Popup(func(menuPanel ui.Element) {
+		menuPanel.MinWidth(156).Padding(5).Gap(2).Radius(8).
+			Background(colModalBg).Border(1, colBorderStrong).
+			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.55))
+
+		if canConnect {
+			if contextMenuItem(c, cm, "连接").Clicked() {
+				a.hostMenuID = 0
+				a.touchActivity()
+				a.connectHost(h.ID)
+			}
+		}
+		if contextMenuItem(c, cm, "编辑").Clicked() {
+			a.hostMenuID = 0
+			a.touchActivity()
+			a.openEditHostModal(h)
+		}
+		if h.IsBastion {
+			ui.Divider(c).Background(colDivider)
+			targetLabel := "查看下属目标"
+			if a.bastionFilter == h.ID {
+				targetLabel = "取消跳板筛选"
+			}
+			if contextMenuItem(c, cm, targetLabel).Clicked() {
+				a.hostMenuID = 0
+				a.touchActivity()
+				if a.bastionFilter == h.ID {
+					a.bastionFilter = 0
+				} else {
+					a.bastionFilter = h.ID
+				}
+			}
+			if contextMenuItem(c, cm, "临时直连").Clicked() {
+				a.hostMenuID = 0
+				a.openQuickJumpModal(h.ID)
+			}
+		}
+		ui.Divider(c).Background(colDivider)
+		delBtn := ui.ButtonBase(c).FillWidth().Padding(6, 10).Radius(6).Cursor(ui.CursorPointer)
+		if delBtn.Hovered() {
+			delBtn.Background(colDangerBg)
+		}
+		delBtn.Children(func() {
+			ui.Text(c, "删除").FontSize(12).TextColor(colDanger)
+		})
+		if delBtn.Clicked() {
+			a.hostMenuID = 0
+			a.touchActivity()
+			target := h
+			a.deleteTarget = &target
+			a.deleteAsk = true
+		}
+	})
+
+	row.Children(func() {
+		// Line 1: status dot + host name + compact right badges
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).Children(func() {
+				dotColor := colTextDim
+				if openCount > 0 {
+					dotColor = colSuccess
+				} else if !canConnect {
+					dotColor = colWarn
+				}
+				ui.Box(c).Size(6, 6).Radius(999).Background(dotColor).Shrink(0)
+				ui.Text(c, h.Name).FontSize(13).Bold().TextColor(colTextPrimary).SingleLine().Shrink(1)
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+				if h.GuardEnabled {
+					ui.Icon(c, iconShieldLockSVG).Size(12, 12).TextColor(colAccentText).Tooltip("已开启命令守卫")
+				}
+				ui.Icon(c, authIcon).Size(12, 12).TextColor(authColor).Tooltip("认证: " + authLabel)
+				if hasJumpBadge {
+					ui.Icon(c, iconJumpSVG).Size(12, 12).TextColor(colTextMuted).Tooltip(routeSummary)
+				}
+				if openCount > 0 {
+					ui.Box(c).Padding(1, 5).Radius(999).Background(colSuccessBg).Border(1, colSuccessBorder).Children(func() {
+						ui.Text(c, fmt.Sprintf("%d", openCount)).FontSize(10).Bold().TextColor(colSuccess).SingleLine()
+					})
+				}
+			})
+		})
+
+		// Line 2: user@host[:port] + hover quick actions (or subtle status)
+		ui.Row(c).FillWidth().Height(20).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, formatHostEndpoint(h)).FontSize(11).TextColor(colTextMuted).SingleLine().Shrink(1).Margin(0, 0, 0, 12)
+			if isHovered {
+				ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
+					playBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-connect-%d", h.ID))).
+						Label("连接").Tooltip("连接").Size(20, 20).Center().Radius(5).Cursor(ui.CursorPointer)
+					if !canConnect {
+						playBtn.Disabled(true).Opacity(0.4)
+					} else if playBtn.Hovered() {
+						playBtn.Background(colAccent)
+					} else {
+						playBtn.Background(ui.RGBA(59, 130, 246, 0.22))
+					}
+					playBtn.Children(func() {
+						iconCol := colAccentText
+						if playBtn.Hovered() && canConnect {
+							iconCol = colTextPrimary
+						}
+						ui.Icon(c, iconPlaySVG).Size(11, 11).TextColor(iconCol)
+					})
+					if playBtn.Clicked() && canConnect {
+						a.touchActivity()
+						a.connectHost(h.ID)
+					}
+
+					moreBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-more-%d", h.ID))).
+						Label("更多操作").Tooltip("更多操作").Size(20, 20).Center().Radius(5).Cursor(ui.CursorPointer)
+					if moreBtn.Hovered() || menuOpen {
+						moreBtn.Background(colSurfaceBtnHover)
+					} else {
+						moreBtn.Background(colSurfaceBtn)
+					}
+					moreBtn.Children(func() {
+						ui.Icon(c, iconMoreSVG).Size(12, 12).TextColor(colTextSecondary)
+					})
+					if moreBtn.Clicked() {
+						a.touchActivity()
+						if a.hostMenuID == h.ID {
+							a.hostMenuID = 0
+						} else {
+							a.hostMenuID = h.ID
+						}
+					}
+				})
+			} else {
+				ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
+					switch {
+					case h.RoutePending:
+						ui.Text(c, "路由待配置").FontSize(10).TextColor(colWarn).SingleLine()
+					case h.AuthType == store.AuthPending:
+						ui.Text(c, "待配置凭据").FontSize(10).TextColor(colWarn).SingleLine()
+					case h.KnownHostFP == "":
+						ui.Text(c, "待验证").FontSize(10).TextColor(colTextDim).SingleLine()
+					default:
+						ui.Icon(c, iconFingerprintSVG).Size(11, 11).TextColor(colTextDim).Tooltip("已绑定指纹")
+					}
+				})
+			}
+		})
+	})
+}
+
 func (a *App) renderSidebar(c *ui.Context) {
 	active := a.activeSessionTab()
 
 	ui.Column(c).Width(288).FillHeight().Background(colSidebarBg).
 		BorderWidth(0, 1, 0, 0).BorderColor(colDivider).Children(func() {
-		// Sidebar header
-		ui.Row(c).Padding(14, 14).Justify(ui.SpaceBetween).AlignItems(ui.Center).
+		// Sidebar header (compact)
+		ui.Row(c).Padding(10, 12).Justify(ui.SpaceBetween).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
-			ui.Column(c).Gap(3).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "SSH-Guard").FontSize(16).Bold().TextColor(colTextPrimary)
-					ui.Box(c).Padding(2, 6).Radius(4).
+					ui.Text(c, "SSH-Guard").FontSize(15).Bold().TextColor(colTextPrimary)
+					ui.Box(c).Padding(1, 5).Radius(4).
 						Background(ui.RGBA(59, 130, 246, 0.12)).
 						Border(1, ui.RGBA(96, 165, 250, 0.30)).
 						Children(func() {
 							ui.Text(c, "NATIVE").FontSize(9).Bold().LetterSpacing(0.4).TextColor(colAccentText)
 						})
 				})
-				ui.Text(c, "信封加密 · TOFU · 命令守卫").FontSize(11).TextColor(colTextDim)
+				ui.Text(c, "信封加密 · TOFU · 命令守卫").FontSize(10).TextColor(colTextDim)
 			})
-			if glowPrimaryButton(c, "+ 主机", 6, 11).Clicked() {
+			if glowPrimaryButton(c, "+ 主机", 5, 10).Clicked() {
 				a.touchActivity()
 				a.openAddHostModal()
 			}
 		})
 
-		// Host search box (search first, followed by compact filter bar)
-		ui.Box(c).Padding(10, 12, 4, 12).Children(func() {
-			sf := ui.SearchField(c.Key("host-search"), &a.hostQuery).
-				Placeholder("搜索主机名称 / IP / 用户名").
-				Background(colInputBg).Border(1, colBorder).Radius(7)
-			if sf.Changed() {
+		// Host search box + group/tag settings button on one compact row
+		ui.Row(c).Padding(8, 12, 4, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				sf := ui.SearchField(c.Key("host-search"), &a.hostQuery).
+					Placeholder("搜索主机名称 / IP / 用户名").
+					Background(colInputBg).Border(1, colBorder).Radius(7)
+				if sf.Changed() {
+					a.touchActivity()
+				}
+			})
+			if subtleButton(c.Key("manage-labels"), "⚙", 5, 8).Label("管理分组和标签").Tooltip("管理分组和标签").Clicked() {
 				a.touchActivity()
+				a.closeSiblingModals()
+				a.hostLabels = hostLabelDialog{open: true}
 			}
 		})
 
 		a.renderInventoryFilters(c)
-
-		// Lookup maps for card metadata badges
-		groupNames := make(map[int64]string, len(a.hostGroups))
-		for _, g := range a.hostGroups {
-			groupNames[g.ID] = g.Name
+		if a.bastionFilter != 0 {
+			bName := fmt.Sprintf("#%d", a.bastionFilter)
+			for _, h := range a.hosts {
+				if h.ID == a.bastionFilter {
+					bName = h.Name
+					break
+				}
+			}
+			ui.Row(c).Padding(4, 12).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "跳板视角: "+bName).FontSize(11).TextColor(colAccentText).SingleLine().Shrink(1)
+				if subtleButton(c.Key("reset-bastion-filter"), "重置", 2, 7).Clicked() {
+					a.bastionFilter = 0
+				}
+			})
 		}
+
 		tagNames := make(map[int64]string, len(a.hostTags))
 		for _, t := range a.hostTags {
 			tagNames[t.ID] = t.Name
 		}
 
-		// Host list
+		// Host list (collapsible groups + compact 2-line rows)
 		hosts := a.filteredHosts()
-		ui.Scroll(c.Key("host-scroll")).Grow(1).Padding(6, 12, 12, 12).Gap(10).Children(func() {
+		forceExpand := strings.TrimSpace(a.hostQuery) != "" || a.bastionFilter != 0 || a.groupFilter != 0 || a.tagFilter != 0
+		ui.Scroll(c.Key("host-scroll")).Grow(1).Padding(4, 10, 10, 10).Gap(4).Children(func() {
 			if len(hosts) == 0 {
-				isFiltered := strings.TrimSpace(a.hostQuery) != "" || a.groupFilter != 0 || a.tagFilter != 0
+				isFiltered := strings.TrimSpace(a.hostQuery) != "" || a.groupFilter != 0 || a.tagFilter != 0 || a.bastionFilter != 0
 				msg := "暂无主机，点击右上角「+ 主机」添加"
 				if isFiltered {
 					msg = "未找到匹配的主机"
@@ -131,139 +445,44 @@ func (a *App) renderSidebar(c *ui.Context) {
 				})
 				return
 			}
-			for _, host := range hosts {
-				h := host
-				isActive := active != nil && active.kind == tabKindSSH && active.host.ID == h.ID
-				cardBorder := colBorder
-				cardBg := colCardBg
-				if isActive {
-					cardBorder = ui.RGBA(52, 211, 153, 0.55)
-					cardBg = ui.Hex("#111c28")
-				}
-				openCount := a.openTabCountForHost(h.ID)
-				fpTag := "待首次验证"
-				fpColor := colTextDim
-				if h.KnownHostFP != "" {
-					fpTag = "已绑定指纹"
-					fpColor = colTextMuted
-				}
-				if h.RoutePending {
-					fpTag = "路由待配置"
-					fpColor = colWarn
-				}
-				if openCount > 0 {
-					fpTag = fmt.Sprintf("%s · 已开 %d 个会话", fpTag, openCount)
-				}
 
-				authLabel := "密码"
-				authColor := colTextSecondary
-				authBg := ui.RGBA(148, 163, 184, 0.12)
-				authBorder := ui.RGBA(148, 163, 184, 0.28)
-				switch {
-				case h.AuthType == store.AuthPending:
-					authLabel = "待配置凭据"
-					authColor = colWarn
-					authBg = colWarnBg
-					authBorder = colWarnBorder
-				case h.SSHKeyID != 0:
-					authLabel = "共享密钥"
-					authColor = colAccentText
-					authBg = ui.RGBA(59, 130, 246, 0.12)
-					authBorder = ui.RGBA(96, 165, 250, 0.34)
-				case h.AuthType == store.AuthPrivateKey:
-					authLabel = "公私钥"
-					authColor = colAccentText
-					authBg = ui.RGBA(59, 130, 246, 0.12)
-					authBorder = ui.RGBA(96, 165, 250, 0.34)
-				case h.AuthType == store.AuthAgent:
-					authLabel = "SSH Agent"
-					authColor = colAccentText
-					authBg = ui.RGBA(59, 130, 246, 0.12)
-					authBorder = ui.RGBA(96, 165, 250, 0.34)
-				case h.AuthType == store.AuthInteractive:
-					authLabel = "交互认证"
-					authColor = ui.Hex("#c084fc")
-					authBg = ui.RGBA(168, 85, 247, 0.14)
-					authBorder = ui.RGBA(192, 132, 252, 0.35)
-				}
-
-				title := h.Name
-				if h.GuardEnabled {
-					title += " [守卫]"
-				}
-
-				card := ui.Column(c.Key(h.ID)).Padding(12, 12).Gap(5).Radius(10).
-					Background(cardBg).Border(1, cardBorder).
-					Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.28))
-				if !isActive && card.Hovered() {
-					card.Background(colCardBgHover).Border(1, colBorderStrong)
-				}
-				card.Children(func() {
-					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, title).FontSize(13).Bold().TextColor(colTextPrimary).SingleLine().Shrink(1)
-						ui.Box(c).Padding(2, 7).Radius(5).Background(authBg).Border(1, authBorder).Shrink(0).Children(func() {
-							ui.Text(c, authLabel).FontSize(10).FontWeight(500).TextColor(authColor).SingleLine()
+			sections := a.groupHostsForSidebar(hosts)
+			showGroupHeaders := len(a.hostGroups) > 0
+			for _, sec := range sections {
+				collapsed := showGroupHeaders && !forceExpand && a.collapsedGroups[sec.id]
+				if showGroupHeaders {
+					hdr := ui.ButtonBase(c.Key(fmt.Sprintf("group-hdr-%d", sec.id))).
+						FillWidth().Padding(4, 6).Radius(6).Cursor(ui.CursorPointer)
+					if hdr.Hovered() {
+						hdr.Background(ui.RGBA(148, 163, 184, 0.08))
+					}
+					hdr.Children(func() {
+						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(1).Children(func() {
+								chev := iconChevronDownSVG
+								if collapsed {
+									chev = iconChevronRightSVG
+								}
+								ui.Icon(c, chev).Size(12, 12).TextColor(colTextDim)
+								ui.Text(c, sec.name).FontSize(11).FontWeight(600).TextColor(colTextMuted).SingleLine().Shrink(1)
+							})
+							ui.Text(c, fmt.Sprintf("%d", len(sec.hosts))).FontSize(10).TextColor(colTextDim).Shrink(0)
 						})
 					})
-
-					ui.Text(c, formatHostEndpoint(h)).
-						FontSize(12).TextColor(colTextMuted).SingleLine()
-
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Margin(1, 0, 0, 0).Children(func() {
-						ui.Icon(c, iconFingerprintSVG).Size(13, 13).TextColor(fpColor)
-						ui.Text(c, fpTag).FontSize(11).TextColor(fpColor).SingleLine()
-					})
-
-					var metaChips []string
-					if gName := groupNames[h.GroupID]; gName != "" {
-						metaChips = append(metaChips, "分组:"+gName)
-					}
-					tagShown := 0
-					for _, tid := range h.TagIDs {
-						if tName := tagNames[tid]; tName != "" {
-							if tagShown < 2 {
-								metaChips = append(metaChips, "#"+tName)
-							}
-							tagShown++
+					if hdr.Clicked() {
+						a.touchActivity()
+						if a.collapsedGroups == nil {
+							a.collapsedGroups = make(map[int64]bool)
 						}
+						a.collapsedGroups[sec.id] = !a.collapsedGroups[sec.id]
 					}
-					if tagShown > 2 {
-						metaChips = append(metaChips, fmt.Sprintf("+%d", tagShown-2))
-					}
-					if len(h.JumpIDs) > 0 {
-						metaChips = append(metaChips, fmt.Sprintf("跳板×%d", len(h.JumpIDs)))
-					}
-					if h.ProxyKind == store.ProxyHTTP {
-						metaChips = append(metaChips, "HTTP代理")
-					} else if h.ProxyKind == store.ProxySOCKS5 {
-						metaChips = append(metaChips, "SOCKS5代理")
-					}
-					if len(metaChips) > 0 {
-						ui.Row(c).Wrap().Gap(4).Margin(2, 0, 0, 0).Children(func() {
-							for _, chipText := range metaChips {
-								ui.Box(c).Padding(1, 6).Radius(4).Background(ui.RGBA(148, 163, 184, 0.10)).Border(1, colBorder).Children(func() {
-									ui.Text(c, chipText).FontSize(10).TextColor(colTextMuted).SingleLine()
-								})
-							}
-						})
-					}
-
-					ui.Row(c).Gap(7).Margin(6, 0, 0, 0).Children(func() {
-						applyDisabledButton(glowPrimaryButton(c, "连接", 5, 11), h.RoutePending || h.AuthType == store.AuthPending).OnClick(func() {
-							a.connectHost(h.ID)
-						})
-						subtleButton(c, "编辑", 5, 11).OnClick(func() {
-							a.touchActivity()
-							a.openEditHostModal(h)
-						})
-						dangerActionButton(c, "删除", 5, 11).OnClick(func() {
-							a.touchActivity()
-							target := h
-							a.deleteTarget = &target
-							a.deleteAsk = true
-						})
-					})
-				})
+				}
+				if collapsed {
+					continue
+				}
+				for _, host := range sec.hosts {
+					a.renderCompactHostRow(c, host, active, tagNames)
+				}
 			}
 		})
 

@@ -55,12 +55,28 @@ func (e *HostKeyMismatchError) Error() string {
 // NewStrictHostKeyCallback enforces TOFU + strict fingerprint matching.
 // It NEVER silently accepts unknown or changed host keys.
 func NewStrictHostKeyCallback(st *store.Store, host store.Host) ssh.HostKeyCallback {
+	return newStrictHostKeyCallbackWithEphemeral(st, host, nil)
+}
+
+func newStrictHostKeyCallbackWithEphemeral(st *store.Store, host store.Host, ephemeralTrust *store.KnownHost) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		actualFP := ssh.FingerprintSHA256(key)
 		actualType := key.Type()
 		actualPubB64 := base64.StdEncoding.EncodeToString(key.Marshal())
 
-		kh, err := st.GetKnownHost(host.ID)
+		var (
+			kh  *store.KnownHost
+			err error
+		)
+		if host.ID == 0 {
+			if ephemeralTrust == nil || ephemeralTrust.Address != host.Address || ephemeralTrust.Port != host.Port {
+				err = store.ErrNotFound
+			} else {
+				kh = ephemeralTrust
+			}
+		} else {
+			kh, err = st.GetKnownHost(host.ID)
+		}
 		if errors.Is(err, store.ErrNotFound) || (err == nil && (kh.Address != host.Address || kh.Port != host.Port)) {
 			return &HostKeyUntrustedError{
 				Endpoint:        hostEndpoint(host),

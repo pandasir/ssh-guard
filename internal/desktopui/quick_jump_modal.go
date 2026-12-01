@@ -1,0 +1,255 @@
+package desktopui
+
+import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/store"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type quickJumpState struct {
+	open         bool
+	bastionID    int64
+	targetInput  string
+	authType     store.AuthType
+	sshKeyID     int64
+	tempPassword string
+	errMsg       string
+	secretGen    int
+}
+
+func (q *quickJumpState) clearSecrets() {
+	q.tempPassword = ""
+	q.secretGen++
+}
+
+func (a *App) bastionHosts() []store.Host {
+	var out []store.Host
+	for _, h := range a.hosts {
+		if h.IsBastion {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (a *App) openQuickJumpModal(bastionID int64) {
+	a.touchActivity()
+	a.closeSiblingModals()
+	a.quickJump.clearSecrets()
+	a.quickJump.bastionID = bastionID
+	if a.quickJump.bastionID == 0 {
+		if bastions := a.bastionHosts(); len(bastions) > 0 {
+			a.quickJump.bastionID = bastions[0].ID
+		}
+	}
+	a.quickJump.targetInput = ""
+	if len(a.sshKeys) > 0 {
+		a.quickJump.authType = store.AuthPrivateKey
+		a.quickJump.sshKeyID = a.sshKeys[0].ID
+	} else {
+		a.quickJump.authType = store.AuthAgent
+		a.quickJump.sshKeyID = 0
+	}
+	a.quickJump.errMsg = ""
+	a.quickJump.open = true
+}
+
+func (a *App) closeQuickJumpModal() {
+	a.quickJump.open = false
+	a.quickJump.clearSecrets()
+	a.quickJump.errMsg = ""
+}
+
+// parseQuickJumpTarget parses "user@host" or "user@host:port" (including IPv6).
+func parseQuickJumpTarget(raw string) (user, addr string, port int, err error) {
+	s := strings.TrimSpace(raw)
+	at := strings.LastIndex(s, "@")
+	if at <= 0 || at >= len(s)-1 {
+		return "", "", 0, fmt.Errorf("请输入有效格式：user@内网IP[:port]")
+	}
+	user = strings.TrimSpace(s[:at])
+	hostPort := strings.TrimSpace(s[at+1:])
+	if user == "" || hostPort == "" {
+		return "", "", 0, fmt.Errorf("用户名与目标地址不能为空")
+	}
+	port = 22
+	if h, pStr, splitErr := net.SplitHostPort(hostPort); splitErr == nil {
+		p, convErr := strconv.Atoi(pStr)
+		if convErr != nil || p <= 0 || p > 65535 {
+			return "", "", 0, fmt.Errorf("端口必须为 1 到 65535 之间的整数")
+		}
+		addr = strings.TrimSpace(h)
+		port = p
+	} else {
+		addr = strings.Trim(hostPort, "[]")
+	}
+	if addr == "" || strings.ContainsAny(addr, " \t\r\n/") {
+		return "", "", 0, fmt.Errorf("目标主机地址格式无效")
+	}
+	return user, addr, port, nil
+}
+
+func (a *App) submitQuickJump() {
+	a.touchActivity()
+	q := &a.quickJump
+	q.errMsg = ""
+	if q.bastionID == 0 {
+		q.errMsg = "请先选择一台跳板机"
+		return
+	}
+	bastion, err := a.store.GetHost(q.bastionID)
+	if err != nil {
+		q.errMsg = "找不到所选跳板机配置"
+		return
+	}
+	user, addr, port, err := parseQuickJumpTarget(q.targetInput)
+	if err != nil {
+		q.errMsg = err.Error()
+		return
+	}
+
+	var tempPass []byte
+	switch q.authType {
+	case store.AuthPrivateKey:
+		if q.sshKeyID == 0 {
+			q.errMsg = "请选择保险库中的共享密钥"
+			return
+		}
+	case store.AuthAgent:
+	case store.AuthPassword:
+		if q.tempPassword == "" {
+			q.errMsg = "请输入临时登录密码"
+			return
+		}
+		tempPass = []byte(q.tempPassword)
+	default:
+		q.errMsg = "请选择有效的临时认证方式"
+		return
+	}
+
+	ephemeralHost := store.Host{
+		ID:            0,
+		Name:          fmt.Sprintf("[临时] %s@%s", user, addr),
+		Address:       addr,
+		Port:          port,
+		Username:      user,
+		AuthType:      q.authType,
+		SSHKeyID:      q.sshKeyID,
+		AgentProvider: store.AgentOpenSSH,
+		JumpIDs:       []int64{bastion.ID},
+		RouteMode:     store.RouteTCPJump,
+		GuardEnabled:  true,
+	}
+	if q.authType != store.AuthPrivateKey {
+		ephemeralHost.SSHKeyID = 0
+	}
+
+	a.closeQuickJumpModal()
+	if err := a.openEphemeralHostTab(ephemeralHost, tempPass); err != nil {
+		crypto.Zeroize(tempPass)
+		a.pushToast("临时直连启动失败", err.Error(), "error")
+	}
+}
+
+func (a *App) openSaveEphemeralHostModal(tab *SessionTab) {
+	if tab == nil || !tab.ephemeral {
+		return
+	}
+	a.openAddHostModal()
+	a.hostModal.name = strings.TrimPrefix(tab.host.Name, "[临时] ")
+	a.hostModal.username = tab.host.Username
+	a.hostModal.address = tab.host.Address
+	a.hostModal.port = strconv.Itoa(tab.host.Port)
+	a.hostModal.authType = tab.host.AuthType
+	a.hostModal.sshKeyID = tab.host.SSHKeyID
+	a.hostModal.jumpIDs = append([]int64(nil), tab.host.JumpIDs...)
+	a.hostModal.guardEnabled = tab.host.GuardEnabled
+	a.hostModal.routeMode = store.RouteTCPJump
+}
+
+func (a *App) renderQuickJumpModal(c *ui.Context) {
+	if !a.quickJump.open {
+		return
+	}
+	q := &a.quickJump
+	bastions := a.bastionHosts()
+	bastionChoices := make([]store.HostLabel, 0, len(bastions))
+	for _, b := range bastions {
+		bastionChoices = append(bastionChoices, store.HostLabel{
+			ID:   b.ID,
+			Name: fmt.Sprintf("%s · %s", b.Name, formatHostEndpoint(b)),
+		})
+	}
+
+	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 500)
+
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "通过跳板机临时直连").FontSize(16).Bold().TextColor(colTextPrimary)
+			if subtleButton(c, "×", 3, 9).Clicked() {
+				a.closeQuickJumpModal()
+			}
+		})
+
+		ui.Text(c, "直连未保存的内网 IP，不写入主机列表；保留临时 TOFU 核对、高危命令守卫与 .cast 录像，关闭标签后自动清零临时密码。").
+			FontSize(11).TextColor(colTextMuted)
+
+		ui.Field(c, "跳板机 *", func() {
+			if len(bastionChoices) == 0 {
+				ui.Text(c, "暂无已标记为跳板机的主机，请先在主机编辑「路由与网络」中勾选跳板机角色。").FontSize(12).TextColor(colWarn)
+			} else {
+				labelPicker(c.Key("quick-jump-bastion"), &q.bastionID, nil, bastionChoices)
+			}
+		})
+
+		ui.Field(c, "临时目标 (user@内网IP[:port]) *", func() {
+			ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder("例如：ops@10.20.1.18 或 root@10.20.1.18:2222").AutoFocus()
+		})
+
+		ui.Field(c, "认证方式", func() {
+			ui.RadioGroup(c, func() {
+				if len(a.sshKeys) > 0 {
+					ui.Radio(c, &q.authType, store.AuthPrivateKey, "复用共享密钥")
+				}
+				ui.Radio(c, &q.authType, store.AuthAgent, "本机 SSH Agent")
+				ui.Radio(c, &q.authType, store.AuthPassword, "临时密码（仅内存）")
+			}).Row().Gap(10)
+		})
+
+		if q.authType == store.AuthPrivateKey && len(a.sshKeys) > 0 {
+			ui.Field(c, "共享密钥", func() {
+				labelPicker(c.Key("quick-jump-sshkey"), &q.sshKeyID, nil, a.sshKeys)
+			})
+		}
+		if q.authType == store.AuthPassword {
+			ui.Field(c, "临时密码（关闭标签即销毁）", func() {
+				ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder("输入临时密码")
+			})
+		}
+
+		if q.errMsg != "" {
+			ui.Box(c).Padding(8, 10).Radius(7).Background(colDangerBg).Border(1, colDangerBorder).Children(func() {
+				ui.Text(c, q.errMsg).FontSize(12).TextColor(colDanger)
+			})
+		}
+
+		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if subtleButton(c, "取消", 6, 14).Clicked() {
+				a.closeQuickJumpModal()
+			}
+			if applyDisabledButton(glowPrimaryButton(c, "立即直连", 6, 16), len(bastionChoices) == 0).Clicked() {
+				a.submitQuickJump()
+			}
+		})
+	})
+
+	if m.Dismissed() {
+		a.closeQuickJumpModal()
+	}
+}

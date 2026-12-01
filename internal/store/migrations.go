@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -131,4 +131,17 @@ CREATE INDEX forward_rules_by_host ON forward_rules(host_id);
 
 const keepAliveSchema = `
 ALTER TABLE hosts ADD COLUMN keep_alive_seconds INTEGER NOT NULL DEFAULT 0 CHECK (keep_alive_seconds BETWEEN 0 AND 3600);
+`
+
+const bastionJumpSuiteSchema = `
+ALTER TABLE hosts ADD COLUMN route_mode TEXT NOT NULL DEFAULT 'tcp_jump' CHECK (route_mode IN ('tcp_jump', 'pty_jump', 'proxy_command'));
+ALTER TABLE hosts ADD COLUMN is_bastion INTEGER NOT NULL DEFAULT 0 CHECK (is_bastion IN (0, 1));
+ALTER TABLE hosts ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0 CHECK (forward_agent IN (0, 1));
+ALTER TABLE hosts ADD COLUMN pty_jump_config TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN proxy_cmd_bin TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN proxy_cmd_args TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE hosts ADD COLUMN enc_pty_secret_dek TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN enc_pty_secret_data TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN enc_pty_totp_dek TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN enc_pty_totp_data TEXT NOT NULL DEFAULT '';
 `

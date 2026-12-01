@@ -58,6 +58,9 @@ func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, 
 			return err
 		}
 	}
+	if err := rotateHostPTYSecrets(ctx, tx, old, fresh); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
 		replacement.SaltBase64, replacement.VerifierBase64); err != nil {
 		return err
@@ -116,4 +119,45 @@ func readCredentialBatch(ctx context.Context, tx *sql.Tx, table string, after in
 		batch = append(batch, row)
 	}
 	return batch, rows.Err()
+}
+
+func rotateHostPTYSecrets(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+	const batchSize = 32
+	var last int64
+	for {
+		rows, err := tx.QueryContext(ctx, `SELECT id, enc_pty_secret_dek, enc_pty_secret_data, enc_pty_totp_dek, enc_pty_totp_data
+			FROM hosts
+			WHERE id > ? AND (enc_pty_secret_dek <> '' OR enc_pty_secret_data <> '' OR enc_pty_totp_dek <> '' OR enc_pty_totp_data <> '')
+			ORDER BY id LIMIT ?`, last, batchSize)
+		if err != nil {
+			return err
+		}
+		batch := make([]credentialWrappers, 0, batchSize)
+		for rows.Next() {
+			var row credentialWrappers
+			if err := rows.Scan(&row.id, &row.secret.EncDEK, &row.secret.EncSecret, &row.pass.EncDEK, &row.pass.EncSecret); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, row := range batch {
+			if err := rewrapCredentials(source, destination, &row.secret, &row.pass); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE hosts SET enc_pty_secret_dek = ?, enc_pty_totp_dek = ? WHERE id = ?",
+				row.secret.EncDEK, row.pass.EncDEK, row.id); err != nil {
+				return err
+			}
+			last = row.id
+		}
+		if len(batch) < batchSize {
+			return nil
+		}
+	}
 }

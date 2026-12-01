@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
@@ -251,11 +252,14 @@ type SessionTab struct {
 	status     string // "connecting", "connected", "error", "idle"
 	statusText string
 
-	dialCancel  context.CancelFunc
-	dialAttempt uint64
-	authPrompt  *authChallengeDialog
-	closing     bool
-	remoteFiles *remoteFilePanel
+	dialCancel     context.CancelFunc
+	dialAttempt    uint64
+	authPrompt     *authChallengeDialog
+	closing        bool
+	remoteFiles    *remoteFilePanel
+	ephemeral      bool
+	ephemeralPass  []byte
+	ephemeralTrust *store.KnownHost
 
 	localGen    uint64
 	localClosed *atomic.Bool
@@ -362,6 +366,44 @@ func (a *App) connectHost(hostID int64) {
 	a.activeTab = len(a.tabs) - 1
 
 	a.startTabDial(tab)
+}
+
+func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
+	a.touchActivity()
+	if err := a.ensureTerminalRuntime(); err != nil {
+		return err
+	}
+	a.nextTabSeq++
+	tabID := a.nextTabSeq
+	tc := newTabConn(a.touchActivity)
+	term, err := terminal.New(terminal.Options{
+		Conn:          tc,
+		Scrollback:    a.scrollbackBytes,
+		ImageLimit:    -1,
+		NoBlink:       true,
+		NoExitMessage: true,
+		Font:          terminal.Font{Size: a.terminalFontSize()},
+		Theme:         terminal.DarkTheme(),
+	})
+	if err != nil {
+		_ = tc.Close()
+		return err
+	}
+	tab := &SessionTab{
+		id:            tabID,
+		kind:          tabKindSSH,
+		host:          host,
+		conn:          tc,
+		term:          term,
+		status:        "connecting",
+		statusText:    fmt.Sprintf("正在经跳板临时连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port),
+		ephemeral:     true,
+		ephemeralPass: tempPass,
+	}
+	a.tabs = append(a.tabs, tab)
+	a.activeTab = len(a.tabs) - 1
+	a.startTabDial(tab)
+	return nil
 }
 
 func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool) (*terminal.Terminal, error) {
@@ -516,13 +558,15 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		return
 	}
 	a.touchActivity()
-	// Refresh latest host credentials & metadata from SQLite before redialing.
-	fresh, err := a.store.GetHost(tab.host.ID)
-	if err != nil {
-		a.pushToast("无法重连", "找不到当前主机配置。", "error")
-		return
+	if !tab.ephemeral {
+		// Refresh latest host credentials & metadata from SQLite before redialing.
+		fresh, err := a.store.GetHost(tab.host.ID)
+		if err != nil {
+			a.pushToast("无法重连", "找不到当前主机配置。", "error")
+			return
+		}
+		tab.host = *fresh
 	}
-	tab.host = *fresh
 	if tab.dialCancel != nil {
 		tab.dialCancel()
 		tab.dialCancel = nil
@@ -545,8 +589,19 @@ func (a *App) startTabDial(tab *SessionTab) {
 	hostCopy := tab.host
 	tabID := tab.id
 	tc := tab.conn
+	var ephemPassCopy []byte
+	if len(tab.ephemeralPass) > 0 {
+		ephemPassCopy = make([]byte, len(tab.ephemeralPass))
+		copy(ephemPassCopy, tab.ephemeralPass)
+	}
+	var ephemTrustCopy *store.KnownHost
+	if tab.ephemeralTrust != nil {
+		cp := *tab.ephemeralTrust
+		ephemTrustCopy = &cp
+	}
 
 	go func() {
+		defer crypto.Zeroize(ephemPassCopy)
 		// Brief yield so terminal.View can report initial layout cols/rows if mounted.
 		time.Sleep(15 * time.Millisecond)
 		if ctx.Err() != nil {
@@ -554,14 +609,17 @@ func (a *App) startTabDial(tab *SessionTab) {
 		}
 		cols, rows := tc.Size()
 		live, err := sshproxy.DialSession(ctx, sshproxy.BridgeConfig{
-			Store:         a.store,
-			Vault:         a.vault,
-			Host:          &hostCopy,
-			ClientIP:      "desktop-local",
-			RecordingsDir: a.recordingsDir,
-			InitialCols:   cols,
-			InitialRows:   rows,
-			DialConn:      a.dialConnFn,
+			Store:             a.store,
+			Vault:             a.vault,
+			Host:              &hostCopy,
+			ClientIP:          "desktop-local",
+			RecordingsDir:     a.recordingsDir,
+			InitialCols:       cols,
+			InitialRows:       rows,
+			JumpPool:          a.jumpPool,
+			EphemeralPassword: ephemPassCopy,
+			EphemeralTrust:    ephemTrustCopy,
+			DialConn:          a.dialConnFn,
 			OnChallenge: func(promptCtx context.Context, challenge sshproxy.AuthChallenge) ([]string, error) {
 				return a.promptSSHAuthentication(promptCtx, tabID, attempt, challenge)
 			},
@@ -703,6 +761,9 @@ func (a *App) closeTabByID(id int) {
 		tab.dialCancel()
 		tab.dialCancel = nil
 	}
+	crypto.Zeroize(tab.ephemeralPass)
+	tab.ephemeralPass = nil
+	tab.ephemeralTrust = nil
 	a.removeTofuForTab(tab.id)
 	awaitSFTPCleanup([]*SessionTab{tab})
 	if tab.conn != nil {
@@ -761,6 +822,9 @@ func (a *App) closeAllTabs() {
 			tab.dialCancel()
 			tab.dialCancel = nil
 		}
+		crypto.Zeroize(tab.ephemeralPass)
+		tab.ephemeralPass = nil
+		tab.ephemeralTrust = nil
 	}
 	awaitSFTPCleanup(tabs)
 	for _, tab := range tabs {

@@ -59,6 +59,16 @@ func (a *App) renderWorkspace(c *ui.Context) {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, fmt.Sprintf("原生桌面端 · %s (%s)", renderBackendLabel(), a.platform)).
 						FontSize(12).TextColor(colTextDim).SingleLine()
+					if len(a.bastionHosts()) > 0 {
+						if subtleButton(c.Key("topbar-quick-jump"), "跳板临时直连", 5, 10).Clicked() {
+							a.openQuickJumpModal(0)
+						}
+					}
+					if active != nil && active.ephemeral {
+						if subtleButton(c.Key("topbar-save-ephemeral"), "保存为主机", 5, 10).Clicked() {
+							a.openSaveEphemeralHostModal(active)
+						}
+					}
 					if active != nil && active.kind == tabKindSSH && (active.status == "idle" || active.status == "error") {
 						if subtleButton(c, "重连", 5, 11).Clicked() {
 							a.reconnectTab(active)
@@ -211,7 +221,7 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 }
 
 func (a *App) hasBlockingModal(active *SessionTab) bool {
-	if a.hostOpen || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+	if a.hostOpen || a.quickJump.open || a.routeDiag != nil || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
 	if a.vaultDialog != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil {

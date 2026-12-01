@@ -31,9 +31,11 @@ type backupRecord struct {
 }
 
 type backupHost struct {
-	Host   Host
-	Secret crypto.Envelope
-	Pass   crypto.Envelope
+	Host      Host
+	Secret    crypto.Envelope
+	Pass      crypto.Envelope
+	PTYSecret crypto.Envelope `json:",omitempty"`
+	PTYTOTP   crypto.Envelope `json:",omitempty"`
 }
 
 // ExportVault publishes a new file only after verifying its complete encrypted
@@ -178,11 +180,16 @@ func (s *Store) writeVaultSnapshot(ctx context.Context, source, destination *cry
 			return err
 		}
 		item := backupHost{Host: *h,
-			Secret: crypto.Envelope{EncDEK: h.EncSecretDEK, EncSecret: h.EncSecretData},
-			Pass:   crypto.Envelope{EncDEK: h.EncPassDEK, EncSecret: h.EncPassData},
+			Secret:    crypto.Envelope{EncDEK: h.EncSecretDEK, EncSecret: h.EncSecretData},
+			Pass:      crypto.Envelope{EncDEK: h.EncPassDEK, EncSecret: h.EncPassData},
+			PTYSecret: crypto.Envelope{EncDEK: h.EncPTYSecretDEK, EncSecret: h.EncPTYSecretData},
+			PTYTOTP:   crypto.Envelope{EncDEK: h.EncPTYTOTPDEK, EncSecret: h.EncPTYTOTPData},
 		}
 		item.Host.AgentPipe, item.Host.KnownHostFP = "", ""
 		if err := rewrapCredentials(source, destination, &item.Secret, &item.Pass); err != nil {
+			return err
+		}
+		if err := rewrapCredentials(source, destination, &item.PTYSecret, &item.PTYTOTP); err != nil {
 			return err
 		}
 		return emit(backupMachine, item)

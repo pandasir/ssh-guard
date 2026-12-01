@@ -59,6 +59,9 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 		if err != nil || host.EncSecretDEK != secret.EncDEK || host.EncSecretData != secret.EncSecret {
 			t.Fatalf("legacy host or credential changed: %v", err)
 		}
+		if host.RouteMode != RouteTCPJump || host.IsBastion || host.ForwardAgent {
+			t.Fatalf("legacy host bastion defaults unexpected: mode=%q bastion=%v fwd=%v", host.RouteMode, host.IsBastion, host.ForwardAgent)
+		}
 		key, err := st.GetKnownHost(host.ID)
 		if err != nil || key.Address != host.Address || key.Port != host.Port || key.Fingerprint != "SHA256:legacy" {
 			t.Fatalf("legacy key wasn't bound to the saved endpoint: %+v, %v", key, err)
@@ -180,4 +183,159 @@ func TestStoreMemoryPragmasCRUDAndShrinkMemory(t *testing.T) {
 	if err := st.DeleteHost(hostID); err != nil {
 		t.Fatalf("DeleteHost: %v", err)
 	}
+}
+
+func TestBastionRouteFieldsBackupRestoreAndRotate(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	vault := crypto.NewVault()
+	const oldMaster = "old-master-password-1"
+	const newMaster = "new-master-password-2"
+	const backupPass = "backup-password-3"
+	meta, err := vault.Setup(oldMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveVaultMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	sec, err := vault.EncryptSecret([]byte("jump-primary-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptySec, err := vault.EncryptSecret([]byte("bastion-second-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptyTOTP, err := vault.EncryptSecret([]byte("JBSWY3DPEHPK3PXP"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bastionID, err := st.CreateHost(&Host{
+		Name:          "bastion-1",
+		Address:       "bastion.example.com",
+		Port:          22,
+		Username:      "ops",
+		AuthType:      AuthPassword,
+		EncSecretDEK:  sec.EncDEK,
+		EncSecretData: sec.EncSecret,
+		GuardEnabled:  true,
+		RouteMode:     RouteProxyCommand,
+		IsBastion:     true,
+		ForwardAgent:  true,
+		ProxyCmdBin:   "cloudflared",
+		ProxyCmdArgs:  []string{"access", "ssh", "--hostname", "%h"},
+	})
+	if err != nil {
+		t.Fatalf("create bastion: %v", err)
+	}
+
+	targetID, err := st.CreateHost(&Host{
+		Name:             "internal-app",
+		Address:          "10.10.0.5",
+		Port:             22,
+		Username:         "deploy",
+		AuthType:         AuthPassword,
+		EncSecretDEK:     sec.EncDEK,
+		EncSecretData:    sec.EncSecret,
+		EncPTYSecretDEK:  ptySec.EncDEK,
+		EncPTYSecretData: ptySec.EncSecret,
+		EncPTYTOTPDEK:    ptyTOTP.EncDEK,
+		EncPTYTOTPData:   ptyTOTP.EncSecret,
+		GuardEnabled:     true,
+		RouteMode:        RoutePTYJump,
+		JumpIDs:          []int64{bastionID},
+		PTYJumpConfig:    `{"template":"jumpserver_direct","target_prompt_regex":"[$#]\\s*$"}`,
+	})
+	if err != nil {
+		t.Fatalf("create pty target: %v", err)
+	}
+
+	gotBastion, err := st.GetHost(bastionID)
+	if err != nil || !gotBastion.IsBastion || !gotBastion.ForwardAgent || gotBastion.RouteMode != RouteProxyCommand || gotBastion.ProxyCmdBin != "cloudflared" || len(gotBastion.ProxyCmdArgs) != 4 {
+		t.Fatalf("unexpected bastion roundtrip: %+v err=%v", gotBastion, err)
+	}
+	gotTarget, err := st.GetHost(targetID)
+	if err != nil || gotTarget.RouteMode != RoutePTYJump || !gotTarget.HasPTYSecret || !gotTarget.HasPTYTOTP {
+		t.Fatalf("unexpected target roundtrip: %+v err=%v", gotTarget, err)
+	}
+
+	// Backup & Restore into pristine store
+	backupPath := filepath.Join(dir, "bastion.sgbak")
+	if err := st.ExportVault(ctx, vault, backupPass, backupPath); err != nil {
+		t.Fatalf("ExportVault: %v", err)
+	}
+	restored, err := Open(filepath.Join(dir, "restored.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if err := restored.RestoreVault(ctx, backupPath, backupPass, newMaster); err != nil {
+		t.Fatalf("RestoreVault: %v", err)
+	}
+	rv := crypto.NewVault()
+	rmeta, err := restored.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rv.Unlock(newMaster, rmeta); err != nil {
+		t.Fatalf("unlock restored: %v", err)
+	}
+	defer rv.Lock()
+	rt, err := restored.GetHost(targetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.RouteMode != RoutePTYJump || rt.PTYJumpConfig != gotTarget.PTYJumpConfig {
+		t.Fatalf("restored pty config mismatch: %+v", rt)
+	}
+	plainPTY, err := rv.DecryptSecret(&crypto.Envelope{EncDEK: rt.EncPTYSecretDEK, EncSecret: rt.EncPTYSecretData})
+	if err != nil || string(plainPTY) != "bastion-second-pass" {
+		t.Fatalf("decrypt restored pty secret: %q err=%v", plainPTY, err)
+	}
+	crypto.Zeroize(plainPTY)
+	plainTOTP, err := rv.DecryptSecret(&crypto.Envelope{EncDEK: rt.EncPTYTOTPDEK, EncSecret: rt.EncPTYTOTPData})
+	if err != nil || string(plainTOTP) != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("decrypt restored pty totp: %q err=%v", plainTOTP, err)
+	}
+	crypto.Zeroize(plainTOTP)
+
+	// Atomic master password rotation on original store
+	if err := st.RotateVault(ctx, vault, oldMaster, newMaster); err != nil {
+		t.Fatalf("RotateVault: %v", err)
+	}
+	rotMeta, err := st.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := crypto.NewVault()
+	if err := v2.Unlock(oldMaster, rotMeta); err == nil {
+		t.Fatalf("old master password should no longer unlock rotated vault")
+	}
+	if err := v2.Unlock(newMaster, rotMeta); err != nil {
+		t.Fatalf("new master password unlock failed: %v", err)
+	}
+	defer v2.Lock()
+	rotTarget, err := st.GetHost(targetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotSec, err := v2.DecryptSecret(&crypto.Envelope{EncDEK: rotTarget.EncPTYSecretDEK, EncSecret: rotTarget.EncPTYSecretData})
+	if err != nil || string(rotSec) != "bastion-second-pass" {
+		t.Fatalf("decrypt rotated pty secret failed: %q err=%v", rotSec, err)
+	}
+	crypto.Zeroize(rotSec)
+	rotTOTP, err := v2.DecryptSecret(&crypto.Envelope{EncDEK: rotTarget.EncPTYTOTPDEK, EncSecret: rotTarget.EncPTYTOTPData})
+	if err != nil || string(rotTOTP) != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("decrypt rotated pty totp failed: %q err=%v", rotTOTP, err)
+	}
+	crypto.Zeroize(rotTOTP)
 }

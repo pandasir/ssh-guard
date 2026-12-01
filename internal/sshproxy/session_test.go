@@ -33,10 +33,13 @@ type mockSSHServer struct {
 	resizeEvents [][2]int
 	emitStderr   string
 	sftpHandler  func(ssh.Channel)
+	shellHandler func(ssh.Channel)
 	sftpStall    bool
-	onConnect    func(*ssh.ServerConn)
-	forward      func(string) (net.Conn, error)
-	global       func(*ssh.ServerConn, <-chan *ssh.Request)
+	onConnect               func(*ssh.ServerConn)
+	forward                 func(string) (net.Conn, error)
+	rejectForwardProhibited bool
+	agentFwdRequested       bool
+	global                  func(*ssh.ServerConn, <-chan *ssh.Request)
 }
 
 func newMockSSHServer(t *testing.T, password, stderrMsg string) *mockSSHServer {
@@ -114,9 +117,15 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 	}
 
 	for newChan := range chans {
-		if newChan.ChannelType() == "direct-tcpip" && s.forward != nil {
-			go acceptTestForward(newChan, s.forward)
-			continue
+		if newChan.ChannelType() == "direct-tcpip" {
+			if s.rejectForwardProhibited {
+				_ = newChan.Reject(ssh.Prohibited, "administratively prohibited")
+				continue
+			}
+			if s.forward != nil {
+				go acceptTestForward(newChan, s.forward)
+				continue
+			}
 		}
 		if newChan.ChannelType() != "session" {
 			_ = newChan.Reject(ssh.UnknownChannelType, "unknown")
@@ -146,6 +155,11 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 					}
 				case "pty-req":
 					_ = req.Reply(true, nil)
+				case "auth-agent-req@openssh.com":
+					s.mu.Lock()
+					s.agentFwdRequested = true
+					s.mu.Unlock()
+					_ = req.Reply(true, nil)
 				case "window-change":
 					if len(req.Payload) >= 8 {
 						cols := int(binary.BigEndian.Uint32(req.Payload[0:4]))
@@ -157,6 +171,10 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 					_ = req.Reply(true, nil)
 				case "shell":
 					_ = req.Reply(true, nil)
+					if s.shellHandler != nil {
+						go s.shellHandler(ch)
+						continue
+					}
 					_, _ = ch.Write([]byte("STDOUT-HELLO\r\n"))
 					if s.emitStderr != "" {
 						_, _ = ch.Stderr().Write([]byte(s.emitStderr))

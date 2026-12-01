@@ -71,3 +71,34 @@ func agentAuthentication(ctx context.Context, host *store.Host) (ssh.AuthMethod,
 	}
 	return ssh.PublicKeysCallback(signers), cleanup
 }
+
+// attachAgentForwarding registers local SSH agent forwarding on an already
+// TOFU/MITM-verified SSH client and session. Callers MUST invoke this only when
+// host.ForwardAgent is explicitly enabled and after host key verification succeeds.
+func attachAgentForwarding(ctx context.Context, client *ssh.Client, session *ssh.Session, host *store.Host) (func(), error) {
+	provider := host.AgentProvider
+	if provider == "" {
+		provider = store.AgentOpenSSH
+	}
+	if err := ValidateAgentConfiguration(provider, host.AgentPipe); err != nil {
+		return nil, err
+	}
+	conn, err := dialLocalAgent(ctx, provider, host.AgentPipe)
+	if err != nil {
+		return nil, fmt.Errorf("启用 Agent Forwarding 失败（无法连接本机 SSH Agent）：%w", err)
+	}
+	if err := agent.ForwardToAgent(client, agent.NewClient(conn)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("注册 Agent Forwarding 通道失败：%w", err)
+	}
+	if err := agent.RequestAgentForwarding(session); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("远端拒绝 Agent Forwarding 请求：%w", err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = conn.Close()
+		})
+	}, nil
+}

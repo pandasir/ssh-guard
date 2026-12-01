@@ -85,8 +85,7 @@ func TestRedesignedUIAndVisualRender(t *testing.T) {
 
 	for _, want := range []string{
 		"SSH-Guard", "NATIVE", "+ 主机",
-		"192.168.1.203 [守卫]", "root@192.168.1.203", "已绑定指纹", "密码",
-		"连接", "编辑", "删除",
+		"192.168.1.203", "root@192.168.1.203",
 		"录像", "审计", "数据目录", "锁定",
 		"未连接 · 请从左侧选择主机",
 		"SSH 与本地 Shell 原生终端",

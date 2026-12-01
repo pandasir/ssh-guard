@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.1.0
+
+- 全场景跳板机与堡垒机登录体系：支持禁用 `AllowTcpForwarding` 的交互式 PTY 跳板（含 JumpServer 等模板、二次密文与 TOTP）、`ProxyCommand` 零信任网关接入（如 AWS SSM / Cloudflared / Teleport）、跳板连接复用池与路由诊断
+- 跳板机快捷工作流：支持将主机标记为跳板机角色、筛选查看其下属目标主机，以及免建卡片的「临时直连」弹窗
+- 侧边栏主机列表重构：改为可折叠分组 + 紧凑双行列表，支持状态圆点与图标徽章（守卫/认证/跳板/活跃会话）、双击或悬停 `▶` 快速连接、右键及 `⋯` 操作菜单
+
 ## 1.0.1
 
 - 主机管理：支持分组与多标签组织、侧栏组合筛选，以及 OpenSSH Config 导入预览（`Host`、`HostName`、`User`、`Port`、`IdentityFile` 与可解析的 `ProxyJump`）

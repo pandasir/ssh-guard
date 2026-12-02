@@ -83,7 +83,7 @@ Built with pure Go, the [`MyGo`](https://github.com/egoist/mygo) native desktop 
     </td>
     <td width="50%" valign="top">
       <h3>🎬 Standard recording and streaming playback</h3>
-      <p>Sessions are recorded automatically as standard <code>asciinema v2 (.cast)</code> files. Only PTY output is captured, so password prompts without echo never reach disk. The built-in Ghostty-native streaming player supports <strong>1x / 2x / 4x</strong> speeds, pause, and resume without loading an entire recording into memory.</p>
+      <p>SSH sessions save PTY output as encrypted <code>.cast.enc</code> recordings. The built-in player streams new recordings and legacy plaintext <code>.cast</code> files after you unlock the vault. Playback supports <strong>1x / 2x / 4x</strong>, pause, and resume. Select a recording and confirm the destination to export a standard plaintext <code>.cast</code> for other asciinema players.</p>
     </td>
   </tr>
 </table>
@@ -131,7 +131,7 @@ flowchart TB
     DEK -->|"Decrypt at handshake, zeroize immediately"| SSHCore
     Desktop <-->|"In-process memory channel"| SSHCore
     SSHCore -->|"SSH PTY (xterm-256color)"| Target["Remote SSH server"]
-    Rec -->|"PTY output only (0600)"| Cast[("Local .cast recording")]
+    Rec -->|"Encrypts PTY output"| Cast[("Local .cast.enc recording")]
 ```
 
 > [!IMPORTANT]
@@ -310,7 +310,7 @@ SSH-Guard's in-app updater performs **no silent background network access** by d
 - **Default data directory**:
   - macOS: `~/Library/Application Support/SSH-Guard`
   - Windows: `%AppData%\SSH-Guard`
-  - Click **"Data Directory"** at the bottom of the sidebar to open it. The database and `.cast` files use `0600` owner-only permissions by default.
+  - Click **"Data Directory"** at the bottom of the sidebar to open it. New recordings use `.cast.enc`. Upgrading keeps legacy plaintext `.cast` files available for playback. Plaintext exports are created with access restricted to the current user.
 - **Windows portable runtime cache**: `SSH-Guard-Windows-amd64-portable.exe` extracts its bundled `ghostty-vt.dll` only on the first SSH connection, local terminal launch, or recording playback. The DLL is verified with streaming SHA-256 and atomically written to `%LocalAppData%\SSH-Guard\natives\ghostty-vt-<first 12 chars of sha256>.dll`, so the lock screen and host management screens carry zero runtime-library overhead.
 
 ## Project structure

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"io"
 	"regexp"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/store"
 )
 
@@ -237,4 +241,171 @@ func TestGuardConfirmationExpiresAndRejectsStaleDecisions(t *testing.T) {
 	if err := s.ResolveGuardConfirmation(request.ID, true); err == nil {
 		t.Fatal("stale approval accepted")
 	}
+}
+
+func holdGuardAuditConnection(t *testing.T, st *store.Store, vault *crypto.Vault, host *store.Host) func() error {
+	t.Helper()
+	ctx := t.Context()
+	key := bytes.Repeat([]byte{3}, 32)
+	rec := &store.Recording{ID: "audit-test", HostID: host.ID, HostName: host.Name, FilePath: "fixture.cast.enc", StartedAt: time.Now()}
+	if err := st.CreateEncryptedRecording(ctx, vault, rec, key); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.GetRecording(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := vault.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the store's only SQLite connection at a controlled publish step.
+	held, release := make(chan struct{}), make(chan struct{})
+	recoveryDone := make(chan error, 1)
+	go func() {
+		recoveryDone <- st.CompleteRecordingRecovery(ctx, vault, revision, *saved, 1, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case err := <-recoveryDone:
+		t.Fatalf("could not hold the SQLite connection: %v", err)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for the SQLite connection to be held")
+	}
+	finish := sync.OnceValue(func() error {
+		close(release)
+		return <-recoveryDone
+	})
+	t.Cleanup(func() { _ = finish() })
+	return finish
+}
+
+func TestGuardConfirmationExpiresWhileAuditConnectionIsBusy(t *testing.T) {
+	st, vault, host, _ := newTestStoreVaultHost(t, "test", true)
+	releaseConnection := holdGuardAuditConnection(t, st, vault, host)
+
+	stdin := &guardTestStdin{}
+	command := "echo fixture"
+	_, _ = stdin.WriteString(command)
+	request := GuardConfirmation{ID: "approval", SessionID: "session", Command: command, Deadline: time.Now().Add(500 * time.Millisecond)}
+	session := &LiveSession{
+		sessionID:     request.SessionID,
+		host:          host,
+		store:         st,
+		stdin:         stdin,
+		transportDone: make(chan struct{}),
+		guardPending:  &guardConfirmationPending{request: request, submission: '\n'},
+	}
+	resolved := make(chan error, 1)
+	go func() { resolved <- session.ResolveGuardConfirmation(request.ID, true) }()
+	select {
+	case err := <-resolved:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("confirmation did not expire during the audit write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("confirmation waited past the deadline for the audit connection")
+	}
+	if got := stdin.String(); got != command+"\x03" {
+		t.Fatalf("expired command was not cleared: %q", got)
+	}
+
+	if err := releaseConnection(); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := st.ListAuditLogs(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range logs {
+		if entry.OperationID == request.ID {
+			t.Fatalf("expired approval was recorded as %q", entry.Result)
+		}
+	}
+	if err := session.ResolveGuardConfirmation(request.ID, true); err == nil {
+		t.Fatal("expired confirmation remained usable")
+	}
+}
+
+type failingGuardStdin struct {
+	sending, release, closed chan struct{}
+}
+
+func (s *failingGuardStdin) Write([]byte) (int, error) {
+	close(s.sending)
+	<-s.release
+	return 0, io.ErrClosedPipe
+}
+
+func (s *failingGuardStdin) Close() error {
+	close(s.closed)
+	return nil
+}
+
+func TestGuardSendFailureAuditCompletesBeforeSessionClose(t *testing.T) {
+	st, vault, host, _ := newTestStoreVaultHost(t, "test", true)
+	stdin := &failingGuardStdin{sending: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	releaseSend := sync.OnceFunc(func() { close(stdin.release) })
+	defer releaseSend()
+	request := GuardConfirmation{ID: "approval", SessionID: "session", Command: "echo fixture", Deadline: time.Now().Add(10 * time.Second)}
+	session := &LiveSession{
+		sessionID:     request.SessionID,
+		host:          host,
+		store:         st,
+		stdin:         stdin,
+		out:           newMemStream(),
+		done:          make(chan struct{}),
+		transportDone: make(chan struct{}),
+		guardPending:  &guardConfirmationPending{request: request, submission: '\n'},
+	}
+	resolved := make(chan error, 1)
+	go func() { resolved <- session.ResolveGuardConfirmation(request.ID, true) }()
+	select {
+	case <-stdin.sending:
+	case err := <-resolved:
+		t.Fatalf("command never reached the writer: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("command writer was not called")
+	}
+
+	releaseConnection := holdGuardAuditConnection(t, st, vault, host)
+	go session.Close()
+	select {
+	case <-session.transportDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not start closing")
+	}
+	releaseSend()
+	select {
+	case <-stdin.closed:
+		t.Fatal("session closed before the send failure could be audited")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := releaseConnection(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-resolved; !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("send failure was not returned: %v", err)
+	}
+	select {
+	case <-session.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not finish closing")
+	}
+	logs, err := st.ListAuditLogs(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range logs {
+		if entry.OperationID == request.ID && entry.Result == "send_failed" {
+			return
+		}
+	}
+	t.Fatal("send failure audit outcome was not persisted")
 }

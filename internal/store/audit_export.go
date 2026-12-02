@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,63 +69,11 @@ func (s *Store) ExportAudit(ctx context.Context, vault *crypto.Vault, filter Aud
 	}
 	defer os.Remove(staging)
 	defer file.Close()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	out := bufio.NewWriter(file)
-	var csvWriter *csv.Writer
-	var jsonWriter *json.Encoder
-	if format == "csv" {
-		csvWriter = csv.NewWriter(out)
-		if err := csvWriter.Write([]string{"time", "host", "event", "severity", "remote_path", "target_path", "mode", "bytes", "result", "reason"}); err != nil {
-			return err
-		}
-	} else {
-		jsonWriter = json.NewEncoder(out)
-	}
-	var cursor *AuditCursor
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		page, err := auditPage(ctx, tx, filter, cursor)
-		if err != nil {
-			return err
-		}
-		for _, entry := range page.Entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			item := exportedAudit{Time: entry.CreatedAt.UTC().Format(time.RFC3339), Host: entry.HostName, Event: entry.EventType, Severity: entry.Severity, RemotePath: entry.RemotePath, TargetPath: entry.TargetPath, Mode: entry.RequestedMode, Bytes: entry.BytesTransferred, Result: entry.Result, Reason: entry.Reason}
-			if csvWriter != nil {
-				values := []string{item.Time, item.Host, item.Event, item.Severity, item.RemotePath, item.TargetPath, item.Mode, strconv.FormatInt(item.Bytes, 10), item.Result, item.Reason}
-				for i := range values {
-					values[i] = auditCSVText(values[i])
-				}
-				if err := csvWriter.Write(values); err != nil {
-					return err
-				}
-			} else if err := jsonWriter.Encode(item); err != nil {
-				return err
-			}
-		}
-		if page.Next == nil {
-			break
-		}
-		cursor = page.Next
-	}
-	if csvWriter != nil {
-		csvWriter.Flush()
-		if err := csvWriter.Error(); err != nil {
-			return err
-		}
+	if err := s.writeAuditSnapshot(ctx, filter, out, format); err != nil {
+		return err
 	}
 	if err := out.Flush(); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -146,4 +94,58 @@ func (s *Store) ExportAudit(ctx context.Context, vault *crypto.Vault, filter Aud
 		}
 		return privatefile.Publish(staging, destination, overwrite)
 	})
+}
+
+func (s *Store) writeAuditSnapshot(ctx context.Context, filter AuditFilter, out io.Writer, format string) error {
+	where, args := auditFilterSQL(filter)
+	query := `SELECT created_at,host_name,event_type,severity,remote_path,target_path,requested_mode,bytes_transferred,result,reason` + where + auditOrder
+	// A single SELECT holds a stable SQLite WAL snapshot until rows is closed.
+	rows, err := s.auditReader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var csvWriter *csv.Writer
+	var jsonWriter *json.Encoder
+	if format == "csv" {
+		csvWriter = csv.NewWriter(out)
+		if err := csvWriter.Write([]string{"time", "host", "event", "severity", "remote_path", "target_path", "mode", "bytes", "result", "reason"}); err != nil {
+			return err
+		}
+	} else {
+		jsonWriter = json.NewEncoder(out)
+	}
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var item exportedAudit
+		var createdAt time.Time
+		if err := rows.Scan(&createdAt, &item.Host, &item.Event, &item.Severity, &item.RemotePath, &item.TargetPath, &item.Mode, &item.Bytes, &item.Result, &item.Reason); err != nil {
+			return err
+		}
+		item.Time = createdAt.UTC().Format(time.RFC3339)
+		if csvWriter != nil {
+			values := []string{item.Time, item.Host, item.Event, item.Severity, item.RemotePath, item.TargetPath, item.Mode, strconv.FormatInt(item.Bytes, 10), item.Result, item.Reason}
+			for i := range values {
+				values[i] = auditCSVText(values[i])
+			}
+			if err := csvWriter.Write(values); err != nil {
+				return err
+			}
+		} else if err := jsonWriter.Encode(item); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if csvWriter != nil {
+		csvWriter.Flush()
+		if err := csvWriter.Error(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

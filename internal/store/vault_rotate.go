@@ -10,6 +10,38 @@ import (
 
 var ErrVaultChanged = errors.New("保险库密码已更改，请重新解锁后重试")
 
+// commitVaultWrite must run after the transaction has acquired the SQLite
+// write lock so a different process cannot rotate the key before commit.
+func commitVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revision uint64) error {
+	if err := checkVaultWrite(ctx, tx, vault, revision); err != nil {
+		return err
+	}
+	return vault.CommitAt(revision, false, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+func checkVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revision uint64) error {
+	stored, err := readVaultMeta(tx.QueryRowContext(ctx, vaultMetaQuery))
+	if errors.Is(err, ErrNotFound) {
+		return ErrVaultChanged
+	}
+	if err != nil {
+		return err
+	}
+	meta, err := vault.MetadataAt(revision)
+	if err != nil {
+		return err
+	}
+	if *stored != meta {
+		return ErrVaultChanged
+	}
+	return nil
+}
+
 // RotateVault checks the current password, replaces only the DEK wrappers and
 // the verifier in one transaction, then wipes the active vault key.
 func (s *Store) RotateVault(ctx context.Context, active *crypto.Vault, current, next string) error {

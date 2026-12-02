@@ -6,7 +6,43 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/iotest"
 )
+
+func TestRecordingReaderPreservesIOErrors(t *testing.T) {
+	var encoded bytes.Buffer
+	key := bytes.Repeat([]byte{4}, 32)
+	writer, err := NewRecordingWriter(&encoded, "fixture", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("fixture output")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ioErr := errors.New("temporary read error")
+	headerSize := len(recordingMagic) + 4
+	for name, offset := range map[string]int{
+		"header":       2,
+		"frame prefix": headerSize + 1,
+		"frame body":   headerSize + 5,
+		"after footer": encoded.Len(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := io.MultiReader(bytes.NewReader(encoded.Bytes()[:offset]), iotest.ErrReader(ioErr))
+			reader, err := NewRecordingReader(source, "fixture", key)
+			if err == nil {
+				defer reader.Close()
+				_, err = io.Copy(io.Discard, reader)
+			}
+			if !errors.Is(err, ioErr) {
+				t.Fatalf("temporary error was replaced: %v", err)
+			}
+		})
+	}
+}
 
 func TestRecordingFormatIntegrity(t *testing.T) {
 	key := bytes.Repeat([]byte{17}, 32)

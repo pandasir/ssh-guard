@@ -118,4 +118,12 @@ func TestRealFIDO2AgentTouchAndCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancel did not close the Agent handshake")
 	}
+	select {
+	case waiting := <-statuses:
+		if waiting {
+			t.Fatal("unexpected signing state after cancellation")
+		}
+	default:
+		t.Fatal("cancellation did not clear the signing wait")
+	}
 }

@@ -3,14 +3,25 @@ package privatefile
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"runtime"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func Create(path string, readable bool) (*os.File, error) {
+	return create(path, readable, 0)
+}
+
+// CreateWithReadSharing allows readers to inspect an active ciphertext file
+// while keeping the same private ACL and denying concurrent writes and deletion.
+func CreateWithReadSharing(path string) (*os.File, error) {
+	return create(path, false, windows.FILE_SHARE_READ)
+}
+
+func create(path string, readable bool, share uint32) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -46,7 +57,7 @@ func Create(path string, readable bool) (*os.File, error) {
 	if readable {
 		access |= windows.GENERIC_READ
 	}
-	handle, err := windows.CreateFile(name, access, 0, &security, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	handle, err := windows.CreateFile(name, access, share, &security, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	runtime.KeepAlive(descriptor)
 	if err != nil {
 		return nil, err

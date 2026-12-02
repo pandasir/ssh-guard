@@ -148,6 +148,7 @@ type App struct {
 	replayOpen            bool
 	recordingExport       *recordingExportDialog
 	recordingRetention    *recordingRetentionDialog
+	recordingCleanup      *recordingCleanupDialog
 	recoveryCancel        context.CancelFunc
 	recoveryDone          <-chan struct{}
 	recordingSweepSignal  chan struct{}
@@ -335,6 +336,7 @@ func (a *App) LockVault(reason string) {
 	a.closeRecordingExport()
 	a.closeAuditExport()
 	a.recordingRetention = nil
+	a.recordingCleanup = nil
 	a.stopRecordingRecovery()
 	a.cancelRouteDiagnostics()
 	a.closeQuickJumpModal()
@@ -417,6 +419,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.closeRecordingExport()
 		a.closeAuditExport()
 		a.recordingRetention = nil
+		a.recordingCleanup = nil
 		a.stopRecordingRecovery()
 		a.cancelRouteDiagnostics()
 		a.closeQuickJumpModal()
@@ -518,6 +521,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderAuditModal(c)
 	a.renderAuditExport(c)
 	a.renderRecordingsModal(c)
+	a.renderRecordingCleanup(c)
 	a.renderRecordingExport(c)
 	a.renderRecordingRetention(c)
 	a.renderReplayModal(c)
@@ -538,6 +542,7 @@ func (a *App) closeSiblingModals() {
 	a.deleteTarget = nil
 	a.auditOpen = false
 	a.recordingsOpen = false
+	a.recordingCleanup = nil
 	a.aboutOpen = false
 }
 

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,34 @@ import (
 type recordingRetentionDialog struct {
 	open, enabled     bool
 	days, maxMiB, err string
+}
+
+type recordingCleanupDialog struct {
+	recording store.Recording
+	open      bool
+}
+
+func (a *App) renderRecordingCleanup(c *ui.Context) {
+	d := a.recordingCleanup
+	if d == nil {
+		return
+	}
+	result := ui.AlertDialog(c, &d.open, "清理损坏或缺失的录像？",
+		"将永久删除会话 "+d.recording.ID+" 的录像记录及仍在受管目录中的对应文件。",
+		"取消", "确认清理")
+	switch result {
+	case 1:
+		a.recordingCleanup = nil
+		a.touchActivity()
+		if err := sshproxy.DeleteDamagedRecording(context.Background(), a.store, a.vault, a.recordingsDir, d.recording); err != nil {
+			a.pushToast("清理录像失败", err.Error(), "error")
+			return
+		}
+		a.openRecordingsModal()
+		signalRecordingSweep(a.recordingSweepSignal)
+	case 0, ui.AlertDismissed:
+		a.recordingCleanup = nil
+	}
 }
 
 func (a *App) openRecordingRetention() {
@@ -55,10 +84,11 @@ func (a *App) renderRecordingRetention(c *ui.Context) {
 		ui.Text(c, "录像保留策略").FontSize(16).Bold().TextColor(colTextPrimary)
 		ui.Checkbox(c.Key("recording-retention-enabled"), &d.enabled, "自动清理受管录像")
 		ui.Text(c, "启用后也会清理符合条件的旧版明文录像。0 表示该项不限。").TextColor(colWarn)
+		ui.Text(c, "容量上限适用于已完成和正在录制的录像。").TextColor(colTextMuted)
 		ui.Field(c, "保留天数", func() { ui.TextInput(c.Key("recording-retention-days"), &d.days).Placeholder("0") })
 		ui.Field(c, "总容量上限（MiB）", func() { ui.TextInput(c.Key("recording-retention-size"), &d.maxMiB).Placeholder("0") })
 		if a.recordingSweepPending {
-			ui.Text(c, "部分录像正在使用，清理会在释放后继续。").TextColor(colWarn)
+			ui.Text(c, "部分受管录像尚未清理，容量仍超过上限。").TextColor(colWarn)
 		}
 		if d.err != "" {
 			ui.Text(c, d.err).TextColor(colDanger)

@@ -17,6 +17,10 @@ func Create(path string, readable bool) (*os.File, error) {
 	return os.OpenFile(path, access|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
+func CreateWithReadSharing(path string) (*os.File, error) {
+	return Create(path, false)
+}
+
 func Publish(staging, destination string, overwrite bool) error {
 	if overwrite {
 		return os.Rename(staging, destination)

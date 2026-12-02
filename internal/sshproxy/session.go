@@ -640,7 +640,7 @@ type guardConfirmationPending struct {
 	timer      *time.Timer
 }
 
-func (s *LiveSession) cancelGuardPendingLocked() {
+func (s *LiveSession) clearGuardPendingLocked() {
 	if s.guardPending == nil {
 		return
 	}
@@ -648,44 +648,79 @@ func (s *LiveSession) cancelGuardPendingLocked() {
 		s.guardPending.timer.Stop()
 	}
 	s.guardPending = nil
+}
+
+func (s *LiveSession) cancelGuardPendingLocked() {
+	if s.guardPending == nil {
+		return
+	}
+	s.clearGuardPendingLocked()
 	_, _ = s.stdin.Write([]byte{0x03})
 }
 
 // ResolveGuardConfirmation permits only the original, still-pending submission.
-func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) error {
+func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	audited := false
+	defer func() {
+		if audited && result != nil {
+			// Keep close ordered after the audit outcome, even if the
+			// confirmation deadline or the transport has already expired.
+			auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.store.RecordGuardOverrideSendFailure(auditCtx, id); err != nil {
+				result = errors.Join(result, fmt.Errorf("无法保存命令发送失败的审计结果: %w", err))
+			}
+		}
+	}()
 	pending := s.guardPending
 	if pending == nil || pending.request.ID != id {
 		return errors.New("命令确认已失效")
+	}
+	select {
+	case <-s.transportDone:
+		s.clearGuardPendingLocked()
+		return io.ErrClosedPipe
+	default:
 	}
 	if !allow || !time.Now().Before(pending.request.Deadline) {
 		s.cancelGuardPendingLocked()
 		return nil
 	}
-	select {
-	case <-s.transportDone:
-		s.guardPending = nil
-		pending.timer.Stop()
-		return io.ErrClosedPipe
-	default:
-	}
 	if s.store == nil || s.host == nil {
 		s.cancelGuardPendingLocked()
 		return errors.New("无法保存命令放行审计")
 	}
-	if err := s.store.RecordGuardOverride(s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, pending.request.Command, pending.request.RuleIDs); err != nil {
+	ctx, cancel := context.WithDeadline(context.Background(), pending.request.Deadline)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.transportDone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	err := s.store.RecordGuardOverride(ctx, s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, pending.request.Command, pending.request.RuleIDs)
+	audited = err == nil
+	select {
+	case <-s.transportDone:
+		s.clearGuardPendingLocked()
+		return io.ErrClosedPipe
+	default:
+	}
+	if err != nil {
 		s.cancelGuardPendingLocked()
 		return err
 	}
-	pending.timer.Stop()
-	s.guardPending = nil
+	if !time.Now().Before(pending.request.Deadline) {
+		s.cancelGuardPendingLocked()
+		return context.DeadlineExceeded
+	}
+	s.clearGuardPendingLocked()
 	n, err := s.stdin.Write([]byte{pending.submission})
 	if err == nil && n != 1 {
 		err = io.ErrShortWrite
-	}
-	if err != nil {
-		_ = s.store.RecordGuardOverrideSendFailure(id)
 	}
 	return err
 }
@@ -713,10 +748,7 @@ func (s *LiveSession) Close() error {
 		s.CancelSFTP()
 		s.closeTransport()
 		s.writeMu.Lock()
-		if s.guardPending != nil {
-			s.guardPending.timer.Stop()
-			s.guardPending = nil
-		}
+		s.clearGuardPendingLocked()
 		s.writeMu.Unlock()
 		if s.stdin != nil {
 			_ = s.stdin.Close()

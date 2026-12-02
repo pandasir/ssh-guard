@@ -61,7 +61,8 @@ type replayController struct {
 	speedStr string
 	progress float64
 	finished bool
-	pauseCh  chan struct{}
+	err      error
+	changed  chan struct{}
 }
 
 func computeReplayDelay(eventTime, elapsed, speed float64) time.Duration {
@@ -72,11 +73,10 @@ func computeReplayDelay(eventTime, elapsed, speed float64) time.Duration {
 	if delta <= 0 {
 		return 0
 	}
-	d := time.Duration(delta * float64(time.Second))
-	if d > replayMaxEventGap {
+	if delta >= replayMaxEventGap.Seconds() {
 		return replayMaxEventGap
 	}
-	return d
+	return time.Duration(delta * float64(time.Second))
 }
 
 func parseSpeedLabel(label string) float64 {
@@ -90,43 +90,27 @@ func parseSpeedLabel(label string) float64 {
 	}
 }
 
-func (rc *replayController) setPaused(paused bool) {
-	rc.mu.Lock()
-	rc.paused = paused
-	if !paused {
-		select {
-		case rc.pauseCh <- struct{}{}:
-		default:
-		}
-	}
-	rc.mu.Unlock()
-}
-
-func (rc *replayController) togglePaused() bool {
+func (rc *replayController) togglePaused() {
 	rc.mu.Lock()
 	rc.paused = !rc.paused
-	paused := rc.paused
-	if !paused {
-		select {
-		case rc.pauseCh <- struct{}{}:
-		default:
-		}
-	}
+	close(rc.changed)
+	rc.changed = make(chan struct{})
 	rc.mu.Unlock()
-	return paused
 }
 
 func (rc *replayController) setSpeedLabel(label string) {
 	rc.mu.Lock()
 	rc.speedStr = label
 	rc.speed = parseSpeedLabel(label)
+	close(rc.changed)
+	rc.changed = make(chan struct{})
 	rc.mu.Unlock()
 }
 
-func (rc *replayController) snapshot() (paused bool, speedStr string, progress float64, finished bool) {
+func (rc *replayController) snapshot() (paused bool, speedStr string, progress float64, finished bool, err error) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	return rc.paused, rc.speedStr, rc.progress, rc.finished
+	return rc.paused, rc.speedStr, rc.progress, rc.finished, rc.err
 }
 
 func (rc *replayController) close() {
@@ -213,7 +197,7 @@ func (a *App) startReplay(rec store.Recording) {
 		done:     done,
 		speed:    2,
 		speedStr: "2x",
-		pauseCh:  make(chan struct{}, 1),
+		changed:  make(chan struct{}),
 	}
 	a.replay = rc
 	a.replayOpen = true
@@ -230,57 +214,23 @@ func (a *App) runReplayLoop(ctx context.Context, rc *replayController) {
 		}
 		ev, err := rc.reader.Next()
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			rc.mu.Lock()
 			if errors.Is(err, io.EOF) {
-				rc.mu.Lock()
 				rc.finished = true
-				rc.mu.Unlock()
-				if a.win != nil {
-					a.win.Update(func() {})
-				}
-			} else if ctx.Err() == nil {
-				go a.runUI(func() {
-					if a.replay == rc {
-						a.pushToast("录像回放失败", err.Error(), "error")
-					}
-				})
+			} else {
+				rc.err = err
+			}
+			rc.mu.Unlock()
+			if a.win != nil {
+				a.win.Update(func() {})
 			}
 			return
 		}
-
-		for {
-			rc.mu.Lock()
-			paused := rc.paused
-			speed := rc.speed
-			rc.mu.Unlock()
-
-			if paused {
-				select {
-				case <-ctx.Done():
-					return
-				case <-rc.pauseCh:
-					continue
-				}
-			}
-
-			delay := computeReplayDelay(ev.Time, elapsed, speed)
-			if delay > 0 {
-				timer := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-			}
-
-			// Re-check paused right after sleep before feeding frame.
-			rc.mu.Lock()
-			stillPaused := rc.paused
-			rc.mu.Unlock()
-			if stillPaused {
-				continue
-			}
-			break
+		if !rc.waitForEvent(ctx, ev.Time-elapsed) {
+			return
 		}
 
 		elapsed = ev.Time
@@ -294,6 +244,40 @@ func (a *App) runReplayLoop(ctx context.Context, rc *replayController) {
 			if a.win != nil {
 				a.win.Update(func() {})
 			}
+		}
+	}
+}
+
+func (rc *replayController) waitForEvent(ctx context.Context, remaining float64) bool {
+	for {
+		rc.mu.Lock()
+		paused, speed, changed := rc.paused, rc.speed, rc.changed
+		rc.mu.Unlock()
+		if paused {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-changed:
+				continue
+			}
+		}
+
+		delay := computeReplayDelay(remaining, 0, speed)
+		if delay == 0 {
+			return ctx.Err() == nil
+		}
+		remaining = min(remaining, delay.Seconds()*speed)
+		started := time.Now()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-changed:
+			timer.Stop()
+			remaining -= time.Since(started).Seconds() * speed
+		case <-timer.C:
+			remaining = 0
 		}
 	}
 }
@@ -440,13 +424,14 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		panel.Height(520)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("终端会话录像 (asciinema .cast · %d 条)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, fmt.Sprintf("终端会话录像 (%d 条)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
 			if subtleButton(c, "保留策略", 5, 12).Clicked() {
 				a.openRecordingRetention()
 			}
 			if subtleButton(c, "关闭", 5, 12).Clicked() {
 				a.recordingsOpen = false
 				a.recordings = nil
+				a.recordingCleanup = nil
 				debug.FreeOSMemory()
 			}
 		})
@@ -470,21 +455,32 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%.1f KB", float64(r.SizeBytes)/1024)).FontSize(12).SingleLine()
 				case 4:
 					status := "已完成"
-					if r.State == "writing" {
-						status = "录制中或未完成"
-					}
-					if r.State == "failed" {
-						status = "保存失败"
-					}
-					if r.State == "deleting" {
+					switch r.State {
+					case "writing":
+						status = "录制中或待检查"
+					case store.RecordingStateFailed:
+						status = "待重试恢复"
+					case store.RecordingStateDamaged:
+						status = "损坏或缺失"
+					case "deleting":
 						status = "待清理"
+					}
+					if r.Format == "cast" || r.Format == "" {
+						status = "明文 · " + status
 					}
 					ui.Text(c, status).FontSize(11).SingleLine()
 				case 5:
 					rec := r
 					ui.Row(c).Gap(5).Children(func() {
-						glowPrimaryButton(c, "回放", 3, 10).OnClick(func() { a.startReplay(rec) })
-						subtleButton(c, "导出", 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
+						switch rec.State {
+						case "", "complete":
+							glowPrimaryButton(c, "回放", 3, 10).OnClick(func() { a.startReplay(rec) })
+							subtleButton(c, "导出", 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
+						case store.RecordingStateDamaged:
+							subtleButton(c, "清理", 3, 10).OnClick(func() {
+								a.recordingCleanup = &recordingCleanupDialog{recording: rec, open: true}
+							})
+						}
 					})
 				}
 			}).Grow(1)
@@ -493,6 +489,7 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 
 	if m.Dismissed() {
 		a.recordings = nil
+		a.recordingCleanup = nil
 		debug.FreeOSMemory()
 	}
 }
@@ -502,7 +499,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 		return
 	}
 	rc := a.replay
-	paused, speedStr, progress, finished := rc.snapshot()
+	paused, speedStr, progress, finished, replayErr := rc.snapshot()
 
 	m := ui.DialogBase(c, &a.replayOpen, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 940)
@@ -521,7 +518,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 			if paused {
 				toggleLabel = "继续"
 			}
-			if glowPrimaryButton(c, toggleLabel, 5, 13).Disabled(finished).Clicked() {
+			if glowPrimaryButton(c, toggleLabel, 5, 13).Disabled(finished || replayErr != nil).Clicked() {
 				rc.togglePaused()
 			}
 			curSpeed := speedStr
@@ -534,6 +531,9 @@ func (a *App) renderReplayModal(c *ui.Context) {
 			}
 			ui.Text(c, progText).FontSize(12).TextColor(colTextMuted)
 		})
+		if replayErr != nil {
+			ui.Text(c, fmt.Sprintf("录像回放失败：%v", replayErr)).FontSize(12).TextColor(colDanger)
+		}
 
 		ui.Box(c).Grow(1).FillWidth().Padding(6).Radius(8).
 			Background(colCanvasBg).Border(1, colBorder).Children(func() {

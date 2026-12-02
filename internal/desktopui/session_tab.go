@@ -590,6 +590,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 }
 
 func (a *App) startTabDial(tab *SessionTab) {
+	tab.hardwareWaiting = false
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.dialCancel = cancel
 	dialDone := make(chan struct{})
@@ -687,6 +688,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
+					cur.hardwareWaiting = false
 					cur.status = "error"
 					cur.statusText = "等待首次指纹信任 (TOFU)"
 					a.enqueueTofu(&tofuItem{
@@ -710,6 +712,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
+					cur.hardwareWaiting = false
 					cur.status = "error"
 					cur.statusText = "安全阻断：检测到主机公钥变更 (疑似 MITM)"
 					a.enqueueTofu(&tofuItem{
@@ -732,6 +735,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 					return
 				}
+				cur.hardwareWaiting = false
 				cur.status = "error"
 				cur.statusText = fmt.Sprintf("连接失败 · %s", hostCopy.Name)
 			})
@@ -760,6 +764,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 				return
 			}
+			cur.hardwareWaiting = false
 			cur.status = "connected"
 			cur.statusText = fmt.Sprintf("已连接 · %s (%s@%s:%d)", hostCopy.Name, hostCopy.Username, hostCopy.Address, hostCopy.Port)
 		})

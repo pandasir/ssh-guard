@@ -74,7 +74,7 @@ func NewEncryptedCastRecorder(dir, sessionID, title string, cols, rows int, key 
 	if err != nil {
 		return nil, err
 	}
-	f, err := privatefile.Create(staging, false)
+	f, err := privatefile.CreateWithReadSharing(staging)
 	if err != nil {
 		lock.Close()
 		return nil, err

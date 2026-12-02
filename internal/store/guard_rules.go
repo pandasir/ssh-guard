@@ -65,12 +65,7 @@ func (s *Store) SaveGuardRule(ctx context.Context, vault *crypto.Vault, rule Gua
 	if err != nil {
 		return err
 	}
-	return vault.CommitAt(revision, false, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
+	return commitVaultWrite(ctx, tx, vault, revision)
 }
 
 func (s *Store) ListGuardRules(ctx context.Context, vault *crypto.Vault) ([]GuardRule, error) {

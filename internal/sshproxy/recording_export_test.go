@@ -70,6 +70,29 @@ func TestExportRecordingAuthenticatedAndPrivate(t *testing.T) {
 	if err := ExportRecording(t.Context(), vault, rec, source, true); err == nil {
 		t.Fatal("source overwrite succeeded")
 	}
+	staged, err := filepath.Glob(filepath.Join(dir, ".ssh-guard-export-*"))
+	if err != nil || len(staged) != 0 {
+		t.Fatalf("export left staging files: %v (%v)", staged, err)
+	}
+	if err := os.WriteFile(source, encrypted.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("existing destination"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExportRecording(t.Context(), vault, rec, dest, false); err == nil {
+		t.Fatal("unconfirmed overwrite succeeded")
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "existing destination" {
+		t.Fatalf("unconfirmed overwrite changed target: %v", err)
+	}
+	if err := ExportRecording(t.Context(), vault, rec, dest, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("confirmed overwrite did not publish recording: %v", err)
+	}
+	assertRecordingExportPrivate(t, dest)
 }
 
 func TestRecordingReaderEncryptedAndCorrupted(t *testing.T) {

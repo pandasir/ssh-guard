@@ -147,6 +147,7 @@ func (a *App) prepareVaultRotation(ctx context.Context, d *vaultDialog) error {
 		a.closeRecordingExport()
 		a.closeAuditExport()
 		a.recordingRetention = nil
+		a.recordingCleanup = nil
 		a.stopRecordingRecovery()
 		a.cancelRouteDiagnostics()
 		a.closeQuickJumpModal()

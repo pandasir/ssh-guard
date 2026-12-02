@@ -143,7 +143,10 @@ func NewRecordingReader(in io.Reader, id string, key []byte) (*RecordingReader, 
 		return nil, ErrInvalidRecording
 	}
 	var header [len(recordingMagic) + 4]byte
-	if _, err := io.ReadFull(in, header[:]); err != nil || !bytes.Equal(header[:len(recordingMagic)], []byte(recordingMagic)) {
+	if err := readRecordingBytes(in, header[:]); err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(header[:len(recordingMagic)], []byte(recordingMagic)) {
 		return nil, ErrInvalidRecording
 	}
 	block, err := aes.NewCipher(key)
@@ -174,8 +177,8 @@ func (r *RecordingReader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	var prefix [4]byte
-	if _, err := io.ReadFull(r.in, prefix[:]); err != nil {
-		r.err = ErrInvalidRecording
+	if err := readRecordingBytes(r.in, prefix[:]); err != nil {
+		r.err = err
 		return 0, r.err
 	}
 	size := binary.BigEndian.Uint32(prefix[:])
@@ -184,8 +187,8 @@ func (r *RecordingReader) Read(p []byte) (int, error) {
 		return 0, r.err
 	}
 	sealed := make([]byte, size)
-	if _, err := io.ReadFull(r.in, sealed); err != nil {
-		r.err = ErrInvalidRecording
+	if err := readRecordingBytes(r.in, sealed); err != nil {
+		r.err = err
 		return 0, r.err
 	}
 	nonce, aad := recordingFrameParameters(r.id, r.header, r.seq, size)
@@ -197,8 +200,13 @@ func (r *RecordingReader) Read(p []byte) (int, error) {
 	}
 	if len(plain) == 0 {
 		var extra [1]byte
-		if n, err := io.ReadFull(r.in, extra[:]); n != 0 || err != io.EOF {
+		n, err := io.ReadFull(r.in, extra[:])
+		switch {
+		case n != 0:
 			r.err = ErrInvalidRecording
+			return 0, r.err
+		case err != io.EOF:
+			r.err = err
 			return 0, r.err
 		}
 		r.finished = true
@@ -206,4 +214,12 @@ func (r *RecordingReader) Read(p []byte) (int, error) {
 	}
 	r.pending = plain
 	return r.Read(p)
+}
+
+func readRecordingBytes(in io.Reader, dst []byte) error {
+	_, err := io.ReadFull(in, dst)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return ErrInvalidRecording
+	}
+	return err
 }

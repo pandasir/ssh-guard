@@ -7,13 +7,14 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
-	"golang.org/x/crypto/ssh/agent"
 	"io"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 type fakeHardwarePublicKey string
@@ -103,6 +104,8 @@ func TestHardwareAgentWaitStartsAfterServerAcceptsIdentityAndCancels(t *testing.
 				t.Fatal(err)
 			}
 			hardware := &stalledHardwareAgent{Agent: agent.NewKeyring(), key: key, requested: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(hardware.release) })
+			t.Cleanup(release)
 			server := newMockSSHServer(t, "", "")
 			server.cfg.PasswordCallback = nil
 			accepted := make(chan struct{}, 1)
@@ -167,7 +170,15 @@ func TestHardwareAgentWaitStartsAfterServerAcceptsIdentityAndCancels(t *testing.
 			case <-time.After(3 * time.Second):
 				t.Fatal("cancellation did not close agent")
 			}
-			close(hardware.release)
+			select {
+			case waiting := <-statuses:
+				if waiting {
+					t.Fatal("unexpected status after cancellation")
+				}
+			default:
+				t.Fatal("cancellation did not clear hardware wait")
+			}
+			release()
 			select {
 			case <-served:
 			case <-time.After(time.Second):

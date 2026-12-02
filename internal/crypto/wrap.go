@@ -28,6 +28,16 @@ func (v *Vault) Revision() (uint64, error) {
 	return v.revision, nil
 }
 
+// MetadataAt returns the persisted key identity of the specified unlock.
+func (v *Vault) MetadataAt(revision uint64) (VaultMeta, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.revision != revision || len(v.kek) != int(argonKeyLen) {
+		return VaultMeta{}, ErrVaultLocked
+	}
+	return v.meta, nil
+}
+
 // CommitAt orders a final publication or SQLite commit against Lock.
 // commit must not call back into this Vault.
 func (v *Vault) CommitAt(revision uint64, lockAfter bool, commit func() error) error {
@@ -40,9 +50,7 @@ func (v *Vault) CommitAt(revision uint64, lockAfter bool, commit func() error) e
 		return err
 	}
 	if lockAfter {
-		Zeroize(v.kek)
-		v.kek = nil
-		v.revision++
+		v.lock()
 	}
 	return nil
 }

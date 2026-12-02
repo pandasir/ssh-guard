@@ -286,3 +286,87 @@ func TestProtectedWritesRejectStaleVaultRevision(t *testing.T) {
 		})
 	}
 }
+
+func TestProtectedWritesRejectKeyRotatedByAnotherStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.db")
+	primary, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { primary.Close() })
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	current, stale := crypto.NewVault(), crypto.NewVault()
+	t.Cleanup(current.Lock)
+	t.Cleanup(stale.Lock)
+	meta, err := current.Setup(backupTestMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.SaveVaultMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Unlock(backupTestMaster, meta); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := t.Context()
+	rule := GuardRule{Name: "original", Action: "confirm", Pattern: "fixture"}
+	if err := other.SaveGuardRule(ctx, stale, rule); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := other.ListGuardRules(ctx, stale)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("initial rules: %v, %v", rules, err)
+	}
+	rule = rules[0]
+	if err := primary.RotateVault(ctx, current, backupTestMaster, backupTestNext); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &Recording{ID: "fixture", HostID: 1, HostName: "fixture", FilePath: "fixture.cast.enc", StartedAt: time.Now()}
+	key := bytes.Repeat([]byte{42}, 32)
+	if err := other.CreateEncryptedRecording(ctx, stale, rec, key); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale recording key: %v", err)
+	}
+	if _, err := primary.GetRecording(rec.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale recording was committed: %v", err)
+	}
+	if err := other.SaveGuardRule(ctx, stale, GuardRule{Name: "new", Action: "confirm", Pattern: "fixture"}); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale rule insert: %v", err)
+	}
+	rule.Pattern = "updated"
+	if err := other.SaveGuardRule(ctx, stale, rule); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale rule update: %v", err)
+	}
+
+	meta, err = other.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Unlock(backupTestNext, meta); err != nil {
+		t.Fatal(err)
+	}
+	rules, err = primary.ListGuardRules(ctx, stale)
+	if err != nil || len(rules) != 1 || rules[0].Pattern != "fixture" {
+		t.Fatalf("stale writes changed the rotated rules: %v, %v", rules, err)
+	}
+	if err := other.SaveGuardRule(ctx, stale, rule); err != nil {
+		t.Fatalf("rule update after unlocking with the new key: %v", err)
+	}
+	if err := other.CreateEncryptedRecording(ctx, stale, rec, key); err != nil {
+		t.Fatalf("recording creation after unlocking with the new key: %v", err)
+	}
+	saved, err := primary.GetRecording(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := stale.UnwrapRecordingKey(rec.ID, saved.EncDEK)
+	defer crypto.Zeroize(dek)
+	if err != nil || !bytes.Equal(dek, key) {
+		t.Fatalf("new recording key could not be unwrapped: %v", err)
+	}
+}

@@ -238,6 +238,8 @@ go tool mygo dev
 
 主机也可以选择「本机 SSH Agent」。macOS 和 Linux 使用 `SSH_AUTH_SOCK` 指向的 socket，Windows 默认连接系统 OpenSSH Authentication Agent 的本机命名管道。使用现代 Pageant 时，将它通过 `--openssh-config` 导出的 `IdentityAgent` 本机管道路径填入主机表单。Agent 仅为已验证的 SSH 握手签名，私钥留在 Agent 内。安全密钥身份触发签名时，连接标签显示等待提示，可按照设备要求操作或取消；等待最多两分钟。[Pageant 官方说明](https://www.chiark.greenend.org.uk/~sgtatham/putty/wishlist/win-pageant-openssh-interop.html)
 
+可在 macOS 或 Linux 上使用已加载 FIDO2 测试身份的 OpenSSH Agent 验证触碰和取消。运行 `SSH_GUARD_FIDO2_REAL=1 go test -v ./internal/sshproxy -run '^TestRealFIDO2AgentTouchAndCancellation$' -count=1`，第一次提示时操作密钥，第二次保持不触碰，由测试取消签名。验收时记录系统版本、OpenSSH Agent 版本、安全密钥型号和身份类型。
+
 需要口令、OTP 或多轮询问时，可将主机认证方式设为 `Keyboard-Interactive`。如果服务端在公钥、Agent 或密码认证后继续询问，勾选「允许服务端请求交互认证」。升级会为既有密码主机保留交互入口，服务端发来提示时由用户输入，应答仅用于当前 SSH 握手。
 
 #### 离线备份、换机和更换主密码
@@ -383,7 +385,7 @@ SSH-Guard 的应用内更新默认**零后台静默联网**，仅在用户手动
 - **默认数据目录**：
   - macOS：`~/Library/Application Support/SSH-Guard`
   - Windows：`%AppData%\SSH-Guard`
-  - 可在侧边栏底部点击 **「数据目录」** 一键定位；数据库与录像文件使用用户私有权限。新录像保存为 `.cast.enc`，旧版 `.cast` 可以回放。
+  - 可在侧边栏底部点击 **「数据目录」** 一键定位。数据库与录像文件使用用户私有权限。v1.2.0 新录像使用保险库保护的 `.cast.enc` 格式，升级会保留旧版明文 `.cast` 并继续支持回放。要用其他 asciinema 播放器查看新录像，请先解锁，在录像列表选择「导出」并确认保存路径。导出的 `.cast` 可直接读取，文件创建时使用仅当前用户可访问的权限。
 - **Windows 绿色版运行库缓存**：`SSH-Guard-Windows-amd64-portable.exe` 在首次建立 SSH 连接、打开本地终端或回放录像时，才会将内置 `ghostty-vt.dll` 经流式 SHA-256 校验并原子释放至 `%LocalAppData%\SSH-Guard\natives\ghostty-vt-<sha256前12位>.dll`，锁屏与主机管理界面零运行库开销。
 
 ---

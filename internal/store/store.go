@@ -151,6 +151,7 @@ type Recording struct {
 
 type Store struct {
 	db           *sql.DB
+	auditReader  *sql.DB
 	auditOwner   string
 	auditDir     string
 	auditLock    *os.File
@@ -163,17 +164,25 @@ type Store struct {
 }
 
 func Open(dbPath string) (*Store, error) {
+	if dbPath != ":memory:" {
+		var err error
+		dbPath, err = filepath.Abs(dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve database path: %w", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
 
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-256)&_pragma=mmap_size(0)&_pragma=temp_store(FILE)", dbPath)
+	const connectionPragmas = "_pragma=busy_timeout(5000)&_pragma=cache_size(-256)&_pragma=mmap_size(0)&_pragma=temp_store(FILE)"
+	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&" + connectionPragmas
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// Single-user local SQLite: keep strictly one connection to avoid multiple
-	// modernc.org/sqlite page caches and mmap arenas.
+	// Keep ordinary store operations on one connection to limit page caches
+	// and mmap arenas. Audit export opens its own reader only when needed.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	if err := db.Ping(); err != nil {
@@ -184,13 +193,23 @@ func Open(dbPath string) (*Store, error) {
 	// Restrict DB file permissions to owner only
 	_ = os.Chmod(dbPath, 0o600)
 
-	s := &Store{db: db}
+	s := &Store{db: db, auditReader: db}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate db: %w", err)
 	}
+	if dbPath != ":memory:" {
+		reader, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&"+connectionPragmas)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open audit reader: %w", err)
+		}
+		reader.SetMaxOpenConns(1)
+		reader.SetMaxIdleConns(0)
+		s.auditReader = reader
+	}
 	if err := s.startSFTPAuditOwner(filepath.Dir(dbPath)); err != nil {
-		_ = db.Close()
+		_ = s.Close()
 		return nil, fmt.Errorf("initialize audit ownership: %w", err)
 	}
 	return s, nil
@@ -205,6 +224,9 @@ func (s *Store) Close() error {
 		}
 		s.auditMu.Unlock()
 		s.closeErr = s.db.Close()
+		if s.auditReader != s.db {
+			s.closeErr = errors.Join(s.closeErr, s.auditReader.Close())
+		}
 		if s.auditLock != nil {
 			if err := s.auditLock.Close(); s.closeErr == nil {
 				s.closeErr = err

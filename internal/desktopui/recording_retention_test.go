@@ -1,11 +1,64 @@
 package desktopui
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"ssh-guard/internal/sshproxy"
+	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestDamagedRecordingCleanupRequiresConfirmation(t *testing.T) {
+	app, err := NewApp(Options{DataDir: t.TempDir(), SkipLoadVT: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+	app.unlockPass, app.unlockConfirm = "recording-test-password", "recording-test-password"
+	app.submitUnlock()
+	app.stopRecordingRecovery()
+	ctx := t.Context()
+	rec := &store.Recording{ID: "missing-session", FilePath: filepath.Join(app.recordingsDir, "missing-session.cast.enc"), StartedAt: time.Now()}
+	if err := app.store.CreateEncryptedRecording(ctx, app.vault, rec, bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sshproxy.RecoverRecordings(ctx, app.store, app.vault, app.recordingsDir); err != nil {
+		t.Fatal(err)
+	}
+	app.openRecordingsModal()
+	screen := ui.NewTester(app.View, 1280, 820)
+	screen.Frame()
+	if !screen.HasText("损坏或缺失") {
+		t.Fatal("damaged recording status is missing")
+	}
+	if err := screen.Click("清理"); err != nil {
+		t.Fatal(err)
+	}
+	if !screen.HasText("确认清理") {
+		t.Fatal("cleanup confirmation is missing")
+	}
+	if err := screen.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.store.GetRecording(rec.ID); err != nil {
+		t.Fatalf("cancel removed the recording: %v", err)
+	}
+	if err := screen.Click("清理"); err != nil {
+		t.Fatal(err)
+	}
+	if err := screen.Click("确认清理"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.store.GetRecording(rec.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("confirmed cleanup retained the recording: %v", err)
+	}
+}
 
 func TestRecordingRetentionSettings(t *testing.T) {
 	app, err := NewApp(Options{DataDir: t.TempDir(), SkipLoadVT: true})

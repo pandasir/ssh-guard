@@ -83,7 +83,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>🎬 표준 녹화와 스트리밍 재생</h3>
-      <p>세션은 표준 <code>asciinema v2 (.cast)</code> 파일로 자동 녹화됩니다. PTY 출력만 수집하므로 에코 없는 비밀번호 입력이 디스크에 남지 않습니다. 내장 Ghostty 네이티브 스트리밍 플레이어는 <strong>1x / 2x / 4x</strong> 속도 전환, 일시 정지, 이어서 재생을 지원하며 녹화 전체를 메모리에 로드할 필요가 없습니다.</p>
+      <p>SSH 세션의 PTY 출력은 암호화된 <code>.cast.enc</code> 파일에 저장됩니다. 보관소를 잠금 해제하면 새 녹화와 기존 평문 <code>.cast</code>를 내장 플레이어에서 스트리밍으로 재생할 수 있습니다. <strong>1x / 2x / 4x</strong> 속도 전환, 일시 정지, 이어서 재생을 지원합니다. 다른 asciinema 플레이어를 사용하려면 녹화와 저장 위치를 선택하고 평문 <code>.cast</code> 내보내기를 확인하세요.</p>
     </td>
   </tr>
 </table>
@@ -131,7 +131,7 @@ flowchart TB
     DEK -->|"핸드셰이크 시 복호화 후 즉시 0으로 지움"| SSHCore
     Desktop <-->|"프로세스 내 메모리 채널"| SSHCore
     SSHCore -->|"SSH PTY (xterm-256color)"| Target["원격 SSH 서버"]
-    Rec -->|"PTY 출력만 (0600)"| Cast[("로컬 .cast 녹화")]
+    Rec -->|"PTY 출력 암호화"| Cast[("로컬 .cast.enc 녹화")]
 ```
 
 > [!IMPORTANT]
@@ -310,7 +310,7 @@ SSH-Guard의 앱 내 업데이트는 기본적으로 **백그라운드 자동 �
 - **기본 데이터 디렉터리**:
   - macOS: `~/Library/Application Support/SSH-Guard`
   - Windows: `%AppData%\SSH-Guard`
-  - 사이드바 하단의 **"데이터 디렉터리"**를 클릭하면 바로 열 수 있습니다. 데이터베이스와 `.cast` 파일은 기본적으로 `0600`(소유자만 읽기 가능) 권한이 설정됩니다.
+  - 사이드바 하단의 **"데이터 디렉터리"**를 클릭하면 바로 열 수 있습니다. 새 녹화는 `.cast.enc` 형식이며 업그레이드 후에도 기존 평문 `.cast`를 재생할 수 있습니다. 내보낸 평문 파일은 현재 사용자만 접근할 수 있는 권한으로 생성됩니다.
 - **Windows 포터블 런타임 캐시**: `SSH-Guard-Windows-amd64-portable.exe`는 첫 SSH 연결, 로컬 터미널 실행 또는 녹화 재생 시에만 내장 `ghostty-vt.dll`을 스트리밍 SHA-256으로 검증하고 `%LocalAppData%\SSH-Guard\natives\ghostty-vt-<sha256 앞 12자>.dll`에 원자적으로 추출합니다. 잠금 화면과 호스트 관리 화면에서는 런타임 라이브러리 오버헤드가 전혀 없습니다.
 
 ## 프로젝트 구조

@@ -1,10 +1,13 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +15,65 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAuditExportSnapshotDoesNotBlockAuditWrites(t *testing.T) {
+	s := backupTestStore(t)
+	_, err := s.db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<150)
+		INSERT INTO audit_logs(event_type,remote_path,created_at)
+		SELECT 'SFTP_UPLOAD',printf('/file/%03d',x),'2026-01-01 12:00:00' FROM n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		err := s.writeAuditSnapshot(t.Context(), AuditFilter{Event: "SFTP_UPLOAD"}, writer, "ndjson")
+		writer.CloseWithError(err)
+		done <- err
+	}()
+
+	stream := json.NewDecoder(bufio.NewReader(reader))
+	var entry exportedAudit
+	if err := stream.Decode(&entry); err != nil || entry.RemotePath != "/file/150" {
+		t.Fatalf("unexpected first row: %+v, %v", entry, err)
+	}
+
+	// Keep the reader open and blocked on output while the normal writer commits.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	intent := SFTPAuditIntent{OperationID: "during-export", Event: "SFTP_UPLOAD", RemotePath: "/new"}
+	if err := s.BeginSFTPAudits(ctx, []SFTPAuditIntent{intent}); err != nil {
+		t.Fatalf("export blocked a new audit intent: %v", err)
+	}
+	if err := s.FinishSFTPAudit(intent.OperationID, "complete", "", 10); err != nil {
+		t.Fatalf("export blocked the audit outcome: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE audit_logs SET remote_path='/updated' WHERE remote_path='/file/001'`); err != nil {
+		t.Fatal(err)
+	}
+
+	count := 1
+	for {
+		err := stream.Decode(&entry)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		count++
+		if path := fmt.Sprintf("/file/%03d", 151-count); entry.RemotePath != path {
+			t.Fatalf("row %d changed in the snapshot: got %q, want %q", count, entry.RemotePath, path)
+		}
+	}
+	if err := <-done; err != nil || count != 150 {
+		t.Fatalf("snapshot ended with %d rows: %v", count, err)
+	}
+	if stats := s.auditReader.Stats(); stats.OpenConnections != 0 {
+		t.Fatalf("export kept an idle connection: %+v", stats)
+	}
+}
 
 func TestAuditPagingFilteringAndRedactedExport(t *testing.T) {
 	s, v, _ := backupTestSource(t)

@@ -7,6 +7,9 @@ import (
 	"ssh-guard/internal/crypto"
 )
 
+const RecordingStateFailed = "failed"
+const RecordingStateDamaged = "damaged"
+
 func (s *Store) PendingRecordings(ctx context.Context, after string) ([]Recording, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek FROM recordings WHERE format = 'encrypted' AND state IN ('writing','failed') AND id > ? ORDER BY id LIMIT 32`, after)
 	if err != nil {
@@ -56,12 +59,67 @@ func (s *Store) CompleteRecordingRecovery(ctx context.Context, vault *crypto.Vau
 }
 
 func (s *Store) FinishEncryptedRecording(id string, endedAt time.Time, size int64, complete bool) error {
-	state := "failed"
+	state := RecordingStateFailed
 	if complete {
 		state = "complete"
 	}
 	_, err := s.db.Exec(`UPDATE recordings SET ended_at = ?, retention_ended_ns = ?, size_bytes = ?, state = ? WHERE id = ?`, endedAt, endedAt.UnixNano(), size, state, id)
 	return err
+}
+
+func (s *Store) MarkRecordingRecoveryFailure(ctx context.Context, vault *crypto.Vault, revision uint64, rec Recording, damaged bool) error {
+	state := RecordingStateFailed
+	if damaged {
+		state = RecordingStateDamaged
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE recordings SET state=? WHERE id=? AND format='encrypted' AND state IN ('writing','failed') AND enc_dek=? AND file_path=?`, state, rec.ID, rec.EncDEK, rec.FilePath)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrVaultChanged
+	}
+	return commitVaultWrite(ctx, tx, vault, revision)
+}
+
+func (s *Store) RemoveDamagedRecording(ctx context.Context, vault *crypto.Vault, revision uint64, rec Recording, remove func() error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id=? AND format='encrypted' AND state=? AND enc_dek=? AND file_path=?`, rec.ID, RecordingStateDamaged, rec.EncDEK, rec.FilePath)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	if err := checkVaultWrite(ctx, tx, vault, revision); err != nil {
+		return err
+	}
+	return vault.CommitAt(revision, false, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := remove(); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // CreateEncryptedRecording commits the wrapped key against the same vault
@@ -84,10 +142,5 @@ func (s *Store) CreateEncryptedRecording(ctx context.Context, vault *crypto.Vaul
 	if err != nil {
 		return err
 	}
-	return vault.CommitAt(revision, false, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
+	return commitVaultWrite(ctx, tx, vault, revision)
 }

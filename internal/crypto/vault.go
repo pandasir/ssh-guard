@@ -53,6 +53,7 @@ type Vault struct {
 	mu       sync.RWMutex
 	kek      []byte
 	revision uint64
+	meta     VaultMeta
 }
 
 func NewVault() *Vault {
@@ -111,16 +112,18 @@ func (v *Vault) Setup(masterPassword string) (*VaultMeta, error) {
 		return nil, fmt.Errorf("create verifier: %w", err)
 	}
 
+	meta := VaultMeta{
+		SaltBase64:     base64.StdEncoding.EncodeToString(salt),
+		VerifierBase64: base64.StdEncoding.EncodeToString(verifier),
+	}
 	v.mu.Lock()
 	Zeroize(v.kek)
 	v.kek = kek
+	v.meta = meta
 	v.revision++
 	v.mu.Unlock()
 
-	return &VaultMeta{
-		SaltBase64:     base64.StdEncoding.EncodeToString(salt),
-		VerifierBase64: base64.StdEncoding.EncodeToString(verifier),
-	}, nil
+	return &meta, nil
 }
 
 // Unlock derives KEK from masterPassword, validates against stored verifier, and caches KEK in memory.
@@ -146,6 +149,7 @@ func (v *Vault) Unlock(masterPassword string, meta *VaultMeta) error {
 	v.mu.Lock()
 	Zeroize(v.kek)
 	v.kek = kek
+	v.meta = *meta
 	v.revision++
 	v.mu.Unlock()
 	return nil
@@ -154,10 +158,15 @@ func (v *Vault) Unlock(masterPassword string, meta *VaultMeta) error {
 // Lock wipes the in-memory KEK immediately.
 func (v *Vault) Lock() {
 	v.mu.Lock()
+	v.lock()
+	v.mu.Unlock()
+}
+
+func (v *Vault) lock() {
 	Zeroize(v.kek)
 	v.kek = nil
+	v.meta = VaultMeta{}
 	v.revision++
-	v.mu.Unlock()
 }
 
 // IsUnlocked returns whether KEK is currently loaded in memory.

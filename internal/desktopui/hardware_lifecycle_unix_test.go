@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func (a *stalledLifecycleAgent) Sign(ssh.PublicKey, []byte) (*ssh.Signature, err
 }
 
 func TestHardwareSigningDrainedBeforeVaultLockAndExit(t *testing.T) {
-	for _, action := range []string{"lock", "rotate", "exit"} {
+	for _, action := range []string{"rejected", "lock", "rotate", "exit"} {
 		t.Run(action, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "sg-life-")
 			if err != nil {
@@ -59,6 +60,8 @@ func TestHardwareSigningDrainedBeforeVaultLockAndExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			hardware := &stalledLifecycleAgent{Agent: agent.NewKeyring(), key: key, entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(hardware.release) })
+			defer release()
 			served := make(chan struct{})
 			go func() {
 				defer close(served)
@@ -119,6 +122,22 @@ func TestHardwareSigningDrainedBeforeVaultLockAndExit(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("hardware signing did not start")
 			}
+			waitCond(t, 3*time.Second, func() bool {
+				app.uiMu.Lock()
+				defer app.uiMu.Unlock()
+				tab := app.activeSessionTab()
+				return tab != nil && tab.hardwareWaiting
+			}, "hardware wait shown in the connection tab")
+			if action == "rejected" {
+				release()
+				waitCond(t, 3*time.Second, func() bool {
+					app.uiMu.Lock()
+					defer app.uiMu.Unlock()
+					tab := app.activeSessionTab()
+					return tab != nil && tab.status == "error" && !tab.hardwareWaiting
+				}, "rejected hardware signing cleared the wait")
+				return
+			}
 			done := make(chan struct{})
 			go func() {
 				if action == "lock" {
@@ -149,13 +168,13 @@ func TestHardwareSigningDrainedBeforeVaultLockAndExit(t *testing.T) {
 			select {
 			case <-done:
 			case <-time.After(15 * time.Second):
-				close(hardware.release)
+				release()
 				t.Fatal("vault lifecycle stalled on hardware signing")
 			}
 			if app.vault.IsUnlocked() {
 				t.Fatal("vault key survived lifecycle action")
 			}
-			close(hardware.release)
+			release()
 			select {
 			case <-served:
 			case <-time.After(3 * time.Second):

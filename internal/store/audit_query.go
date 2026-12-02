@@ -2,12 +2,12 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"time"
 )
 
 const auditPageSize = 100
+const auditOrder = ` ORDER BY created_at DESC,id DESC`
 
 type AuditFilter struct {
 	HostID      int64
@@ -26,12 +26,8 @@ type AuditPage struct {
 	Next    *AuditCursor
 }
 
-type auditQueryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func auditPage(ctx context.Context, db auditQueryer, filter AuditFilter, cursor *AuditCursor) (AuditPage, error) {
-	query := `SELECT id,host_id,host_name,event_type,severity,client_ip,detail,created_at,COALESCE(operation_id,''),session_id,batch_id,item_id,remote_path,target_path,requested_mode,bytes_transferred,result,reason,CAST(created_at AS TEXT) FROM audit_logs WHERE 1=1`
+func auditFilterSQL(filter AuditFilter) (string, []any) {
+	query := ` FROM audit_logs WHERE 1=1`
 	var args []any
 	if filter.HostID > 0 {
 		query += ` AND host_id=?`
@@ -55,13 +51,19 @@ func auditPage(ctx context.Context, db auditQueryer, filter AuditFilter, cursor 
 		query += ` AND (host_name LIKE ? ESCAPE '\' OR event_type LIKE ? ESCAPE '\' OR detail LIKE ? ESCAPE '\' OR remote_path LIKE ? ESCAPE '\' OR target_path LIKE ? ESCAPE '\')`
 		args = append(args, term, term, term, term, term)
 	}
+	return query, args
+}
+
+func (s *Store) ListAuditPage(ctx context.Context, filter AuditFilter, cursor *AuditCursor) (AuditPage, error) {
+	where, args := auditFilterSQL(filter)
+	query := `SELECT id,host_id,host_name,event_type,severity,client_ip,detail,created_at,COALESCE(operation_id,''),session_id,batch_id,item_id,remote_path,target_path,requested_mode,bytes_transferred,result,reason,CAST(created_at AS TEXT)` + where
 	if cursor != nil {
 		query += ` AND (created_at<? OR (created_at=? AND id<?))`
 		args = append(args, cursor.Created, cursor.Created, cursor.ID)
 	}
-	query += ` ORDER BY created_at DESC,id DESC LIMIT ?`
+	query += auditOrder + ` LIMIT ?`
 	args = append(args, auditPageSize+1)
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return AuditPage{}, err
 	}
@@ -82,8 +84,4 @@ func auditPage(ctx context.Context, db auditQueryer, filter AuditFilter, cursor 
 		last = AuditCursor{Created: raw, ID: entry.ID}
 	}
 	return page, rows.Err()
-}
-
-func (s *Store) ListAuditPage(ctx context.Context, filter AuditFilter, cursor *AuditCursor) (AuditPage, error) {
-	return auditPage(ctx, s.db, filter, cursor)
 }

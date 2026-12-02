@@ -15,6 +15,8 @@ import (
 	"ssh-guard/internal/store"
 )
 
+const recordingSweepLockName = ".retention.lock"
+
 // SweepRecordings returns whether the capacity target still requires cleanup.
 func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, dir string) (bool, error) {
 	policy, err := st.GetRecordingRetention(ctx)
@@ -37,23 +39,19 @@ func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, 
 		return false, err
 	}
 	defer root.Close()
-	nameFor := func(rec store.Recording) string {
-		if rec.ID == "" || rec.ID == "." || rec.ID == ".." || strings.ContainsAny(rec.ID, `/\`) {
-			return ""
-		}
-		ext := ".cast"
-		if rec.Format == "encrypted" {
-			ext = ".cast.enc"
-		} else if rec.Format != "cast" && rec.Format != "" {
-			return ""
-		}
-		name := rec.ID + ext
-		path, err := filepath.Abs(rec.FilePath)
-		if err != nil || path != filepath.Join(dir, name) {
-			return ""
-		}
-		return name
+
+	// Keep the capacity snapshot and all of its deletions in the same sweep,
+	// including when another application instance shares this directory.
+	sweepLock, err := lockRecordingSweep(ctx, filepath.Join(dir, recordingSweepLockName))
+	if err != nil {
+		return false, err
 	}
+	defer sweepLock.Close()
+	policy, err = st.GetRecordingRetention(ctx)
+	if err != nil || !policy.Enabled {
+		return false, err
+	}
+
 	var total int64
 	addSize := func(size int64) {
 		if size > math.MaxInt64-total {
@@ -85,7 +83,7 @@ func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, 
 		}
 	}
 	err = walk(func(candidate store.RetentionCandidate) error {
-		name := nameFor(candidate.Recording)
+		name := managedRecordingName(dir, candidate.Recording)
 		if name == "" {
 			return nil
 		}
@@ -112,9 +110,22 @@ func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, 
 		}
 		for _, rec := range batch {
 			afterPending = rec.ID
-			name := nameFor(rec)
+			if rec.State == store.RecordingStateFailed {
+				continue
+			}
+			name := managedRecordingName(dir, rec)
 			if name == "" {
 				continue
+			}
+			// An abandoned writing row should not consume the budget for
+			// healthy recordings while it awaits recovery.
+			lock, err := privatefile.TryLock(filepath.Join(dir, name+".lock"))
+			if err == nil {
+				lock.Close()
+				continue
+			}
+			if !errors.Is(err, privatefile.ErrLockBusy) {
+				return false, err
 			}
 			final, finalErr := root.Lstat(name)
 			if finalErr != nil && !errors.Is(finalErr, os.ErrNotExist) {
@@ -141,7 +152,7 @@ func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, 
 		if rec.State != "deleting" && !(policy.Days > 0 && rec.EndedAt.Before(cutoff)) && !(policy.MaxBytes > 0 && total > policy.MaxBytes) {
 			return nil
 		}
-		name := nameFor(rec)
+		name := managedRecordingName(dir, rec)
 		if name == "" {
 			return nil
 		}
@@ -180,4 +191,43 @@ func SweepRecordings(ctx context.Context, st *store.Store, vault *crypto.Vault, 
 		return nil
 	})
 	return policy.MaxBytes > 0 && total > policy.MaxBytes, err
+}
+
+func managedRecordingName(dir string, rec store.Recording) string {
+	if rec.ID == "" || rec.ID == "." || rec.ID == ".." || strings.ContainsAny(rec.ID, `/\`) {
+		return ""
+	}
+	ext := ".cast"
+	if rec.Format == "encrypted" {
+		ext = ".cast.enc"
+	} else if rec.Format != "cast" && rec.Format != "" {
+		return ""
+	}
+	name := rec.ID + ext
+	path, err := filepath.Abs(rec.FilePath)
+	if err != nil || path != filepath.Join(dir, name) {
+		return ""
+	}
+	return name
+}
+
+func lockRecordingSweep(ctx context.Context, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	lock, err := privatefile.TryLock(path)
+	if !errors.Is(err, privatefile.ErrLockBusy) {
+		return lock, err
+	}
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for errors.Is(err, privatefile.ErrLockBusy) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			lock, err = privatefile.TryLock(path)
+		}
+	}
+	return lock, err
 }

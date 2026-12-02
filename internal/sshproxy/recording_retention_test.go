@@ -2,6 +2,8 @@ package sshproxy
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,81 @@ import (
 	"ssh-guard/internal/privatefile"
 	"ssh-guard/internal/store"
 )
+
+func TestConcurrentRecordingSweepsShareCapacitySnapshot(t *testing.T) {
+	st, vault, host, dir := newTestStoreVaultHost(t, "test", false)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"oldest", "middle", "newest"}
+	for i, id := range ids {
+		path := filepath.Join(dir, id+".cast")
+		if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 10), 0600); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now().Add(time.Duration(i-72) * time.Hour)
+		if err := st.CreateRecording(&store.Recording{ID: id, HostID: host.ID, HostName: host.Name, FilePath: path, StartedAt: started}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetRecordingRetention(t.Context(), store.RecordingRetention{Enabled: true, MaxBytes: 20}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.Open(filepath.Join(filepath.Dir(dir), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	// Hold the sweep lock through a competing caller's deadline.
+	lock, err := privatefile.TryLock(filepath.Join(dir, recordingSweepLockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	waitCtx, stopWaiting := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stopWaiting()
+	if _, err := SweepRecordings(waitCtx, other, vault, dir); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("competing sweep did not respect its deadline: %v", err)
+	}
+	for _, id := range ids {
+		if _, err := os.Stat(filepath.Join(dir, id+".cast")); err != nil {
+			t.Fatalf("competing sweep changed %s: %v", id, err)
+		}
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, instance := range []*store.Store{st, other} {
+		go func() {
+			<-start
+			pending, err := SweepRecordings(ctx, instance, vault, dir)
+			if err == nil && pending {
+				err = errors.New("capacity still exceeded")
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("sweep failed: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ids[0]+".cast")); !os.IsNotExist(err) {
+		t.Fatalf("oldest recording was not deleted: %v", err)
+	}
+	for _, id := range ids[1:] {
+		if _, err := os.Stat(filepath.Join(dir, id+".cast")); err != nil {
+			t.Fatalf("sweeps deleted too many recordings, %s: %v", id, err)
+		}
+	}
+}
 
 func TestRecordingRetentionDefaultsAndProtectsActiveFiles(t *testing.T) {
 	st, vault, host, dir := newTestStoreVaultHost(t, "test", false)

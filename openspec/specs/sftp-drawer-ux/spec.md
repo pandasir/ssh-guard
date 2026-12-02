@@ -7,19 +7,19 @@ Provide a responsive, native right-side SFTP drawer alongside the SSH terminal w
 ## Requirements
 
 ### Requirement: Resizable right-side SFTP drawer layout
-When SFTP is open in a connected SSH tab, the application SHALL display the remote file drawer to the right of the terminal pane with a draggable divider so the terminal retains full vertical height, and SHALL keep SFTP actions hidden in local tabs.
+When SFTP is open in a connected SSH pane, the application SHALL display that pane's remote file drawer to the right of the terminal workspace with a draggable divider so the SSH workspace retains full vertical height, and SHALL keep SFTP actions hidden in local tabs.
 
 #### Scenario: Open SFTP drawer beside terminal
-- **WHEN** the user toggles remote files in a connected SSH tab
-- **THEN** the workspace splits horizontally with the terminal on the left and the SFTP drawer on the right, and dragging the divider adjusts their relative widths
+- **WHEN** the user opens SFTP from a connected SSH workspace
+- **THEN** the drawer appears beside the terminal workspace and uses the active pane's connection and directory. Switching panes shows the newly active pane's own drawer state. Dragging the divider adjusts the relative widths of the terminal workspace and the drawer
 
 #### Scenario: Reset drawer width
-- **WHEN** the user double-clicks the split divider between the terminal and the SFTP drawer
+- **WHEN** the user double-clicks the drawer's split handle
 - **THEN** the drawer returns to its default width
 
 #### Scenario: Local tab hides SFTP drawer
-- **WHEN** the user switches to a local shell tab
-- **THEN** the SFTP drawer and remote file toolbar actions are not displayed
+- **WHEN** the user switches to a local terminal tab
+- **THEN** the SFTP drawer and its toggle are hidden and the local terminal occupies the full workspace width
 
 ### Requirement: Interactive path navigation with breadcrumbs and direct input
 The SFTP drawer SHALL present the current remote path as clickable breadcrumbs, support switching to an editable path input for direct directory navigation, and provide quick actions for parent directory, initial home directory, and refresh.
@@ -52,7 +52,7 @@ The SFTP drawer SHALL render all loaded entries (up to the 2,000-entry safety ca
 - **THEN** the user can scroll smoothly through all loaded entries without clicking previous/next page buttons, and a truncation notice is shown if the 2,000-entry limit was reached
 
 ### Requirement: Direct file and folder row interactions
-The SFTP drawer SHALL support selecting rows, opening directories via double-click, revealing quick row actions on hover, and opening a context menu for common file and directory actions.
+The SFTP drawer SHALL support selecting rows, opening directories or eligible small text files via double-click, revealing quick row actions on hover, and opening a context menu for common file and directory actions.
 
 #### Scenario: Double-click enters a directory
 - **WHEN** the user double-clicks a directory row while the drawer is idle
@@ -64,7 +64,7 @@ The SFTP drawer SHALL support selecting rows, opening directories via double-cli
 
 #### Scenario: Non-transferable entry actions
 - **WHEN** a row represents a symbolic link or special file
-- **THEN** download is unavailable for that row while copying its remote path remains available
+- **THEN** downloading and editing are unavailable for that row while copying its remote path remains available
 
 ### Requirement: Native single-file drag-and-drop upload
 The SFTP drawer SHALL accept a single local regular file dropped from the operating system file manager onto the drawer, visually highlighting the target remote directory during drag-over and binding the upload to the displayed connection and directory.
@@ -164,3 +164,29 @@ SFTP 抽屉 SHALL 为普通文件提供删除入口，为普通文件和目录�
 #### Scenario: Rows expose only applicable mutations
 - **WHEN** 当前目录同时包含普通文件、目录、符号链接和其他条目
 - **THEN** 普通文件提供删除和权限修改，目录提供权限修改。符号链接和其他特殊类型保留复制路径入口且无上述修改入口
+
+### Requirement: Native remote text editor
+SFTP 抽屉 SHALL 提供绑定原主机、窗格、会话和完整远端路径的原生小文件编辑器。用户须通过显示该目标的保存操作确认替换。
+
+#### Scenario: Open and save a small remote file
+- **WHEN** 用户从活动 SSH 窗格双击符合限制的普通文本文件，并在编辑器内确认保存
+- **THEN** 编辑器显示绑定的目标和保存结果，保存沿用远端原子替换及审计规则。专用下载入口继续可用
+
+#### Scenario: Ineligible files retain their download workflow
+- **WHEN** 双击的普通文件超过 1 MiB 或检测为不支持的文本格式
+- **THEN** 抽屉解释编辑限制并提供下载入口。识别为符号链接或特殊文件时，维持已有的安全限制
+
+#### Scenario: The editor remains bound to its original connection
+- **WHEN** 用户取消或关闭编辑器、切换活动窗格、断开或重连原会话，或锁库
+- **THEN** 编辑器结束并清除明文缓冲，不会将数据提交到其他窗格或新连接。未完成操作按现有取消规则报告
+
+### Requirement: Toggleable follow-terminal-directory mode
+SFTP 抽屉 SHALL 提供按窗格控制的 OSC 7 目录跟随，默认关闭。跟随只作用于已打开的活动 SSH 窗格抽屉。
+
+#### Scenario: Follow a directory from the active pane
+- **WHEN** 用户开启跟随，活动窗格在抽屉可导航时报告有效目录
+- **THEN** 抽屉通过原连接列出该目录，显示实际路径，不改变其他窗格的目录或自动打开抽屉
+
+#### Scenario: Manual navigation and in-flight actions take precedence
+- **WHEN** 用户关闭跟随、切换窗格、进行手动导航或正在编辑、确认或传输
+- **THEN** 抽屉忽略或延后旧提示，不打断手头操作，也不把已选目标换成提示目录。无法列出的路径保留当前目录，并给出非阻塞反馈

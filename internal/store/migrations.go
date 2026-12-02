@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -229,6 +229,7 @@ CREATE INDEX snippets_host ON snippets(host_id) WHERE host_id IS NOT NULL;
 CREATE INDEX snippets_group ON snippets(group_id) WHERE group_id IS NOT NULL;
 `
 
+// Keep the migration used by the development build so its version remains valid.
 const quickUnlockSchema = `
 CREATE TABLE vault_quick_unlock (
 	id TEXT PRIMARY KEY CHECK (length(id) = 32),
@@ -241,6 +242,8 @@ CREATE TABLE vault_quick_unlock (
 );
 CREATE UNIQUE INDEX vault_quick_unlock_active ON vault_quick_unlock(local_scope) WHERE state = 'active';
 `
+
+const removeQuickUnlockSchema = `DROP TABLE IF EXISTS vault_quick_unlock;`
 
 func backfillRecordingRetentionTimes(ctx context.Context, conn *sql.Conn) error {
 	var after string

@@ -43,13 +43,6 @@
 - **WHEN** 用户打开或关闭 Snippets 面板、编辑命令或等待单次确认
 - **THEN** 终端对面板及提示让渡焦点，片段明文和待确认数据在相应流程结束或锁库时清除，旧回调不得重新显示内容或提交命令
 
-### Requirement: Native quick-unlock enrollment and fallback
-应用 SHALL 在支持并已设置系统生物识别的设备上提供默认关闭的快捷解锁。开启须由用户显式选择、重新验证主密码并完成系统验证。主密码解锁入口 SHALL 始终可用。
-
-#### Scenario: Unlock via explicit native verification
-- **WHEN** 用户在锁库界面主动选择已启用的 Touch ID 或 Windows Hello，并在有效期内通过系统验证
-- **THEN** 应用解锁并沿用现有工作区和自动锁库流程。凭证失败、取消、硬件或平台不可用、轮换后失效或超出有效期时显示主密码流程，迟到的成功结果不会解锁
-
 ### Requirement: Focus and cleanup for terminal productivity tools
 应用 SHALL 将搜索、Snippets 和 SFTP 编辑器纳入原生工作区的输入焦点和锁库清理流程。
 

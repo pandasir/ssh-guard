@@ -80,9 +80,6 @@ func (s *Store) RestoreVault(ctx context.Context, path, password, master string)
 	if err := restoreHostRelations(tx, relations); err != nil {
 		return fmt.Errorf("备份主机关系无效：%w", err)
 	}
-	if err := revokeAllQuickUnlock(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO vault_meta (id, salt_b64, verifier_b64) VALUES (1, ?, ?)", meta.SaltBase64, meta.VerifierBase64); err != nil {
 		return err
 	}

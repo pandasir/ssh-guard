@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_only:
-        description: Verify macOS signing only
+        description: Build and verify macOS artifacts only
         type: boolean
         default: true
   push:
@@ -28,13 +28,10 @@ jobs:
           go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
           go run ./scripts/with-mygo-patch test -v -race ./...
           go run ./scripts/with-mygo-patch tool mygo vet .
-      - name: Build and verify Developer ID signed macOS artifacts
+      - name: Build and verify macOS DMG and update archive
         env:
-          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
-          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
-          MACOS_DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_PROFILE_BASE64 }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: bash scripts/build-signed-macos-release.sh
+        run: bash scripts/build-macos-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-guard-desktop-macos-arm64

@@ -260,12 +260,6 @@ go run ./scripts/with-mygo-patch tool mygo dev
 
 在「安全 → 更换主密码」重新输入当前密码，再确认新主密码。成功后应用关闭会话并锁库，新主密码在下次解锁生效。旧备份继续使用各自的备份密码。备份格式带版本，恢复需使用支持该格式的应用。需要降版时，使用与旧版匹配的原始数据目录副本。
 
-#### macOS Touch ID 快捷解锁
-
-在已设置 Touch ID 且应用具备 Keychain 签名权限的 Mac 上，先用主密码解锁，再打开「安全 → Touch ID 快捷解锁」。重新输入当前主密码并通过系统的 Touch ID 验证后，锁屏会显示「使用 Touch ID 解锁」。此功能默认关闭，可在同一设置中撤销。主密码始终可用。
-
-有效期从启用时重新验证主密码起算，最长 8 小时，休眠时间计入期限。重启 Mac、指纹注册变化或更换主密码后需用主密码解锁。快捷凭证仅供本机当前用户使用，离线备份不会携带它。
-
 #### 跳板、代理与端口转发
 
 在主机表单中按连接顺序添加已保存的跳板。应用独立校验每个跳点和目标的 SSH 指纹。「首跳代理」可使用无需认证的 HTTP CONNECT 或 SOCKS5，地址填入 `主机:端口`。SSH 心跳间隔填 `0` 时关闭。启用后，三个间隔内没有回复会结束该会话并指出超时端点。
@@ -357,18 +351,7 @@ git push origin v0.7.0
 
 在 GitHub **Actions → Build & Release → Run workflow** 可手动构建验签并下载 Artifacts。默认只验 macOS。取消 `macos_only` 可验四个平台。手动运行只上传 Actions Artifacts。
 
-#### macOS 发行签名
-
-在仓库 **Settings → Secrets and variables → Actions** 配置以下 Secret。Developer ID 描述文件须为 `com.pandasir.sshguard` 签发，包含导出证书，并授权应用专用 Keychain access group。
-
-| Secret | 内容 |
-| --- | --- |
-| `MACOS_DEVELOPER_ID_P12_BASE64` | `Developer ID Application` 证书及对应私钥导出的 `.p12`，以 Base64 编码 |
-| `MACOS_DEVELOPER_ID_P12_PASSWORD` | 导出 `.p12` 时设置的密码 |
-| `MACOS_DEVELOPER_ID_PROFILE_BASE64` | 对应 App ID 的 Developer ID distribution `.provisionprofile`，以 Base64 编码 |
-| `MYGO_UPDATER_PRIVATE_KEY` | 与 `mygo.json` 的 `updates.publicKey` 配对的现有 Ed25519 更新私钥 |
-
-手动验签与标签构建共用签名步骤。工作流验证 DMG 和归档里的应用签名、内嵌描述文件、Keychain 授权、更新归档签名及清单发行说明。
+macOS 应用使用 ad hoc 签名。手动构建和标签构建均使用现有的 `MYGO_UPDATER_PRIVATE_KEY` 为应用内更新归档签名。
 
 #### 应用内在线更新密钥配置与发布清单
 

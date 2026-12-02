@@ -116,9 +116,6 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	if err := rotateSecretWrappers(ctx, tx, "snippets", "enc_cmd", old, fresh); err != nil {
 		return err
 	}
-	if err := revokeAllQuickUnlock(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
 		replacement.SaltBase64, replacement.VerifierBase64); err != nil {
 		return err

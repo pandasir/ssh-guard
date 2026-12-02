@@ -85,21 +85,15 @@ type App struct {
 	shutdownOnce   sync.Once
 
 	// Vault / Unlock UI state
-	initialized       bool
-	unlocked          bool
-	unlockPass        string
-	unlockConfirm     string
-	unlockErr         string
-	unlockInfo        string
-	unlockGen         int
-	vaultDialog       *vaultDialog
-	quickPlatform     quickUnlockPlatform
-	quickScope        string
-	quickEnabled      bool
-	quickReady        bool
-	quickJob          *quickUnlockJob
-	quickSessionValid func() bool
-	unlockEpoch       uint64
+	initialized   bool
+	unlocked      bool
+	unlockPass    string
+	unlockConfirm string
+	unlockErr     string
+	unlockInfo    string
+	unlockGen     int
+	vaultDialog   *vaultDialog
+	unlockEpoch   uint64
 
 	// Host inventory & search
 	hosts           []store.Host
@@ -262,11 +256,6 @@ func NewApp(opts Options) (*App, error) {
 		}
 		return nil
 	}
-	app.quickPlatform = newQuickUnlockPlatform()
-	if app.quickPlatform != nil {
-		app.quickScope = quickUnlockScope(dataDir)
-		app.reloadQuickUnlock()
-	}
 	return app, nil
 }
 
@@ -347,8 +336,6 @@ func (a *App) touchActivity() {
 // and the in-memory KEK, writes an audit log entry, and returns to the lock screen.
 func (a *App) LockVault(reason string) {
 	wasUnlocked := a.unlocked
-	a.cancelQuickUnlock()
-	a.quickSessionValid = nil
 	a.unlockEpoch++
 	a.closeVaultDialog()
 	a.closeRecordingExport()
@@ -400,7 +387,6 @@ func (a *App) LockVault(reason string) {
 
 	a.clearUnlockInputs()
 	a.unlocked = false
-	a.reloadQuickUnlock()
 	if reason != "" {
 		a.unlockInfo = reason
 	}
@@ -434,8 +420,6 @@ func (a *App) shutdown(uiLocked bool) {
 			a.uiMu.Lock()
 		}
 		a.update.gen++
-		a.cancelQuickUnlock()
-		a.quickSessionValid = nil
 		a.unlockEpoch++
 		a.cancelUpdateOp()
 		a.closeVaultDialog()
@@ -501,9 +485,6 @@ func (a *App) View(c *ui.Context) {
 		a.theme = newDesktopTheme()
 	}
 	c.SetTheme(a.theme)
-	if a.unlocked && a.quickSessionValid != nil && !a.quickSessionValid() {
-		a.LockVault("Touch ID 快捷解锁已到期，请使用主密码。")
-	}
 	a.drainRecordingMaintenance()
 
 	if len(a.pendingToasts) > 0 {

@@ -24,7 +24,6 @@ type IdleGuard struct {
 	unlockedAt   time.Time
 	lastActiveAt time.Time
 	stopCh       chan struct{}
-	valid        func() bool
 }
 
 func NewIdleGuard(idleTimeout, maxLifetime time.Duration) *IdleGuard {
@@ -52,10 +51,6 @@ func (g *IdleGuard) now() time.Time {
 // Start begins monitoring inactivity and max lifetime from now.
 // When expired, onExpire is invoked once with a human-readable reason.
 func (g *IdleGuard) Start(onExpire func(reason string)) {
-	g.start(nil, onExpire)
-}
-
-func (g *IdleGuard) start(valid func() bool, onExpire func(reason string)) {
 	g.mu.Lock()
 	if g.stopCh != nil {
 		close(g.stopCh)
@@ -66,7 +61,6 @@ func (g *IdleGuard) start(valid func() bool, onExpire func(reason string)) {
 	g.lastActiveAt = now
 	stopCh := make(chan struct{})
 	g.stopCh = stopCh
-	g.valid = valid
 	tickEvery := g.tickEvery
 	g.mu.Unlock()
 
@@ -120,10 +114,6 @@ func (g *IdleGuard) checkLocked() (bool, string) {
 	if !g.active {
 		return false, ""
 	}
-	if g.valid != nil && !g.valid() {
-		g.stopLocked()
-		return true, "Touch ID 快捷解锁已到期，请使用主密码。"
-	}
 	now := g.now()
 	if now.Sub(g.lastActiveAt) >= g.idleTimeout {
 		g.stopLocked()
@@ -145,7 +135,6 @@ func (g *IdleGuard) Stop() {
 
 func (g *IdleGuard) stopLocked() {
 	g.active = false
-	g.valid = nil
 	if g.stopCh != nil {
 		close(g.stopCh)
 		g.stopCh = nil

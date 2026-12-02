@@ -17,21 +17,6 @@
 - **WHEN** 保险库含片段，用户完成主密码轮换
 - **THEN** 同一事务重包片段 DEK，片段命令密文保持原样，新主密码可读取全部片段。失败或取消使片段及其他受保护记录一并保持提交前状态
 
-### Requirement: Device-bound and expiring quick unlock
-保险库 SHALL 以 Argon2id 验证的主密码作为信任根。快捷解锁材料 SHALL 由设备及系统用户绑定的原生生物识别保护，仅在用户重新验证主密码并通过系统验证后签发。便携备份 SHALL 排除快捷解锁材料。
-
-#### Scenario: Successful biometric verification opens the matching vault
-- **WHEN** 用户通过适用的本机 Touch ID 或 Windows Hello，且凭证属于当前保险库、系统用户与主密码代次
-- **THEN** 应用可解包加密态 KEK 并解锁当前保险库。磁盘始终没有明文主密码、KEK 或解包密钥
-
-#### Scenario: Expiry requires fresh master-password verification
-- **WHEN** 距最近一次主密码验证已满 8 小时、可信有效期不可判定、系统验证失败或用户取消
-- **THEN** 当前尝试回退主密码，快捷解锁不能续期或延长该 8 小时上限
-
-#### Scenario: Revocation is effective before another unlock
-- **WHEN** 用户关闭快捷解锁、提交主密码轮换、恢复保险库或系统生物识别材料失效
-- **THEN** 旧凭证立即无法解锁，迟到的系统结果无效。清理受保护材料失败时也保持逻辑失效，再次启用须验证当前主密码和系统生物识别
-
 ## MODIFIED Requirements
 
 ### Requirement: Atomic master password rotation

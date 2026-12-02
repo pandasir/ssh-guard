@@ -25,27 +25,16 @@
 - [x] 4.3 在 SSH 输出观测点增加有界 OSC 7 解析。用分块、BEL/ST、无效 URI、主机不符、路径编码及 PTY 跳板阶段夹具验证来源和导航边界，并核对终端输出及录像逻辑。
 - [x] 4.4 将目录提示接入默认关闭的活动窗格抽屉跟随。用交互测试覆盖开关、手动导航、目录不存在、忙碌状态、窗格切换和迟到结果，核对原操作目的地。
 
-## 5. 本机生物识别快捷解锁
+## 5. 主密码解锁与发行准备
 
-- [x] 5.1 在 macOS 原生包验证 Keychain 与 Touch ID，记录访问控制、签名与零 CGO。用真机验证启用、验证拒绝、注册变化及系统保护材料的清理。
-- [ ] 5.2 在 Windows 安装版和便携版验证 Hello 与 DPAPI 的本机解包边界，记录实际生物识别因子、系统版本、权限、零 CGO 及不支持环境的主密码路径。用真机确认系统保护解包在拒绝验证时不可用。
-- [ ] 5.3 在保险库和解锁页接入默认关闭、主密码二次验证、原生认证、受保护凭证绑定、到期和撤销。用可控时钟与平台替身验证 8 小时上限、睡眠或时间不可信、直接切换主密码、轮换、恢复、晚到回调和备份排除。更新原生平台使用说明。
-
-2026-12-02 在 macOS 15.7.1 arm64 真机上，通过 Xcode Personal Team 签发 Apple Development 证书和本机开发描述文件。带应用专用 `keychain-access-groups` 授权的 SSH Guard v1.3.0 临时包通过严格签名校验，Go 可执行文件为 `CGO_ENABLED=0`。临时测试入口通过 `purego` 调用系统 API，以 `WhenUnlockedThisDeviceOnly` 和 `biometryCurrentSet` 写入合成条目。实际 Touch ID 验证后读回预期数据。禁止交互时返回 `-25308` 且未返回数据。
-
-首次新增指纹后，同一签名包查询旧条目时返回 `0` 和数据。该轮没有采集注册状态基线，已删除测试条目并确认无残留。
-
-复测前用 `LAContext.domainState.biometry.stateHash` 采集注册状态，同一签名包经指纹验证读回测试条目。用户只移除临时新增的指纹后，前后两组采样各自一致，组间状态不同。旧条目查询返回 `-25300` 且未返回数据，清理后复查仍为 `-25300`。随后新建的对照条目写入成功，禁止交互时返回 `-25308` 且未返回数据，删除后复查返回 `-25300`。本轮验证了移除指纹使旧条目失效。
-
-5.3 的 macOS 部分已接入保险库和解锁页。2026-12-02 使用 Personal Team 开发签名、应用专用 Keychain 授权及 `CGO_ENABLED=0` 的 SSH Guard v1.3.0 包，在 macOS 15.7.1 arm64 的独立测试保险库验证默认关闭、重输主密码后用 Touch ID 启用、锁屏解锁、取消验证后留在锁屏、主密码回退及关闭后撤销。关闭后锁屏只提供主密码，SQLite 快捷解锁表无残留。全量竞态测试和 MyGo 静态检查通过，平台替身覆盖 8 小时上限、时钟回退、重启及时间不可判定、迟到回调、指纹变化、主密码轮换与备份恢复。
-
-Windows Hello 保留在 v1.3.0，待可验证生物识别解包的真机接入后继续 5.2 和 5.3 的 Windows 部分。
+- [x] 5.4 移除已接入的 macOS Touch ID 界面、平台适配器及本机快捷凭证的签发和解包路径。用 v1.2.0 数据目录和含快捷解锁记录的开发构建数据副本验证主密码可正常解锁、旧快捷凭证无法解锁，主密码轮换、备份及恢复可用。
+- [x] 5.5 移除 macOS 发行工作流对 Developer ID 证书、分发描述文件和应用专用 Keychain 授权的依赖，同步 README 和 `CHANGELOG.md`。验证在未配置 Apple 签名 Secret 时仍可构建应用和 DMG、生成更新清单并通过 Ed25519 更新归档验签，核对发布说明和用法已移除快捷解锁入口与 Developer ID 配置要求。
 
 ## 6. 跨功能验收
 
 - [x] 6.1 跑 `go test -race ./...` 和 `go tool mygo vet .`。组合验证四窗格同时工作时，切标签、锁库与退出可收敛搜索、片段确认、SFTP 操作和录像清理。
 - [x] 6.2 复用现有内存回归及平台进程指标，记录 28 MiB Go 稳态配置下四窗格、满回滚搜索、有界编辑与反复关闭的结果。核对冷启动无端口监听及静默联网。
-- [ ] 6.3 验证 macOS arm64、Windows amd64 安装与便携包，以及 Linux amd64/arm64 的零 CGO 构建与启动。按现有发版格式更新 `mygo.json` 和 `CHANGELOG.md`，验证 v1.3.0 版本及签名清单提取的发行说明一致。
+- [x] 6.3 用调整范围后的产物验证 macOS arm64、Windows amd64 安装与便携包，以及 Linux amd64/arm64 的零 CGO 构建与启动。验证更新归档签名和 SHA-256 校验和，并核对 `mygo.json` 的版本与更新清单中的版本、`CHANGELOG.md` 中的发行说明一致。
 
 2026-12-02 在 Apple M4（Mac16,12）、macOS 15.7.1 arm64、Go 1.27.3，通过仓库的 MyGo 补丁运行全量竞态测试和静态检查。首次全量测试发现 SFTP 保存回调在 MyGo 绘制期间清空控件状态，修复后全量测试通过。无竞态检测的独立测试进程以 28 MiB `GOMEMLIMIT` 和 `GOGC=25` 运行两轮四窗格测试。
 
@@ -58,8 +47,10 @@ Windows Hello 保留在 v1.3.0，待可验证生物识别解包的真机接入�
 
 macOS 临时签名应用冷启动时连续采样三次，均未发现打开的 Internet 套接字。初始化联网回归测试也已通过。
 
-2026-12-02 补齐 Touch ID 使用条件后重建 v1.3.0 的 macOS arm64 应用和 DMG、Windows amd64 NSIS 安装包和单文件便携版，以及 Linux amd64/arm64 归档。五个 Go 可执行文件均记录 `CGO_ENABLED=0`。macOS DMG 用 Apple Development 签名，DMG 及更新归档内的应用通过严格签名校验，并保留应用专用 Keychain 授权及本机开发描述文件。归档应用通过冷启动检查。Linux 归档分别在 Ubuntu 22.04 amd64 和 Ubuntu 24.04 arm64 容器通过 X11 启动及终端加载检查。
+2026-12-02 的开发构建覆盖 macOS arm64 应用和 DMG、Windows amd64 NSIS 安装包和单文件便携版，以及 Linux amd64/arm64 归档。五个 Go 可执行文件均记录 `CGO_ENABLED=0`。macOS DMG 用 Apple Development 签名，DMG 及更新归档内的应用通过严格签名校验，归档应用通过冷启动检查。Linux 归档分别在 Ubuntu 22.04 amd64 和 Ubuntu 24.04 arm64 容器通过 X11 启动及终端加载检查。
 
-四份更新清单均为 `1.3.0`，说明逐字匹配 `CHANGELOG.md`。四个更新归档通过临时 Ed25519 密钥验签，整批验收文件通过 SHA-256 复查。6.3 仍待 Windows 安装版及便携版启动验收和正式发行签名。
+开发构建的四份更新清单均为 `1.3.0`，说明与当时的 `CHANGELOG.md` 一致。更新归档通过临时 Ed25519 密钥验签，整批验收文件通过 SHA-256 复查。
 
-GitHub Actions 的 macOS 构建已接入 Developer ID Application、带应用专用 Keychain 授权的 Developer ID 描述文件和现有正式更新密钥。手动运行默认只验 macOS 并上传 Actions Artifacts。仓库已有 `MYGO_UPDATER_PRIVATE_KEY`，待配置三个 Apple 签名 Secret 后运行正式验签。
+2026-12-02 按调整后的范围重新构建并验证五个 Go 可执行文件均为 `CGO_ENABLED=0`。macOS 在未配置 Apple 签名 Secret 时生成应用和 DMG，应用通过严格代码签名检查，DMG 通过完整性校验，更新归档中的应用可用隔离的数据目录启动。Ubuntu 24.04 的 amd64 和 arm64 容器均通过 X11 启动及终端加载检查。四份更新清单的版本与发行说明均匹配，四个更新归档通过临时 Ed25519 密钥验签，11 个发行文件通过 SHA-256 复查。
+
+2026-12-02 在 GitHub Actions 的 Windows runner 上验收提交 `fa3e66e`。amd64 NSIS 安装版静默安装后成功启动，单文件便携版从独立目录成功启动。两者都打开了原生窗口并初始化了各自的测试保险库。[Windows 启动验收日志](https://github.com/pandasir/ssh-guard/actions/runs/46907645886/job/143554135482)

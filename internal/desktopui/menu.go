@@ -25,7 +25,6 @@ const (
 	menuIDVaultExport      = "security.export_vault"
 	menuIDVaultRestore     = "security.restore_vault"
 	menuIDVaultRotate      = "security.rotate_vault"
-	menuIDVaultQuickUnlock = "security.quick_unlock"
 	menuIDSSHKeys          = "security.ssh_keys"
 	menuIDGuardRules       = "security.guard_rules"
 	menuIDRecordings       = "security.recordings"
@@ -342,12 +341,6 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			},
 		},
 	}
-	if a.quickPlatform != nil && a.quickScope != "" {
-		securityItems = append(securityItems, &mygo.MenuItem{
-			ID: menuIDVaultQuickUnlock, Label: "Touch ID 快捷解锁...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(func() { a.openVaultDialog(vaultQuickUnlock) }) },
-		})
-	}
 
 	helpItems := []*mygo.MenuItem{
 		{
@@ -483,7 +476,6 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDVaultExport, next.unlocked)
 	setEnabled(menuIDVaultRestore, next.canRestore)
 	setEnabled(menuIDVaultRotate, next.unlocked)
-	setEnabled(menuIDVaultQuickUnlock, next.unlocked)
 	setEnabled(menuIDSSHKeys, next.unlocked)
 	setEnabled(menuIDGuardRules, next.unlocked)
 	setEnabled(menuIDRecordings, next.unlocked)

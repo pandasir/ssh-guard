@@ -9,7 +9,7 @@
 **Goals**
 
 - 用窗格身份统一路由终端、提示、SFTP 与关闭操作，沿用现有 SSH 连接和录像生命周期。
-- 将搜索、片段、编辑和快捷解锁对焦点、敏感缓冲与异步清理的影响纳入现有锁库顺序。
+- 将搜索、片段和编辑对焦点、敏感缓冲与异步清理的影响纳入现有锁库顺序。
 
 **Non-Goals**
 
@@ -42,20 +42,19 @@
 
 在 `session.go` 的已就绪 PTY 输出观测点解析分块 OSC 7，限制序列长度，验证 URI 及 POSIX 路径，并以会话代次分发最近有效提示。提示仅用于当前已打开、已开启跟随的 SFTP 抽屉。对远端 URI 主机名采用当前会话已知主机标识，支持省略主机名，无 DNS 查询或新拨号。手动导航和有目标的操作优先，目录请求合并并丢弃过期结果。交互式 PTY 跳板的 SSH 文件通道仍连接跳板端点，当前版本仅在终端与 SFTP 对应同一已认证端点时开启文件编辑及目录跟随。基于 PTY 正则查找任意路径无法区分普通输出和控制序列，也会越过连接来源校验。
 
-### 通过系统保护签发短期快捷解锁材料
+### 保留主密码解锁
 
-使用平台适配器，在 macOS 通过 Keychain 访问控制和 LAContext 约束本机解包操作，在 Windows 通过受 Hello 生物识别约束的本机密钥操作和用户级 DPAPI 保护材料。Windows 实现须验证解包只能经系统保护操作获得，同时验证实际接受的认证因子。单独的 Hello 同意提示只提供验证结果，用户级 DPAPI 也以系统登录凭据为边界，两者的独立调用不足以证明解包受生物识别强制约束。原生适配器必须先以发布包验证能力、签名、权限及零 CGO，无法证明对应保证的环境使用主密码。其他方案如保存主密码、长期持有明文 KEK 会扩大原有保险库暴露面。[Apple Keychain 生物识别](https://developer.apple.com/documentation/localauthentication/accessing-keychain-items-with-face-id-or-touch-id) · [Windows Hello 桌面验证](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nf-userconsentverifierinterop-iuserconsentverifierinterop-requestverificationforwindowasync) · [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+发行版沿用 v1.2.0 的 Argon2id 主密码验证和现有锁库策略。后续移除已接入的 macOS Touch ID 界面、凭证签发及解包路径。使用过开发构建的保险库须仍可用主密码打开，已有快捷解锁记录不得用于解锁，主密码轮换、加密备份与恢复继续可用。
 
-保护记录绑定保险库身份、主密码代次、本机用户和最近一次主密码验证后的 8 小时期限。使用计入休眠的可信本机时间与启动代次，重新启动系统或无法确认时间时要求主密码。生物识别解锁沿用现有空闲计时，最大解锁时长同时受剩余期限限制。锁库、关闭应用或轮换使在途尝试失效并清零内存材料。轮换在提交时使旧代次失效，关闭快捷解锁持久化撤销后清理系统材料，便携备份只传输现有离线配置与凭据。系统密钥清除和 SQLite 提交分属不同系统，代次及撤销状态提供可重试清理的依据。
+macOS 发行包沿用 v1.2.0 的打包方式，移除 Developer ID 证书、分发描述文件和应用专用 Keychain 授权的依赖。应用内更新继续使用现有 Ed25519 密钥验证更新归档。
 
 ## Risks / Trade-offs
 
 - 回滚搜索和四窗格的原生缓冲、帧缓存会改变峰值与稳态压力 → 记录 Go 运行时和平台进程内存，使用现有 28 MiB Go 配置做四窗格、搜索、编辑和反复关闭回归，保持原生光标与懒加载机制。
 - SFTP v3 的原子替换无法携带待匹配的文件版本，最后一次检查后仍存在远端路径变化窗口 → 维持检查、私有暂存及原子发布，记录未知结果与现有限制。
-- 当前产品支持 Windows 10 和 11，Microsoft 的窗口化 Hello 验证接口最低要求 Windows build 22000，且支持 PIN 作为验证手段 → 在计划支持的安装版和便携版验证真实生物识别及受保护解包，按能力启用并保留 Windows 10/11 的主密码路径。[Microsoft Win32 平台要求](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nf-userconsentverifierinterop-iuserconsentverifierinterop-requestverificationforwindowasync)
 
 ## Migration Plan
 
-1. 用 v1.2.0 数据副本验证前向 SQLite 迁移，打开后片段为空、快捷解锁和目录跟随关闭。
+1. 用 v1.2.0 数据副本验证前向 SQLite 迁移，使用主密码打开后片段为空，目录跟随默认关闭。用带旧快捷解锁记录的开发构建数据副本验证主密码仍可用。
 2. 验证旧备份、含片段的新格式以及损坏文件的拒绝与恢复。升级前保留本地数据副本，降级时恢复该副本。
-3. 随版本更新说明记录快解平台前提、SFTP 文本上限和替换权限语义，以及备份兼容性。
+3. 更新发布说明与使用文档，记录 SFTP 文本上限、替换权限和备份兼容性，移除 Touch ID 的用法和 Developer ID 签名配置说明。

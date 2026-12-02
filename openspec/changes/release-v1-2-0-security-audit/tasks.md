@@ -35,4 +35,5 @@
 
 - [x] 6.1 用 v1.1.0 数据目录副本验证升级和回退，再跑跨功能竞态回归。测试录像、回放或导出、守卫确认、SFTP、硬件签名与锁库、轮换、退出并发时的状态、取消、文件及密钥生命周期，执行 `go test -race ./...` 和 `go tool mygo vet .`。
 - [x] 6.2 在 `GOMEMLIMIT=28MiB` 下执行 `TestDesktopUIMemoryOptimizations`、`TestTenGhosttyTerminalsBoundedScrollbackMemory` 和新增长录像及大批量审计的流式回归。验证空闲、多标签和长流工作负载无随历史线性增长的内存、冷启动零监听及无后台联网。
-- [ ] 6.3 在 macOS arm64、Windows amd64 安装版及便携版、Ubuntu 24.04 X11 的 Linux amd64/arm64 验证 `CGO_ENABLED=0` 构建及原生冒烟测试。更新 `CHANGELOG.md` 的 `1.2.0` 节和打包版本，核对现有签名更新清单、产物及校验和的生成，并验证受支持的 Agent 连接和私有导出行为。
+- [x] 6.3 在 macOS arm64、Windows amd64 安装版及便携版、Ubuntu 24.04 X11 的 Linux amd64/arm64 验证 `CGO_ENABLED=0` 构建及原生冒烟测试。更新 `CHANGELOG.md` 的 `1.2.0` 节和打包版本，核对现有签名更新清单、产物及校验和的生成，并验证受支持的 Agent 连接和私有导出行为。
+  `4c5bcc2` 通过 macOS arm64 本机 DMG 冒烟，以及 Windows 安装版、便携版和 Ubuntu 24.04 X11 双架构的 CI 验收。签名更新清单和 SHA-256 校验和均通过。[GitHub Actions 验收记录](https://github.com/pandasir/ssh-guard/actions/runs/46829313567)

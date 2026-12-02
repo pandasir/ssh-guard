@@ -1,0 +1,146 @@
+package desktopui
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"ssh-guard/internal/store"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+func newEditorTestApp(t *testing.T, dir string) (*App, *SessionTab) {
+	t.Helper()
+	app := newUnlockedTestApp(t)
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestSSHServer(t, "fixture")
+	server.sftpHandler = func(ch ssh.Channel) {
+		instance, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(dir))
+		if err == nil {
+			_ = instance.Serve()
+		}
+	}
+	app.dialConnFn = server.dial
+	app.openAddHostModal()
+	app.hostModal.name, app.hostModal.address = "editor-fixture", "127.0.0.1"
+	app.hostModal.port, app.hostModal.username = "22", "ops"
+	app.hostModal.authType, app.hostModal.password = store.AuthPassword, "fixture"
+	app.saveHostForm()
+	if app.hostOpen || len(app.hosts) != 1 {
+		t.Fatal(app.hostModal.errMsg)
+	}
+	if err := app.store.UpsertKnownHost(&store.KnownHost{
+		HostID: app.hosts[0].ID, KeyType: server.pubKey.Type(), Fingerprint: ssh.FingerprintSHA256(server.pubKey),
+		PublicKeyBase64: base64.StdEncoding.EncodeToString(server.pubKey.Marshal()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.uiMu.Lock()
+	app.connectHost(app.hosts[0].ID)
+	pane := app.activeSessionTab()
+	app.uiMu.Unlock()
+	waitCond(t, 3*time.Second, func() bool {
+		app.uiMu.Lock()
+		defer app.uiMu.Unlock()
+		return pane.status == "connected"
+	}, "SFTP fixture connected")
+	return app, pane
+}
+
+func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires POSIX staging permissions")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "readme.txt")
+	if err := os.WriteFile(target, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "picture.bin"), []byte{0, 1, 2}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, pane := newEditorTestApp(t, dir)
+	tester := ui.NewTester(app.View, 1280, 820)
+	tester.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+		tester.Frame()
+	}
+	waitFor := func(what string, ready func() bool) {
+		t.Helper()
+		waitCond(t, 3*time.Second, func() bool {
+			app.uiMu.Lock()
+			defer app.uiMu.Unlock()
+			return ready()
+		}, what)
+		tester.Frame()
+	}
+	click("远程文件")
+	waitFor("directory loaded", func() bool { return pane.remoteFiles != nil && len(pane.remoteFiles.list.Entries) == 2 })
+	panel := pane.remoteFiles
+	doubleClick := func(name string) {
+		t.Helper()
+		tester.Advance(600 * time.Millisecond)
+		box, ok := tester.Find(name)
+		if !ok {
+			t.Fatalf("missing row %q", name)
+		}
+		x, y := box.X+4, box.Y+box.H/2
+		tester.ClickAt(x, y)
+		tester.ClickAt(x, y)
+		tester.Frame()
+	}
+	doubleClick("picture.bin")
+	waitFor("ineligible editor", func() bool { return panel.editor != nil && !panel.editor.loading })
+	if !tester.HasText("下载文件") {
+		t.Fatalf("fallback download not visible: %v", tester.Texts())
+	}
+	click("关闭编辑器")
+
+	doubleClick("readme.txt")
+	waitFor("text editor loaded", func() bool { return panel.editor != nil && panel.editor.revision != nil })
+	editor := panel.editor
+	if !tester.Focused("文件内容") || app.terminalShouldAutoFocus(pane) || !tester.HasText("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。") {
+		t.Fatal("editor focus or permission acknowledgement missing")
+	}
+	app.uiMu.Lock()
+	editor.content.Set("new fixture content")
+	app.uiMu.Unlock()
+	tester.Frame()
+	click("保存并替换")
+	waitFor("editor saved and released", func() bool { return panel.editor == nil && !panel.busy })
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new fixture content" || editor.content.Len() != 0 {
+		t.Fatalf("save did not replace the expected file or release the editor: %q %v", data, err)
+	}
+	doubleClick("readme.txt")
+	waitFor("editor reopened", func() bool { return panel.editor != nil && panel.editor.revision != nil })
+	editor = panel.editor
+	app.uiMu.Lock()
+	app.addWorkspaceTab(&SessionTab{id: 300, kind: tabKindLocal, title: "local"})
+	app.uiMu.Unlock()
+	tester.Frame()
+	if panel.editor != nil || editor.content.Len() != 0 || tester.HasText("保存并替换") {
+		t.Fatal("switch left a stale editor")
+	}
+	app.uiMu.Lock()
+	app.activatePane(pane)
+	app.reconnectTab(pane)
+	app.uiMu.Unlock()
+	tester.Frame()
+	if pane.remoteFiles != nil || strings.Contains(strings.Join(tester.Texts(), " "), "new fixture content") {
+		t.Fatal("reconnect retained an editor or its content")
+	}
+}

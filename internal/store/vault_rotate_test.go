@@ -338,6 +338,9 @@ func TestProtectedWritesRejectKeyRotatedByAnotherStore(t *testing.T) {
 	if err := other.SaveGuardRule(ctx, stale, GuardRule{Name: "new", Action: "confirm", Pattern: "fixture"}); !errors.Is(err, ErrVaultChanged) {
 		t.Fatalf("stale rule insert: %v", err)
 	}
+	if _, err := other.SaveSnippet(ctx, stale, Snippet{Title: "stale", Scope: SnippetGlobal}, []byte("echo fixture")); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale snippet insert: %v", err)
+	}
 	rule.Pattern = "updated"
 	if err := other.SaveGuardRule(ctx, stale, rule); !errors.Is(err, ErrVaultChanged) {
 		t.Fatalf("stale rule update: %v", err)

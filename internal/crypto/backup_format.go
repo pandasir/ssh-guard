@@ -35,8 +35,10 @@ func NewBackupCipher(password string) (*BackupCipher, error) {
 
 func (b *BackupCipher) Version() byte { return b.header[len(backupMagic)-1] }
 
+func supportedBackupVersion(version byte) bool { return version >= 1 && version <= 3 }
+
 func NewBackupCipherVersion(password string, version byte) (*BackupCipher, error) {
-	if version != 1 && version != 2 {
+	if !supportedBackupVersion(version) {
 		return nil, ErrInvalidBackup
 	}
 	if len(password) < 8 {
@@ -57,7 +59,7 @@ func NewBackupCipherVersion(password string, version byte) (*BackupCipher, error
 
 func ReadBackupCipher(r io.Reader, password string) (*BackupCipher, error) {
 	header := make([]byte, backupHeaderBytes)
-	if _, err := io.ReadFull(r, header); err != nil || string(header[:len(backupMagic)-1]) != backupMagic[:len(backupMagic)-1] || (header[len(backupMagic)-1] != 1 && header[len(backupMagic)-1] != 2) {
+	if _, err := io.ReadFull(r, header); err != nil || string(header[:len(backupMagic)-1]) != backupMagic[:len(backupMagic)-1] || !supportedBackupVersion(header[len(backupMagic)-1]) {
 		return nil, ErrInvalidBackup
 	}
 	return deriveBackupCipher(password, header)

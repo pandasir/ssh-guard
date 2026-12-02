@@ -64,16 +64,26 @@ type sftpAccess struct {
 }
 
 func (s *LiveSession) withSFTP(ctx context.Context, action func(context.Context, *sftpAccess) error) error {
+	return s.withSFTPRelease(ctx, action, nil)
+}
+
+func (s *LiveSession) withSFTPRelease(ctx context.Context, action func(context.Context, *sftpAccess) error, release func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	op := &sftpOperation{cancel: cancel, done: make(chan struct{})}
 	s.sftpMu.Lock()
 	if s.sftpClosing {
 		s.sftpMu.Unlock()
+		if release != nil {
+			release()
+		}
 		return io.ErrClosedPipe
 	}
 	if s.sftpActive != nil {
 		s.sftpMu.Unlock()
+		if release != nil {
+			release()
+		}
 		return ErrSFTPBusy
 	}
 	s.sftpActive = op
@@ -81,6 +91,9 @@ func (s *LiveSession) withSFTP(ctx context.Context, action func(context.Context,
 
 	go func() {
 		op.result = s.runSFTP(ctx, op, action)
+		if release != nil {
+			release()
+		}
 		// Retain the slot for a server that has not acknowledged channel close.
 		// This bounds the number of outstanding channels after a stalled request.
 		close(op.done)

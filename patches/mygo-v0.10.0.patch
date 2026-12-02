@@ -1,0 +1,530 @@
+diff --git a/plugins/terminal/paint.go b/plugins/terminal/paint.go
+index b7a629d..e2ad842 100644
+--- a/plugins/terminal/paint.go
++++ b/plugins/terminal/paint.go
+@@ -148,8 +148,10 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
+ 		t.held = false
+ 	}
+ 	held := t.held
++	repaintFind := !held && t.find.repaint
+ 	if !held {
+ 		t.rs.BeginUpdate(t.term)
++		t.find.repaint = false
+ 	}
+ 	v.scrollbar = t.term.Scrollbar()
+ 	v.barStyle = ui.ScrollbarStyle{}.Resolve(p.Theme())
+@@ -172,7 +174,7 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
+ 	if colors != v.colors || contrast != v.contrast || len(prev) != rows {
+ 		prev = nil
+ 	}
+-	all := prev == nil || rs.Dirty() == vt.Full
++	all := repaintFind || prev == nil || rs.Dirty() == vt.Full
+ 	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
+ 	v.updateRows(rs, prev, all, cols, rows)
+ 	rs.Clean()
+diff --git a/plugins/terminal/search.go b/plugins/terminal/search.go
+index a0f05d4..e78835c 100644
+--- a/plugins/terminal/search.go
++++ b/plugins/terminal/search.go
+@@ -26,8 +26,10 @@ type search struct {
+ 	s *vt.Search
+ 	// pick selects the newest match once one is found, as a search
+ 	// starts.
+-	pick   bool
+-	status SearchStatus
++	pick    bool
++	status  SearchStatus
++	pattern *patternSearch
++	repaint bool
+ }
+ 
+ // searchBudget bounds what a frame spends going through the scrollback; a
+@@ -52,6 +54,9 @@ func (t *Terminal) Search(text string) {
+ 		return
+ 	}
+ 	f := &t.find
++	if f.pattern != nil {
++		t.endSearch()
++	}
+ 	if f.s == nil {
+ 		s, err := vt.NewSearch(t.term)
+ 		if err != nil {
+@@ -77,7 +82,9 @@ func (t *Terminal) SearchPrevious() { t.selectMatch(true) }
+ 
+ func (t *Terminal) selectMatch(back bool) {
+ 	t.mu.Lock()
+-	if f := &t.find; f.s != nil && t.term != nil {
++	if f := &t.find; f.pattern != nil && t.term != nil {
++		f.pattern.selectMatch(back, &f.status, t.term)
++	} else if f.s != nil && t.term != nil {
+ 		// A match picked by hand is the one to keep.
+ 		f.pick = false
+ 		f.s.Select(back)
+@@ -91,7 +98,7 @@ func (t *Terminal) selectMatch(back bool) {
+ // EndSearch ends the search, and its highlights.
+ func (t *Terminal) EndSearch() {
+ 	t.mu.Lock()
+-	ended := t.find.s != nil
++	ended := t.find.s != nil || t.find.pattern != nil
+ 	t.endSearch()
+ 	t.mu.Unlock()
+ 	if ended {
+@@ -104,7 +111,7 @@ func (t *Terminal) endSearch() {
+ 	if t.find.s != nil {
+ 		t.find.s.Free()
+ 	}
+-	t.find = search{}
++	t.find = search{repaint: t.find.repaint}
+ }
+ 
+ // SearchStatus returns how the search goes.
+@@ -137,6 +144,10 @@ func (f *search) show(term *vt.Terminal) {
+ // drive goes on with the search for a frame, and reports whether it has
+ // more to go through; t.mu is held.
+ func (f *search) drive(term *vt.Terminal) bool {
++	if f.pattern != nil {
++		f.pattern.drive(f, term)
++		return false
++	}
+ 	if f.s == nil {
+ 		return false
+ 	}
+@@ -180,6 +191,9 @@ type matchSpan struct {
+ func (t *Terminal) viewportMatches(spans []matchSpan, buf []vt.Selection, cols, rows int) ([]matchSpan, []vt.Selection) {
+ 	spans = spans[:0]
+ 	f := &t.find
++	if f.pattern != nil {
++		return f.pattern.viewportMatches(spans, t.term, f.status.Selected, cols, rows), buf
++	}
+ 	if f.s == nil || f.status.Total == 0 {
+ 		return spans, buf
+ 	}
+diff --git a/plugins/terminal/search_pattern.go b/plugins/terminal/search_pattern.go
+new file mode 100644
+index 0000000..2bb2b49
+--- /dev/null
++++ b/plugins/terminal/search_pattern.go
+@@ -0,0 +1,282 @@
++package terminal
++
++import (
++	"bytes"
++	"fmt"
++	"regexp"
++	"sort"
++	"time"
++	"unicode/utf8"
++
++	"github.com/egoist/mygo/plugins/terminal/internal/vt"
++)
++
++// SearchWithMode searches the terminal grid using one of "literal",
++// "ignore-case", or "regex". The last two use Go regular-expression syntax
++// and Unicode case folding. As in Search, the view drives search and paint.
++func (t *Terminal) SearchWithMode(text, mode string) error {
++	if text == "" {
++		t.EndSearch()
++		return nil
++	}
++	t.mu.Lock()
++	if p := t.find.pattern; p != nil && p.mode == mode && t.find.status.Text == text {
++		t.mu.Unlock()
++		return nil
++	}
++	t.mu.Unlock()
++
++	pattern := &patternSearch{mode: mode}
++	var err error
++	switch mode {
++	case "literal":
++		pattern.literal = []byte(text)
++	case "ignore-case":
++		pattern.re, err = regexp.Compile("(?i:" + regexp.QuoteMeta(text) + ")")
++	case "regex":
++		pattern.re, err = regexp.Compile(text)
++	default:
++		err = fmt.Errorf("unknown terminal search mode %q", mode)
++	}
++	if err != nil {
++		t.EndSearch()
++		return err
++	}
++
++	t.mu.Lock()
++	if t.term != nil && !t.closed {
++		t.endSearch()
++		t.find.pattern = pattern
++		t.find.status = SearchStatus{Text: text, Searching: true}
++	}
++	t.mu.Unlock()
++	t.redraw()
++	return nil
++}
++
++type patternSearch struct {
++	mode    string
++	literal []byte
++	re      *regexp.Regexp
++	matches []gridMatch
++
++	ready, alternate bool
++	activity         uint64
++	cols, rows       int
++	scanTime         time.Duration
++}
++
++type cellPoint struct {
++	col, endCol uint16
++	row         uint32
++}
++
++type gridMatch struct {
++	start, end cellPoint
++}
++
++func (p *patternSearch) drive(f *search, term *vt.Terminal) {
++	cols, rows := term.Size()
++	activity, alternate := term.Activity(), term.AltScreen()
++	if p.ready && p.activity == activity && p.alternate == alternate && p.cols == cols && p.rows == rows {
++		return
++	}
++	start := time.Now()
++	p.ready, p.alternate, p.activity = true, alternate, activity
++	p.cols, p.rows = cols, rows
++	f.repaint = true // our scratch render state reads the viewport's dirty rows
++	p.scan(term)
++	p.scanTime = time.Since(start)
++
++	f.status.Searching = false
++	f.status.Total = len(p.matches)
++	if f.status.Total == 0 {
++		f.status.Selected = 0
++		return
++	}
++	if f.status.Selected == 0 {
++		f.status.Selected = 1
++		p.showMatch(term, f.status.Selected)
++	} else {
++		f.status.Selected = min(f.status.Selected, f.status.Total)
++	}
++}
++
++// scan walks the grid using a single scratch render state. Only one logical
++// line's text and byte-to-cell positions are materialized at a time. Match
++// results retain coordinates only.
++func (p *patternSearch) scan(term *vt.Terminal) {
++	p.matches = p.matches[:0]
++	if p.rows == 0 {
++		return
++	}
++	render, err := vt.NewRenderState()
++	if err != nil {
++		return
++	}
++	defer render.Free()
++
++	total, next := p.rows, 0
++	if !p.alternate {
++		total += term.ScrollbackRows()
++		offset := int(term.Scrollbar().Offset)
++		if term.AtBottom() {
++			defer term.ScrollToBottom()
++		} else {
++			defer term.ScrollToRow(offset)
++		}
++	}
++
++	var line []byte
++	var points []cellPoint
++	var graphemes []rune
++	for next < total {
++		if !p.alternate {
++			term.ScrollToRow(next)
++		}
++		if render.Update(term) != nil {
++			break
++		}
++		offset := 0
++		if !p.alternate {
++			offset = int(term.Scrollbar().Offset)
++		}
++		before := next
++		render.Rows()
++		for y := offset; y < total && render.NextRow(); y++ {
++			if y < next {
++				continue
++			}
++			next = y + 1
++			wrapped := render.RowWrapped()
++			cells := render.RowCells()
++			if !wrapped {
++				for len(cells) > 0 {
++					c := cells[len(cells)-1]
++					if c.Codepoint != 0 || c.Grapheme || c.Wide == vt.SpacerTail {
++						break
++					}
++					cells = cells[:len(cells)-1]
++				}
++			}
++			for x, cell := range cells {
++				if cell.Wide == vt.SpacerHead || cell.Wide == vt.SpacerTail {
++					continue
++				}
++				end := x
++				if cell.Wide == vt.WideChar {
++					end++
++				}
++				position := cellPoint{uint16(x), uint16(end), uint32(y)}
++				begin := len(line)
++				switch {
++				case cell.Grapheme:
++					graphemes = render.CellGraphemes(x, graphemes[:0])
++					for _, r := range graphemes {
++						line = utf8.AppendRune(line, r)
++					}
++				case cell.Codepoint != 0:
++					line = utf8.AppendRune(line, cell.Codepoint)
++				default:
++					line = append(line, ' ')
++				}
++				for range len(line) - begin {
++					points = append(points, position)
++				}
++			}
++			if !wrapped || next == total {
++				p.findInLine(line, points, uint32(y))
++				line, points = line[:0], points[:0]
++			}
++		}
++		if next <= before {
++			break
++		}
++	}
++	if len(line) > 0 {
++		p.findInLine(line, points, uint32(next-1))
++	}
++	clear(line[:cap(line)])
++	clear(graphemes[:cap(graphemes)])
++}
++
++func (p *patternSearch) findInLine(line []byte, points []cellPoint, row uint32) {
++	if p.re != nil {
++		for _, index := range p.re.FindAllIndex(line, -1) {
++			p.addMatch(points, row, index[0], index[1])
++		}
++		return
++	}
++	for offset := 0; offset < len(line); {
++		i := bytes.Index(line[offset:], p.literal)
++		if i < 0 {
++			break
++		}
++		start := offset + i
++		offset = start + len(p.literal)
++		p.addMatch(points, row, start, offset)
++	}
++}
++
++func (p *patternSearch) addMatch(points []cellPoint, row uint32, start, end int) {
++	if len(points) == 0 {
++		empty := cellPoint{row: row}
++		p.matches = append(p.matches, gridMatch{empty, empty})
++		return
++	}
++	last := len(points) - 1
++	p.matches = append(p.matches, gridMatch{points[min(start, last)], points[min(max(start, end-1), last)]})
++}
++
++func (p *patternSearch) selectMatch(back bool, status *SearchStatus, term *vt.Terminal) {
++	n := len(p.matches)
++	if n == 0 {
++		return
++	}
++	if back {
++		status.Selected = (status.Selected+n-2)%n + 1
++	} else {
++		status.Selected = status.Selected%n + 1
++	}
++	p.showMatch(term, status.Selected)
++}
++
++func (p *patternSearch) showMatch(term *vt.Terminal, selected int) {
++	if p.alternate {
++		return
++	}
++	m := p.matches[len(p.matches)-selected]
++	first := int(term.Scrollbar().Offset)
++	if int(m.start.row) < first || int(m.end.row) >= first+p.rows {
++		term.ScrollToRow(int(m.start.row) - p.rows/2)
++	}
++}
++
++func (p *patternSearch) viewportMatches(spans []matchSpan, term *vt.Terminal, selected, cols, rows int) []matchSpan {
++	if cols <= 0 || rows <= 0 {
++		return spans
++	}
++	first := uint32(0)
++	if !p.alternate {
++		first = uint32(term.Scrollbar().Offset)
++	}
++	last := first + uint32(rows-1)
++	start := sort.Search(len(p.matches), func(i int) bool { return p.matches[i].end.row >= first })
++	for i := start; i < len(p.matches); i++ {
++		m := p.matches[i]
++		if m.start.row > last {
++			break
++		}
++		for row := max(first, m.start.row); row <= min(last, m.end.row); row++ {
++			left, right := 0, cols-1
++			if row == m.start.row {
++				left = min(int(m.start.col), right)
++			}
++			if row == m.end.row {
++				right = min(int(m.end.endCol), right)
++			}
++			spans = append(spans, matchSpan{y: int(row - first), x0: left, x1: right, selected: len(p.matches)-i == selected})
++		}
++	}
++	return spans
++}
+diff --git a/plugins/terminal/search_pattern_test.go b/plugins/terminal/search_pattern_test.go
+new file mode 100644
+index 0000000..519225c
+--- /dev/null
++++ b/plugins/terminal/search_pattern_test.go
+@@ -0,0 +1,135 @@
++package terminal
++
++import (
++	"fmt"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestSSHGuardSearchModes(t *testing.T) {
++	loadLib(t)
++	var observed SearchStatus
++	term, err := New(Options{Conn: newPipe(), Scrollback: 256 * 1024, OnSearch: func(s SearchStatus) { observed = s }})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 500, 200)
++	tester.Frame()
++	cols, _ := term.Size()
++	term.Feed([]byte("Ärger needle\r\närger NEEDLE\r\n中e\u0301\r\n" +
++		strings.Repeat("x", cols-2) + "wide界 end\r\n" + strings.Repeat("unrelated\r\n", 70)))
++	tester.Frame()
++	cases := []struct {
++		mode, query string
++		want        int
++	}{
++		{"literal", "needle", 1},
++		{"ignore-case", "ÄRGER NEEDLE", 2},
++		{"regex", "(?i)Ärger (needle|pin)", 2},
++		{"literal", "wide界", 1},
++		{"regex", "中e\u0301$", 1},
++		{"regex", "no result", 0},
++	}
++	for _, tc := range cases {
++		if err := term.SearchWithMode(tc.query, tc.mode); err != nil {
++			t.Fatal(err)
++		}
++		tester.Frame()
++		if got := term.SearchStatus(); got.Total != tc.want || got.Searching || got != observed {
++			t.Errorf("%s %q: got %+v (callback %+v), want %d matches", tc.mode, tc.query, got, observed, tc.want)
++		}
++	}
++	if err := term.SearchWithMode("wide界", "literal"); err != nil {
++		t.Fatal(err)
++	}
++	tester.Frame()
++	match := term.find.pattern.matches[0]
++	if match.start.col != uint16(cols-2) || match.end.row != match.start.row+1 || match.end.endCol != 3 {
++		t.Errorf("soft-wrapped wide match mapped to %+v", match)
++	}
++	if len(term.v.matches) != 2 || !term.v.matches[0].selected || !term.v.matches[1].selected {
++		t.Errorf("soft-wrapped match not highlighted across both viewport rows: %+v", term.v.matches)
++	}
++	if err := term.SearchWithMode("needle", "ignore-case"); err != nil {
++		t.Fatal(err)
++	}
++	tester.Frame()
++	term.SearchNext()
++	tester.Frame()
++	if s := term.SearchStatus(); s.Selected != 2 {
++		t.Errorf("next selected %+v", s)
++	}
++	term.SearchPrevious()
++	if s := term.SearchStatus(); s.Selected != 1 {
++		t.Errorf("previous selected %+v", s)
++	}
++	term.Feed([]byte("new needle\r\n"))
++	tester.Frame()
++	if s := term.SearchStatus(); s.Total != 3 {
++		t.Errorf("live output did not update search: %+v", s)
++	}
++	if err := term.SearchWithMode("[", "regex"); err == nil {
++		t.Fatal("invalid pattern succeeded")
++	}
++	tester.Frame()
++	if status := term.SearchStatus(); (status != SearchStatus{}) || len(term.v.matches) != 0 {
++		t.Fatalf("invalid query retained search: %+v %+v", status, term.v.matches)
++	}
++}
++
++func TestSSHGuardSearchFullScrollback(t *testing.T) {
++	loadLib(t)
++	const scrollback = 256 * 1024
++	term, err := New(Options{Conn: newPipe(), Scrollback: scrollback})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 800, 400)
++	tester.Frame()
++	line := "警告 café ALERT-1025 needle needle needle " + strings.Repeat("x", 34) + "\r\n"
++	rowsWritten := scrollback / len(line) * 6
++	term.Feed([]byte(strings.Repeat(line, rowsWritten)))
++	tester.Frame()
++	retained := term.term.ScrollbackRows()
++	if retained == 0 || retained >= rowsWritten {
++		t.Fatalf("fixture did not fill and overrun %d-byte scrollback: %d/%d rows", scrollback, retained, rowsWritten)
++	}
++	t.Logf("configured scrollback=%d bytes, input=%d bytes, retained=%d rows", scrollback, len(line)*rowsWritten, retained)
++	type scenario struct{ mode, hit, miss string }
++	for _, tc := range []scenario{
++		{"literal", "needle", "missing"},
++		{"ignore-case", "CAFÉ", "missing"},
++		{"regex", "ALERT-[0-9]+", "INFO-[0-9]+"},
++	} {
++		t.Run(tc.mode, func(t *testing.T) {
++			for _, query := range []string{tc.hit, tc.miss} {
++				var scans, feedback []time.Duration
++				for trial := range 22 {
++					start := time.Now()
++					if err := term.SearchWithMode(query, tc.mode); err != nil {
++						t.Fatal(err)
++					}
++					tester.Frame()
++					status := term.SearchStatus()
++					if status.Searching || (status.Total > 0) != (query == tc.hit) {
++						t.Fatalf("unexpected result for %q: %+v", query, status)
++					}
++					if trial >= 2 {
++						scans = append(scans, term.find.pattern.scanTime)
++						feedback = append(feedback, time.Since(start))
++					}
++					term.EndSearch()
++				}
++				slices.Sort(scans)
++				slices.Sort(feedback)
++				t.Log(fmt.Sprintf("query=%q scan-p95=%s frame-p95=%s", query, scans[18], feedback[18]))
++			}
++		})
++	}
++}

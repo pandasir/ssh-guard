@@ -193,7 +193,7 @@ git clone https://github.com/pandasir/ssh-guard.git
 cd ssh-guard
 
 # Start MyGo native desktop development mode
-go tool mygo dev
+go run ./scripts/with-mygo-patch tool mygo dev
 ```
 
 #### Local terminals
@@ -251,8 +251,8 @@ Build artifacts are written to `dist/mygo/windows-amd64/`:
 
 | Command | Description |
 | :--- | :--- |
-| `make test` | Run the full race-enabled unit test suite (`go test -v -race ./...`) |
-| `make vet` | Run static analysis for the MyGo native UI (`go tool mygo vet .`) |
+| `make test` | Run the full race-enabled unit test suite |
+| `make vet` | Run static analysis for the MyGo native UI |
 | `make dev-desktop` | Start MyGo native desktop hot-reload development mode |
 | `make build-desktop-mac-m4` | Build and strictly verify the macOS ARM64 native desktop app (`.app` + `.dmg`) |
 | `make build-desktop-win-nsis` | Build the Windows NSIS installer and offline portable single-file build |

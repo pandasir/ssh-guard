@@ -206,7 +206,7 @@ Linux 的数据默认保存在 `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`，�
 
 #### 环境要求
 
-- **Go 1.27+**（`mygo` CLI 已通过 `go.mod` 的 `tool` 指令锁定，直接通过 `go tool mygo` 调用）
+- **Go 1.27+ 和 Git**。开发和发布命令通过仓库封装加载锁定版本的 MyGo 及终端搜索补丁。
 - 运行目标系统：
   - **macOS**：macOS 13.0+（Apple Silicon）
   - **Windows**：Windows 10 (1809+) / Windows 11（x64）
@@ -219,8 +219,14 @@ git clone https://github.com/pandasir/ssh-guard.git
 cd ssh-guard
 
 # 启动 MyGo 原生桌面版开发模式
-go tool mygo dev
+go run ./scripts/with-mygo-patch tool mygo dev
 ```
+
+#### 离线命令片段
+
+用 Cmd/Ctrl+Shift+P 或「终端 → 命令片段」按标题、标签、主机或分组查找片段。「填入」在当前窗格显示命令草稿，Enter 提交，Esc 取消。「执行」在守卫许可后提交。两种方式都要求远端 shell 的 OSC 133 标记表明主提示符已就绪。
+
+若面板提示缺少标记，在远端 Bash 或 Zsh 的启动配置中加载支持 OSC 133 A/B 的 shell 集成，然后重新连接。可参考 [Ghostty Bash 集成](https://github.com/ghostty-org/ghostty/blob/main/src/shell-integration/bash/ghostty.bash) 和 [Ghostty Zsh 集成](https://github.com/ghostty-org/ghostty/blob/main/src/shell-integration/zsh/ghostty-integration)。包含片段的加密备份需要 v1.3.0 或更新版本恢复。
 
 #### 本地终端
 
@@ -254,6 +260,12 @@ go tool mygo dev
 
 在「安全 → 更换主密码」重新输入当前密码，再确认新主密码。成功后应用关闭会话并锁库，新主密码在下次解锁生效。旧备份继续使用各自的备份密码。备份格式带版本，恢复需使用支持该格式的应用。需要降版时，使用与旧版匹配的原始数据目录副本。
 
+#### macOS Touch ID 快捷解锁
+
+在已设置 Touch ID 且应用具备 Keychain 签名权限的 Mac 上，先用主密码解锁，再打开「安全 → Touch ID 快捷解锁」。重新输入当前主密码并通过系统的 Touch ID 验证后，锁屏会显示「使用 Touch ID 解锁」。此功能默认关闭，可在同一设置中撤销。主密码始终可用。
+
+有效期从启用时重新验证主密码起算，最长 8 小时，休眠时间计入期限。重启 Mac、指纹注册变化或更换主密码后需用主密码解锁。快捷凭证仅供本机当前用户使用，离线备份不会携带它。
+
 #### 跳板、代理与端口转发
 
 在主机表单中按连接顺序添加已保存的跳板。应用独立校验每个跳点和目标的 SSH 指纹。「首跳代理」可使用无需认证的 HTTP CONNECT 或 SOCKS5，地址填入 `主机:端口`。SSH 心跳间隔填 `0` 时关闭。启用后，三个间隔内没有回复会结束该会话并指出超时端点。
@@ -273,7 +285,9 @@ go tool mygo dev
 连接到启用了 SFTP 的 SSH 主机后，点击标签状态栏的「远程文件」即可在终端右侧展开**可拖拽调整宽度的 SFTP 文件抽屉**（双击分割线可复位，不压缩终端纵向行数）。
 
 - **路径导航与检索**：支持可点击 POSIX 面包屑、点击路径栏空白处或编辑按钮直接输入路径回车跳转、快速返回上一级/初始目录（`~`）/刷新，以及目录内即时过滤、隐藏文件（`.*`）开关与名称/大小/修改时间排序（目录置顶）。
+- **跟随终端目录**：在活动窗格的抽屉中开启「跟随终端目录」后，远端 shell 可用 OSC 7 `file://` URI 报告当前绝对路径。手动导航优先，开关默认关闭。交互式 PTY 跳板的文件通道属于跳板端点，目录跟随及编辑需要终端与 SFTP 连接同一端点。
 - **浏览与远程管理**：虚拟滚动列表支持双击进入目录、`Enter`/`Backspace` 键盘导航、行悬停快捷操作与右键菜单，支持**新建文件夹**与**非覆盖重命名**、复制完整远程路径。
+- **编辑远程文本**：双击不超过 1 MiB 的 UTF-8 普通文件可在抽屉中打开编辑器。核对目标后选择「保存并替换」。超限或二进制文件可下载，切换窗格、关闭编辑器或重连会结束当前编辑。
 - **上传与下载**：支持点击「上传」或**直接从系统文件管理器拖入单个普通文件**上传，也可下载远程普通文件。目标不存在时直接开始上传；仅当覆盖已有文件时弹出统一风格的确认弹窗。传输期间底部展示可视化进度条、百分比、人类可读体积与一键取消。
 - **批量传输**：进入「批量」后，可加入多个本地文件和目录，或勾选多个远程条目并选择下载目录。预览会列出要确认覆盖的目标。目录层级和空目录均保留。取消或断线时，已经发布的文件和已经创建的目录会保留，可在「批次结果」核对成功、跳过、失败、取消或结果未知的每一项。
 - **删除与权限**：从普通文件的右键菜单选择删除，核对主机和完整路径后再次确认。普通文件和目录可输入三位八进制权限（如 `640` 或 `0640`），修改仅作用于当前条目。
@@ -323,8 +337,8 @@ make build-desktop-win-nsis
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `make test` | 运行全量竞态单元测试（`go test -v -race ./...`） |
-| `make vet` | 运行 MyGo 原生 UI 静态检查（`go tool mygo vet .`） |
+| `make test` | 运行全量竞态单元测试 |
+| `make vet` | 运行 MyGo 原生 UI 静态检查 |
 | `make dev-desktop` | 启动 MyGo 原生桌面版热开发模式 |
 | `make build-desktop-mac-m4` | 编译并严格校验 macOS ARM64 原生桌面端（`.app` + `.dmg`） |
 | `make build-desktop-win-nsis` | 编译 Windows NSIS 安装包与离线单文件绿色版 |
@@ -341,7 +355,20 @@ git tag v0.7.0
 git push origin v0.7.0
 ```
 
-也可在 GitHub **Actions** 页面通过 `workflow_dispatch` 手动触发构建并下载 Artifacts。
+在 GitHub **Actions → Build & Release → Run workflow** 可手动构建验签并下载 Artifacts。默认只验 macOS。取消 `macos_only` 可验四个平台。手动运行只上传 Actions Artifacts。
+
+#### macOS 发行签名
+
+在仓库 **Settings → Secrets and variables → Actions** 配置以下 Secret。Developer ID 描述文件须为 `com.pandasir.sshguard` 签发，包含导出证书，并授权应用专用 Keychain access group。
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_P12_BASE64` | `Developer ID Application` 证书及对应私钥导出的 `.p12`，以 Base64 编码 |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | 导出 `.p12` 时设置的密码 |
+| `MACOS_DEVELOPER_ID_PROFILE_BASE64` | 对应 App ID 的 Developer ID distribution `.provisionprofile`，以 Base64 编码 |
+| `MYGO_UPDATER_PRIVATE_KEY` | 与 `mygo.json` 的 `updates.publicKey` 配对的现有 Ed25519 更新私钥 |
+
+手动验签与标签构建共用签名步骤。工作流验证 DMG 和归档里的应用签名、内嵌描述文件、Keychain 授权、更新归档签名及清单发行说明。
 
 #### 应用内在线更新密钥配置与发布清单
 

@@ -132,15 +132,18 @@ func (v *Vault) Unlock(masterPassword string, meta *VaultMeta) error {
 	if err != nil {
 		return fmt.Errorf("decode salt: %w", err)
 	}
+	kek := DeriveKEK(masterPassword, salt)
+	defer Zeroize(kek)
+	return v.unlockWithKey(kek, meta)
+}
+
+func (v *Vault) unlockWithKey(kek []byte, meta *VaultMeta) error {
 	verifier, err := base64.StdEncoding.DecodeString(meta.VerifierBase64)
 	if err != nil {
 		return fmt.Errorf("decode verifier: %w", err)
 	}
-
-	kek := DeriveKEK(masterPassword, salt)
 	plain, err := aesGCMDecrypt(kek, verifier)
 	if err != nil || string(plain) != canaryStr {
-		Zeroize(kek)
 		Zeroize(plain)
 		return ErrInvalidMasterKey
 	}
@@ -148,7 +151,7 @@ func (v *Vault) Unlock(masterPassword string, meta *VaultMeta) error {
 
 	v.mu.Lock()
 	Zeroize(v.kek)
-	v.kek = kek
+	v.kek = append([]byte(nil), kek...)
 	v.meta = *meta
 	v.revision++
 	v.mu.Unlock()

@@ -2,6 +2,11 @@ name: Build & Release (macOS, Windows, Linux)
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: Verify macOS signing only
+        type: boolean
+        default: true
   push:
     tags:
       - "v*"
@@ -20,48 +25,16 @@ jobs:
           go-version: "1.27"
       - name: Run Tests & MyGo UI Vet
         run: |
-          go test -v -race ./...
-          go tool mygo vet .
-      - name: Build, Verify & Package macOS DMG
+          go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
+          go run ./scripts/with-mygo-patch test -v -race ./...
+          go run ./scripts/with-mygo-patch tool mygo vet .
+      - name: Build and verify Developer ID signed macOS artifacts
         env:
-          CGO_ENABLED: "0"
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_PROFILE_BASE64 }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: |
-          chmod +x scripts/fix-mac-gatekeeper.sh
-          go tool mygo build -platform darwin/arm64
-
-          APP_PATH="dist/mygo/darwin-arm64/SSH-Guard.app"
-          MIN_VER="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP_PATH/Contents/Info.plist")"
-          if [ "$MIN_VER" != "13.0" ]; then
-            echo "ERROR: expected LSMinimumSystemVersion=13.0, got ${MIN_VER}" >&2
-            exit 1
-          fi
-          test -f "$APP_PATH/Contents/Resources/libghostty-vt.dylib"
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-
-          mkdir -p release-mac
-          DMG_SRC="$(find dist/mygo/darwin-arm64 -maxdepth 1 -name '*.dmg' | head -n 1)"
-          if [ -n "$DMG_SRC" ]; then
-            cp -f "$DMG_SRC" release-mac/SSH-Guard-macOS-arm64.dmg
-          else
-            mkdir -p dmg-stage
-            ditto "$APP_PATH" dmg-stage/SSH-Guard.app
-            ln -s /Applications dmg-stage/Applications
-            hdiutil create -volname "SSH-Guard" -srcfolder dmg-stage -ov -format UDZO release-mac/SSH-Guard-macOS-arm64.dmg
-          fi
-
-          shopt -s nullglob
-          for f in dist/mygo/darwin-arm64/ssh-guard-*-darwin-arm64.tar.gz \
-                   dist/mygo/darwin-arm64/*.delta \
-                   dist/mygo/darwin-arm64/update-darwin-arm64.json; do
-            cp -f "$f" release-mac/
-          done
-          shopt -u nullglob
-
-          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ ! -f release-mac/update-darwin-arm64.json ]; then
-            echo "ERROR: missing release-mac/update-darwin-arm64.json on tag release (ensure MYGO_UPDATER_PRIVATE_KEY secret is set)" >&2
-            exit 1
-          fi
+        run: bash scripts/build-signed-macos-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-guard-desktop-macos-arm64
@@ -69,6 +42,7 @@ jobs:
 
   build-desktop-windows:
     name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
+    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
@@ -80,9 +54,9 @@ jobs:
       - name: Run Tests & MyGo UI Vet
         shell: pwsh
         run: |
-          go test -v ./...
+          go run ./scripts/with-mygo-patch test -v ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool mygo vet .
+          go run ./scripts/with-mygo-patch tool mygo vet .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Ensure NSIS in PATH
         shell: pwsh
@@ -99,7 +73,7 @@ jobs:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           $env:GOFLAGS = "-tags=mygo_nowebview"
-          go tool mygo build -platform windows/amd64
+          go run ./scripts/with-mygo-patch tool mygo build -platform windows/amd64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $setupExe = Get-ChildItem -Path "dist\mygo\windows-amd64" -Filter "ssh-guard-setup-*-amd64.exe" | Select-Object -First 1
@@ -129,7 +103,7 @@ jobs:
             # Clear signing key so portable build does not generate or overwrite Windows NSIS update manifests.
             Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
             $env:GOFLAGS = "-tags=mygo_nowebview,portable"
-            go tool mygo build -platform windows/amd64 -skip-installer -o dist/mygo-portable
+            go run ./scripts/with-mygo-patch tool mygo build -platform windows/amd64 -skip-installer -o dist/mygo-portable
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Copy-Item -Force "dist\mygo-portable\windows-amd64\SSH-Guard.exe" "release-win\SSH-Guard-Windows-amd64-portable.exe"
           } finally {
@@ -147,6 +121,7 @@ jobs:
 
   build-desktop-linux:
     name: Build and smoke test Linux ${{ matrix.arch }} (Ubuntu 24.04 X11)
+    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
     strategy:
       matrix:
         include:
@@ -169,14 +144,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk xvfb xauth xdotool binutils
       - name: Run tests and MyGo UI vet
         run: |
-          go test -v ./...
-          go tool mygo vet .
+          go run ./scripts/with-mygo-patch test -v ./...
+          go run ./scripts/with-mygo-patch tool mygo vet .
       - name: Build Linux archive
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           test "$(jq -r '.linux.webview' mygo.json)" = false
-          go tool mygo build -platform "linux/$ARCH"
+          go run ./scripts/with-mygo-patch tool mygo build -platform "linux/$ARCH"
       - name: Verify and collect Linux archive
         run: |
           target="linux-$ARCH"
@@ -202,7 +177,7 @@ jobs:
   verify-manual-artifacts:
     name: Verify signed manifests and checksums without publishing
     needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -228,7 +203,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write

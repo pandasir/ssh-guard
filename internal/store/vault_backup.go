@@ -23,6 +23,7 @@ const (
 	backupMachine     = "host"
 	backupTrust       = "trust"
 	backupForward     = "forward"
+	backupSnippetKind = "snippet"
 )
 
 type backupRecord struct {
@@ -36,6 +37,11 @@ type backupHost struct {
 	Pass      crypto.Envelope
 	PTYSecret crypto.Envelope `json:",omitempty"`
 	PTYTOTP   crypto.Envelope `json:",omitempty"`
+}
+
+type backupSnippet struct {
+	Snippet Snippet
+	Command crypto.Envelope
 }
 
 // ExportVault publishes a new file only after verifying its complete encrypted
@@ -62,12 +68,16 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 		return err
 	}
 	defer tx.Rollback()
-	var hasCertificate bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE certificate <> '')").Scan(&hasCertificate); err != nil {
+	var hasCertificate, hasSnippets bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE certificate <> ''),
+		EXISTS(SELECT 1 FROM snippets)`).Scan(&hasCertificate, &hasSnippets); err != nil {
 		return err
 	}
 	version := byte(1)
-	if hasCertificate {
+	switch {
+	case hasSnippets:
+		version = 3
+	case hasCertificate:
 		version = 2
 	}
 	backup, err := crypto.NewBackupCipherVersion(password, version)
@@ -220,12 +230,27 @@ func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *cr
 	if err != nil {
 		return err
 	}
-	return visitSnapshotRows(ctx, tx, "SELECT id, host_id, kind, listen_address, target_address FROM forward_rules ORDER BY id", func(r *sql.Rows) error {
+	err = visitSnapshotRows(ctx, tx, "SELECT id, host_id, kind, listen_address, target_address FROM forward_rules ORDER BY id", func(r *sql.Rows) error {
 		var rule ForwardRule
 		if err := r.Scan(&rule.ID, &rule.HostID, &rule.Kind, &rule.Listen, &rule.Target); err != nil {
 			return err
 		}
 		return emit(backupForward, rule)
+	})
+	if err != nil {
+		return err
+	}
+	return visitSnapshotRows(ctx, tx, "SELECT "+snippetColumns+",enc_cmd_dek,enc_cmd_data FROM snippets ORDER BY id", func(r *sql.Rows) error {
+		var command crypto.Envelope
+		snippet, err := scanSnippet(r, &command)
+		if err != nil {
+			return err
+		}
+		command, err = source.Rewrap(command, destination)
+		if err != nil {
+			return err
+		}
+		return emit(backupSnippetKind, backupSnippet{Snippet: snippet, Command: command})
 	})
 }
 

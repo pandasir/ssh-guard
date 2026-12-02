@@ -193,7 +193,7 @@ git clone https://github.com/pandasir/ssh-guard.git
 cd ssh-guard
 
 # MyGo ネイティブデスクトップの開発モードを起動
-go tool mygo dev
+go run ./scripts/with-mygo-patch tool mygo dev
 ```
 
 #### ローカルターミナル
@@ -251,8 +251,8 @@ make build-desktop-win-nsis
 
 | コマンド | 説明 |
 | :--- | :--- |
-| `make test` | 競合検出（-race）付きの全ユニットテストを実行（`go test -v -race ./...`） |
-| `make vet` | MyGo ネイティブ UI の静的解析を実行（`go tool mygo vet .`） |
+| `make test` | 競合検出（-race）付きの全ユニットテストを実行 |
+| `make vet` | MyGo ネイティブ UI の静的解析を実行 |
 | `make dev-desktop` | MyGo ネイティブデスクトップのホットリロード開発モードを起動 |
 | `make build-desktop-mac-m4` | macOS ARM64 ネイティブデスクトップ版をビルドして厳格に検証（`.app` + `.dmg`） |
 | `make build-desktop-win-nsis` | Windows NSIS インストーラーとオフラインポータブル単一ファイルをビルド |

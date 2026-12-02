@@ -7,8 +7,8 @@ export GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}"
 chmod +x scripts/fix-mac-gatekeeper.sh
 
 echo "=== [1/3] 运行单元测试与 MyGo UI 静态检查 ==="
-go test -v -race ./...
-go tool mygo vet .
+go run ./scripts/with-mygo-patch test -v -race ./...
+go run ./scripts/with-mygo-patch tool mygo vet .
 
 echo "=== [2/3] 编译 macOS Apple Silicon 原生桌面版 (.app + .dmg, macOS 13+) ==="
 SIGN_ID="${CODESIGN_IDENTITY:--}"
@@ -16,7 +16,7 @@ BUILD_ARGS=(-platform darwin/arm64 -sign "$SIGN_ID")
 if [ "${SKIP_DMG:-0}" = "1" ]; then
   BUILD_ARGS+=(-skip-dmg)
 fi
-go tool mygo build "${BUILD_ARGS[@]}"
+go run ./scripts/with-mygo-patch tool mygo build "${BUILD_ARGS[@]}"
 
 APP_PATH="dist/mygo/darwin-arm64/SSH-Guard.app"
 

@@ -17,6 +17,7 @@ func (a *App) submitUnlock() {
 	if a.vaultDialog != nil {
 		return
 	}
+	a.cancelQuickUnlock()
 	pw := a.unlockPass
 	confirm := a.unlockConfirm
 	// Immediately discard bound plaintext secrets & rotate input keys so Undo cannot restore them.
@@ -59,7 +60,15 @@ func (a *App) submitUnlock() {
 		a.store.AddAuditLog(0, "Vault", "VAULT_UNLOCK", "INFO", "desktop-local", "主密钥已解锁至内存")
 	}
 
+	a.finishUnlock(nil)
+	a.cleanupQuickUnlockWithNotice()
+}
+
+func (a *App) finishUnlock(quickValid func() bool) {
 	a.unlocked = true
+	a.quickSessionValid = quickValid
+	a.unlockEpoch++
+	epoch := a.unlockEpoch
 	a.startRecordingRecovery()
 	for _, message := range a.sftpNotices {
 		a.pushToast("SFTP 文件传输", message, "error")
@@ -69,9 +78,9 @@ func (a *App) submitUnlock() {
 		a.pushToast("加载主机列表失败", err.Error(), "error")
 	}
 	if a.idle != nil {
-		a.idle.Start(func(reason string) {
+		a.idle.start(quickValid, func(reason string) {
 			a.runUI(func() {
-				if a.unlocked {
+				if a.unlocked && a.unlockEpoch == epoch {
 					a.LockVault(reason)
 				}
 			})
@@ -173,6 +182,18 @@ func (a *App) renderUnlockView(c *ui.Context) {
 
 				if glowPrimaryButton(c, btnLabel, 9, 16).FillWidth().Clicked() {
 					a.submitUnlock()
+				}
+				if a.quickReady {
+					label := "使用 Touch ID 解锁"
+					if a.quickJob != nil {
+						label = "等待 Touch ID…"
+					}
+					if subtleButton(c, label, 7, 12).Disabled(a.quickJob != nil).FillWidth().Clicked() {
+						a.startQuickUnlock()
+					}
+					if a.quickJob != nil && subtleButton(c, "取消 Touch ID", 5, 10).FillWidth().Clicked() {
+						a.cancelQuickUnlock()
+					}
 				}
 				if !a.initialized && subtleButton(c, "从加密备份恢复", 6, 10).FillWidth().Clicked() {
 					a.openVaultDialog(vaultRestore)

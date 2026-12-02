@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -36,6 +37,23 @@ func statusDotColor(status string) ui.Color {
 
 func (a *App) renderWorkspace(c *ui.Context) {
 	active := a.activeSessionTab()
+	if a.terminalFind != nil && (active != a.terminalFind.tab || active.term != a.terminalFind.term) {
+		a.closeTerminalFind()
+	}
+	if a.canFindTerminal(active) {
+		mod := ui.Ctrl
+		if a.platform == "darwin" {
+			mod = ui.Super
+		}
+		c.OnWindowShortcut(mod, ui.KeyF, a.openTerminalFind)
+	}
+	if a.unlocked && !a.hasOtherBlockingModal(active) {
+		mod := ui.Ctrl | ui.Shift
+		if a.platform == "darwin" {
+			mod = ui.Super | ui.Shift
+		}
+		c.OnWindowShortcut(mod, ui.KeyP, a.openSnippetPanel)
+	}
 
 	ui.Column(c).Grow(1).FillHeight().Background(colCanvasBg).Children(func() {
 		// Top session status bar
@@ -57,6 +75,10 @@ func (a *App) renderWorkspace(c *ui.Context) {
 				})
 
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					a.renderSplitMenu(c, active)
+					if subtleButton(c.Key("workspace-snippets"), "命令片段", 5, 8).Clicked() {
+						a.openSnippetPanel()
+					}
 					ui.Text(c, fmt.Sprintf("原生桌面端 · %s (%s)", renderBackendLabel(), a.platform)).
 						FontSize(12).TextColor(colTextDim).SingleLine()
 					if active != nil && active.hardwareWaiting && active.status == "connecting" {
@@ -131,17 +153,22 @@ func (a *App) renderWorkspace(c *ui.Context) {
 				Background(colTabStripBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).
 				Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						for i, tab := range a.tabs {
-							idx := i
-							tabID := tab.id
+						for _, tab := range a.tabs {
+							tabID, selected := tab.id, tab
+							if group := tab.workspace; group != nil {
+								if tab != group.root.firstPane() {
+									continue
+								}
+								tabID, selected = group.id, group.active
+							}
 							key := tab.countKey()
 							counts[key]++
 							seen := counts[key]
 							tabLabel := tab.stripLabel(seen)
-							if tab.authPrompt != nil {
+							if selected.authPrompt != nil {
 								tabLabel += " · 待认证"
 							}
-							isCur := idx == a.activeTab
+							isCur := selected == active
 							bg := colCardBg
 							border := colBorder
 							txtColor := colTextMuted
@@ -158,10 +185,10 @@ func (a *App) renderWorkspace(c *ui.Context) {
 							row.Children(func() {
 								ui.ButtonBase(c).Label("切换会话 " + tabLabel).Cursor(ui.CursorPointer).OnClick(func() {
 									a.touchActivity()
-									a.activeTab = idx
+									a.focusTerminalPane(selected)
 								}).Children(func() {
 									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Box(c).Size(7, 7).Radius(999).Background(statusDotColor(tab.status))
+										ui.Box(c).Size(7, 7).Radius(999).Background(statusDotColor(selected.status))
 										ui.Text(c, tabLabel).FontSize(12).TextColor(txtColor).SingleLine()
 									})
 								})
@@ -173,7 +200,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 								}
 								closeBtn.OnClick(func() {
 									a.touchActivity()
-									a.closeTabByID(tabID)
+									a.closeWorkspaceTab(selected)
 								}).Children(func() {
 									ui.Text(c, "×").FontSize(13).TextColor(closeFg)
 								})
@@ -207,12 +234,12 @@ func (a *App) renderWorkspace(c *ui.Context) {
 				a.sftpSplitPct = 85
 			}
 			ui.SplitPercent(c.Key("workspace-sftp-split"), &a.sftpSplitPct, func() {
-				a.renderTerminalPane(c, active)
+				a.renderTerminalLayout(c, active)
 			}, func() {
 				a.renderRemoteFiles(c, active)
 			}).Grow(1).FillWidth().SplitReset(defaultSFTPSplitPct)
 		} else {
-			a.renderTerminalPane(c, active)
+			a.renderTerminalLayout(c, active)
 		}
 	})
 }
@@ -222,25 +249,50 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 		a.renderEmptyWorkspaceHero(c)
 		return
 	}
-	ui.Box(c).Grow(1).Fill().Padding(6).Background(colCanvasBg).Children(func() {
+	ui.Box(c).Grow(1).Fill().Padding(6).Background(colCanvasBg).ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown && active != a.activeSessionTab() {
+			a.activatePane(active)
+		}
+	}).Children(func() {
 		tv := terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill()
-		if a.terminalShouldAutoFocus(active) {
+		if tv.Focused() && active != a.activeSessionTab() && a.terminalFocus == nil && !a.hasOtherBlockingModal(a.activeSessionTab()) {
+			a.activatePane(active)
+			c.After(time.Millisecond)
+		}
+		if active == a.activeSessionTab() && a.terminalShouldAutoFocus(active) {
 			tv.AutoFocus()
+			if a.terminalFocus == active.term {
+				tv.Focus()
+				a.terminalFocus = nil
+			}
+		}
+		if find := a.terminalFind; find != nil && find.tab == active {
+			a.renderTerminalFind(c, find)
+		}
+		if active == a.activeSessionTab() {
+			a.renderSnippetDraft(c, active)
 		}
 	})
 }
 
 func (a *App) hasBlockingModal(active *SessionTab) bool {
+	return a.terminalFind != nil || a.hasOtherBlockingModal(active)
+}
+
+func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 	if a.hostOpen || a.quickJump.open || a.routeDiag != nil || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
-	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil {
+	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil {
 		return true
 	}
 	if active != nil && active.authPrompt != nil {
 		return true
 	}
 	if active != nil && active.guardPrompt != nil {
+		return true
+	}
+	if active != nil && active.remoteFiles != nil && active.remoteFiles.editor != nil {
 		return true
 	}
 	return false

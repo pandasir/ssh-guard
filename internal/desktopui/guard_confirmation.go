@@ -35,6 +35,10 @@ func (a *App) presentGuardConfirmation(tabID int, attempt uint64, tc *TabConn, r
 		go live.ResolveGuardConfirmation(request.ID, false)
 		return
 	}
+	if request.Snippet && (tab != a.activeSessionTab() || tab.snippet == nil || tab.snippet.live != live) {
+		go live.ResolveGuardConfirmation(request.ID, false)
+		return
+	}
 	tab.clearGuardPrompt()
 	dialog := &guardConfirmationDialog{request: request, session: live, open: true}
 	tab.guardPrompt = dialog
@@ -77,7 +81,7 @@ func (a *App) renderGuardConfirmation(c *ui.Context) {
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 600)
 		ui.Text(c, "确认执行命令").FontSize(16).Bold().TextColor(colTextPrimary)
-		ui.Text(c, tab.host.Name+" · "+d.request.RuleName).TextColor(colWarn)
+		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+d.request.RuleName).TextColor(colWarn)
 		ui.Scroll(c.Key("guard-command")).MaxHeight(180).Children(func() { ui.Text(c, d.request.Command).TextColor(colTextPrimary) })
 		ui.Text(c, "确认仅允许本次提交，超时或取消将丢弃命令。").TextColor(colTextMuted)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {

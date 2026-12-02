@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,9 +241,11 @@ func (tc *TabConn) Close() error {
 	return nil
 }
 
-// SessionTab owns one native Ghostty terminal instance and its SSH or local shell lifecycle.
+// SessionTab owns one terminal pane and its connection. Panes grouped in a
+// workspace tab keep distinct IDs, dial generations and terminal resources.
 type SessionTab struct {
 	id              int
+	workspace       *terminalWorkspaceTab
 	kind            tabKind
 	title           string
 	shellTitle      string
@@ -260,6 +263,8 @@ type SessionTab struct {
 	guardPrompt    *guardConfirmationDialog
 	closing        bool
 	remoteFiles    *remoteFilePanel
+	snippet        *paneSnippetOperation
+	snippetDone    <-chan struct{}
 	ephemeral      bool
 	ephemeralPass  []byte
 	ephemeralTrust *store.KnownHost
@@ -332,49 +337,32 @@ func (a *App) connectHost(hostID int64) {
 		a.pushToast("连接失败", "读取主机配置失败: "+err.Error(), "error")
 		return
 	}
-	if err := a.ensureTerminalRuntime(); err != nil {
-		a.pushToast("终端运行库初始化失败", err.Error(), "error")
-		return
-	}
-
-	a.nextTabSeq++
-	tabID := a.nextTabSeq
-	tc := newTabConn(a.touchActivity)
-
-	term, err := terminal.New(terminal.Options{
-		Conn:          tc,
-		Scrollback:    a.scrollbackBytes,
-		ImageLimit:    -1,
-		NoBlink:       true,
-		NoExitMessage: true,
-		Font:          terminal.Font{Size: a.terminalFontSize()},
-		Theme:         terminal.DarkTheme(),
-	})
+	tab, err := a.newSSHPane(*host)
 	if err != nil {
-		_ = tc.Close()
 		a.pushToast("终端初始化失败", err.Error(), "error")
 		return
 	}
-
-	tab := &SessionTab{
-		id:         tabID,
-		kind:       tabKindSSH,
-		host:       *host,
-		conn:       tc,
-		term:       term,
-		status:     "connecting",
-		statusText: fmt.Sprintf("正在连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port),
-	}
-	a.tabs = append(a.tabs, tab)
-	a.activeTab = len(a.tabs) - 1
-
+	a.addWorkspaceTab(tab)
 	a.startTabDial(tab)
 }
 
 func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
 	a.touchActivity()
-	if err := a.ensureTerminalRuntime(); err != nil {
+	tab, err := a.newSSHPane(host)
+	if err != nil {
 		return err
+	}
+	tab.statusText = fmt.Sprintf("正在经跳板临时连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port)
+	tab.ephemeral = true
+	tab.ephemeralPass = tempPass
+	a.addWorkspaceTab(tab)
+	a.startTabDial(tab)
+	return nil
+}
+
+func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
+	if err := a.ensureTerminalRuntime(); err != nil {
+		return nil, err
 	}
 	a.nextTabSeq++
 	tabID := a.nextTabSeq
@@ -390,23 +378,17 @@ func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
 	})
 	if err != nil {
 		_ = tc.Close()
-		return err
+		return nil, err
 	}
-	tab := &SessionTab{
-		id:            tabID,
-		kind:          tabKindSSH,
-		host:          host,
-		conn:          tc,
-		term:          term,
-		status:        "connecting",
-		statusText:    fmt.Sprintf("正在经跳板临时连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port),
-		ephemeral:     true,
-		ephemeralPass: tempPass,
-	}
-	a.tabs = append(a.tabs, tab)
-	a.activeTab = len(a.tabs) - 1
-	a.startTabDial(tab)
-	return nil
+	return &SessionTab{
+		id:         tabID,
+		kind:       tabKindSSH,
+		host:       host,
+		conn:       tc,
+		term:       term,
+		status:     "connecting",
+		statusText: fmt.Sprintf("正在连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port),
+	}, nil
 }
 
 func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool) (*terminal.Terminal, error) {
@@ -477,8 +459,7 @@ func (a *App) openLocalTerminal() {
 		localGen:    gen,
 		localClosed: closed,
 	}
-	a.tabs = append(a.tabs, tab)
-	a.activeTab = len(a.tabs) - 1
+	a.addWorkspaceTab(tab)
 }
 
 // restartLocalTerminal starts a fresh local login shell in-place inside an
@@ -504,6 +485,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	if tab.localClosed != nil {
 		tab.localClosed.Store(true)
 	}
+	a.closeFindForTab(tab)
 	if tab.term != nil {
 		_ = tab.term.Close()
 	}
@@ -574,6 +556,10 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		tab.dialCancel()
 		tab.dialCancel = nil
 	}
+	a.closeFindForTab(tab)
+	a.cancelPaneSnippet(tab)
+	a.closeRemoteTextEditor(tab.remoteFiles)
+	a.cancelSFTPFollow(tab.remoteFiles)
 	tab.clearAuthPrompt()
 	tab.clearGuardPrompt()
 	a.removeTofuForTab(tab.id)
@@ -602,6 +588,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 	tc := tab.conn
 	sweepSignal := a.recordingSweepSignal
 	var hardwareStatusSequence atomic.Uint64
+	var directoryUpdateQueued atomic.Bool
 	var ephemPassCopy []byte
 	if len(tab.ephemeralPass) > 0 {
 		ephemPassCopy = make([]byte, len(tab.ephemeralPass))
@@ -663,6 +650,18 @@ func (a *App) startTabDial(tab *SessionTab) {
 				})
 			},
 			OnRecordingFinished: func() { signalRecordingSweep(sweepSignal) },
+			OnWorkingDirectory: func() {
+				if !directoryUpdateQueued.CompareAndSwap(false, true) {
+					return
+				}
+				go a.runUI(func() {
+					directoryUpdateQueued.Store(false)
+					pane := a.findTabByID(tabID)
+					if pane != nil && pane.dialAttempt == attempt && ctx.Err() == nil {
+						a.followSFTPDirectory(pane, pane.remoteFiles)
+					}
+				})
+			},
 			OnGuardConfirm: func(request sshproxy.GuardConfirmation) {
 				go a.runUI(func() { a.presentGuardConfirmation(tabID, attempt, tc, request) })
 			},
@@ -750,6 +749,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 					return
 				}
 				cur.clearGuardPrompt()
+				a.cancelPaneSnippet(cur)
+				a.closeRemoteTextEditor(cur.remoteFiles)
+				a.cancelSFTPFollow(cur.remoteFiles)
 				if cur.status != "error" {
 					cur.status = "idle"
 					cur.statusText = fmt.Sprintf("会话已断开 · %s", hostCopy.Name)
@@ -787,112 +789,129 @@ func (a *App) activeSessionTab() *SessionTab {
 	return a.tabs[a.activeTab]
 }
 
-func (a *App) closeTabByID(id int) {
-	idx := -1
-	for i, t := range a.tabs {
-		if t.id == id {
-			idx = i
-			break
+func (a *App) selectSessionTab(index int) {
+	if a.activeTab != index {
+		if previous := a.activeSessionTab(); previous != nil {
+			a.cancelPaneSnippet(previous)
+			a.closeRemoteTextEditor(previous.remoteFiles)
+			a.cancelSFTPFollow(previous.remoteFiles)
 		}
+		a.closeTerminalFind()
+		a.terminalFocus = nil
+		a.activeTab = index
 	}
-	if idx < 0 {
+	if pane := a.activeSessionTab(); pane != nil && pane.workspace != nil {
+		pane.workspace.active = pane
+	}
+}
+
+func (a *App) closeTabByID(id int) {
+	if pane := a.findTabByID(id); pane != nil {
+		a.closePanes([]*SessionTab{pane})
+	}
+}
+
+func (a *App) closePanes(panes []*SessionTab) {
+	if len(panes) == 0 {
 		return
 	}
-	tab := a.tabs[idx]
-	tab.closing = true
-	tab.clearAuthPrompt()
-	tab.clearGuardPrompt()
-	if tab.kind == tabKindLocal && tab.localClosed != nil {
-		tab.localClosed.Store(true)
+	active, index := a.activeSessionTab(), a.activeTab
+	var group *terminalWorkspaceTab
+	if active != nil {
+		group = active.workspace
 	}
-	if tab.dialCancel != nil {
-		tab.dialCancel()
-		tab.dialCancel = nil
+
+	for _, pane := range panes {
+		pane.closing = true
+		a.cancelPaneSnippet(pane)
+		a.closeRemoteTextEditor(pane.remoteFiles)
+		a.cancelSFTPFollow(pane.remoteFiles)
+		a.closeFindForTab(pane)
+		if a.terminalFocus == pane.term {
+			a.terminalFocus = nil
+		}
+		if a.forwardPanel != nil && a.forwardPanel.tab == pane {
+			a.forwardPanel = nil
+		}
+		pane.clearAuthPrompt()
+		pane.clearGuardPrompt()
+		if pane.kind == tabKindLocal && pane.localClosed != nil {
+			pane.localClosed.Store(true)
+		}
+		if pane.dialCancel != nil {
+			pane.dialCancel()
+			pane.dialCancel = nil
+		}
+		crypto.Zeroize(pane.ephemeralPass)
+		pane.ephemeralPass = nil
+		pane.ephemeralTrust = nil
+		a.removeTofuForTab(pane.id)
+		if tab := pane.workspace; tab != nil {
+			tab.root = tab.root.without(pane)
+			if tab.active == pane {
+				tab.active = tab.root.firstPane()
+			}
+			pane.workspace = nil
+		}
 	}
-	crypto.Zeroize(tab.ephemeralPass)
-	tab.ephemeralPass = nil
-	tab.ephemeralTrust = nil
-	a.removeTofuForTab(tab.id)
-	awaitSFTPCleanup([]*SessionTab{tab})
-	if tab.conn != nil {
-		_ = tab.conn.Close()
+
+	a.tabs = slices.DeleteFunc(a.tabs, func(pane *SessionTab) bool { return pane.closing })
+	a.activeTab = 0
+	switch {
+	case active != nil && !active.closing:
+		a.activeTab = slices.Index(a.tabs, active)
+	case group != nil && group.active != nil:
+		a.focusTerminalPane(group.active)
+	case len(a.tabs) > 0:
+		a.focusTerminalPane(a.tabs[min(index, len(a.tabs)-1)])
 	}
-	if tab.dialDone != nil {
-		<-tab.dialDone
-		tab.dialDone = nil
-	}
-	if tab.term != nil {
-		_ = tab.term.Close()
-		tab.term = nil
-	}
-	a.tabs = append(a.tabs[:idx], a.tabs[idx+1:]...)
 	if a.openLocalTabCount() == 0 {
 		a.nextLocalSeq = 0
 	}
-	if len(a.tabs) == 0 {
-		a.activeTab = 0
-	} else if a.activeTab >= len(a.tabs) {
-		a.activeTab = len(a.tabs) - 1
-	} else if idx < a.activeTab {
-		a.activeTab--
+
+	awaitSFTPCleanup(panes)
+	for _, pane := range panes {
+		if pane.conn != nil {
+			_ = pane.conn.Close()
+		}
+		if pane.snippetDone != nil {
+			<-pane.snippetDone
+			pane.snippetDone = nil
+		}
+		if pane.dialDone != nil {
+			<-pane.dialDone
+			pane.dialDone = nil
+		}
+		if pane.term != nil {
+			_ = pane.term.Close()
+			pane.term = nil
+		}
 	}
 	debug.FreeOSMemory()
 }
 
 func (a *App) closeTabsForHost(hostID int64) {
-	var ids []int
-	for _, t := range a.tabs {
-		if t.kind != tabKindSSH {
+	var affected []*SessionTab
+	for _, pane := range a.tabs {
+		if pane.kind != tabKindSSH {
 			continue
 		}
 		var live *sshproxy.LiveSession
-		if t.conn != nil {
-			live = t.conn.liveSession()
+		if pane.conn != nil {
+			live = pane.conn.liveSession()
 		}
-		if t.host.ID == hostID || (live != nil && live.UsesHost(hostID)) {
-			ids = append(ids, t.id)
+		if pane.host.ID == hostID || (live != nil && live.UsesHost(hostID)) {
+			affected = append(affected, pane)
 		}
 	}
-	for _, id := range ids {
-		a.closeTabByID(id)
-	}
+	a.closePanes(affected)
 }
 
 func (a *App) closeAllTabs() {
+	a.closeTerminalFind()
+	a.terminalFocus = nil
 	a.forwardPanel = nil
-	tabs := append([]*SessionTab(nil), a.tabs...)
-	a.tabs = nil
-	a.activeTab = 0
-	a.nextLocalSeq = 0
-	for _, tab := range tabs {
-		tab.closing = true
-		tab.clearAuthPrompt()
-		tab.clearGuardPrompt()
-		if tab.kind == tabKindLocal && tab.localClosed != nil {
-			tab.localClosed.Store(true)
-		}
-		if tab.dialCancel != nil {
-			tab.dialCancel()
-			tab.dialCancel = nil
-		}
-		crypto.Zeroize(tab.ephemeralPass)
-		tab.ephemeralPass = nil
-		tab.ephemeralTrust = nil
-	}
-	awaitSFTPCleanup(tabs)
-	for _, tab := range tabs {
-		if tab.conn != nil {
-			_ = tab.conn.Close()
-		}
-		if tab.dialDone != nil {
-			<-tab.dialDone
-			tab.dialDone = nil
-		}
-		if tab.term != nil {
-			_ = tab.term.Close()
-			tab.term = nil
-		}
-	}
+	a.closePanes(slices.Clone(a.tabs))
 }
 
 func (a *App) terminalFontSize() float32 {
@@ -991,5 +1010,5 @@ func (a *App) closeActiveTab() {
 		return
 	}
 	a.touchActivity()
-	a.closeTabByID(active.id)
+	a.closeWorkspaceTab(active)
 }

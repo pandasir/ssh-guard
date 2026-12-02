@@ -109,6 +109,7 @@ type BridgeConfig struct {
 	OnChallenge         ChallengeHandler
 	OnRecordingFinished func()
 	OnGuardConfirm      func(GuardConfirmation)
+	OnWorkingDirectory  func()
 
 	// Optional in-memory jump host connection pool for 2FA jump reuse.
 	JumpPool *JumpPool
@@ -148,16 +149,22 @@ type LiveSession struct {
 	onGuardConfirm      func(GuardConfirmation)
 	guardPending        *guardConfirmationPending
 	guardConfirmSeq     uint64
+	snippetPolicyErr    error
+	prompt              snippetPrompt
+	snippet             *snippetInput
 
-	recorder          *CastRecorder
-	recordingActive   atomic.Bool
-	guardActive       atomic.Bool
-	ptyJumpMode       bool
-	ptyManualTakeover atomic.Bool
-	ptyTapMu          sync.Mutex
-	ptyTap            chan []byte
-	ptyAutoCancel     context.CancelFunc
-	out               *memStream
+	recorder           *CastRecorder
+	recordingActive    atomic.Bool
+	guardActive        atomic.Bool
+	ptyJumpMode        bool
+	ptyManualTakeover  atomic.Bool
+	ptyTargetReady     atomic.Bool
+	ptyTapMu           sync.Mutex
+	ptyTap             chan []byte
+	ptyAutoCancel      context.CancelFunc
+	out                *memStream
+	onWorkingDirectory func()
+	workingDirectory   atomic.Pointer[WorkingDirectoryHint]
 
 	done          chan struct{}
 	closeOnce     sync.Once
@@ -194,13 +201,9 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var policy *guardPolicy
-	if cfg.Host.GuardEnabled {
-		var err error
-		policy, err = loadGuardPolicy(ctx, cfg.Store, cfg.Vault, cfg.Host.ID)
-		if err != nil {
-			return nil, fmt.Errorf("加载命令守卫规则失败: %w", err)
-		}
+	policy, policyErr := loadGuardPolicy(ctx, cfg.Store, cfg.Vault, cfg.Host.ID)
+	if policyErr != nil && cfg.Host.GuardEnabled {
+		return nil, fmt.Errorf("加载命令守卫规则失败: %w", policyErr)
 	}
 
 	cols := cfg.InitialCols
@@ -353,10 +356,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		session:             session,
 		stdin:               stdin,
 		guard:               NewCommandGuard(cfg.Host.GuardEnabled),
+		snippetPolicyErr:    policyErr,
 		onGuardBlock:        cfg.OnGuardBlock,
 		onStatus:            cfg.OnStatus,
 		onRecordingFinished: cfg.OnRecordingFinished,
 		onGuardConfirm:      cfg.OnGuardConfirm,
+		onWorkingDirectory:  cfg.OnWorkingDirectory,
 		recorder:            recorder,
 		ptyJumpMode:         isPTYJump,
 		out:                 newMemStream(),
@@ -377,6 +382,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	pumpOutput := func(r io.Reader, observe bool) {
 		defer pumpWG.Done()
 		buf := make([]byte, 4096)
+		var osc terminalOSC
 		for {
 			n, rerr := r.Read(buf)
 			if n > 0 {
@@ -386,6 +392,9 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 					if ls.guardActive.Load() {
 						// Track alternate-screen switches (vim/less/top) for the guard.
 						ls.guard.ObserveOutput(slice)
+						osc.feed(slice, ls.observeTerminalOSC)
+					} else {
+						osc = terminalOSC{}
 					}
 				}
 				if ls.recorder != nil && ls.recordingActive.Load() {
@@ -425,8 +434,13 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 				if cfg.OnStatus != nil {
 					cfg.OnStatus("PTY 自动登录未完成，已安全回退为人工接管")
 				}
-			} else if autoErr == nil && cfg.OnStatus != nil {
-				cfg.OnStatus("PTY 跳板自动登录完成")
+			} else if autoErr == nil {
+				if ptyCfg.TargetPromptRegex != "" {
+					ls.ptyTargetReady.Store(true)
+				}
+				if cfg.OnStatus != nil {
+					cfg.OnStatus("PTY 跳板自动登录完成")
+				}
 			}
 			ls.guardActive.Store(true)
 			ls.recordingActive.Store(true)
@@ -579,6 +593,11 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 		}
 		return len(p), nil
 	}
+	if s.snippet != nil {
+		notify = s.writeSnippetEditLocked(p)
+		return len(p), nil
+	}
+	s.prompt.markInput()
 
 	if s.ptyJumpMode && !s.guardActive.Load() {
 		s.ptyManualTakeover.Store(true)
@@ -601,26 +620,11 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 				}
 			}
 			if res.Confirm && s.onGuardConfirm != nil {
-				s.guardConfirmSeq++
-				request := GuardConfirmation{ID: fmt.Sprintf("%s-%d", s.sessionID, s.guardConfirmSeq), SessionID: s.sessionID, Command: cmd, RuleName: ruleName, RuleIDs: append([]string(nil), res.RuleIDs...), Deadline: time.Now().Add(60 * time.Second)}
-				pending := &guardConfirmationPending{request: request, submission: res.Submission}
-				s.guardPending = pending
-				pending.timer = time.AfterFunc(time.Until(request.Deadline), func() { _ = s.ResolveGuardConfirmation(request.ID, false) })
-				notify = &request
+				notify = s.queueGuardConfirmationLocked(res, nil, nil)
 				return len(p), nil
 			}
 			_, _ = s.stdin.Write([]byte{0x03})
-			if s.store != nil && s.host != nil {
-				s.store.AddAuditLog(
-					s.host.ID, s.host.Name, "BLOCKED_CMD", "WARN", s.clientIP,
-					fmt.Sprintf("已拦截高危命令 [%s]: %s", ruleName, cmd),
-				)
-			}
-			warnBanner := fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", ruleName, cmd)
-			if s.recorder != nil && s.recordingActive.Load() {
-				s.recorder.RecordOutput([]byte(warnBanner))
-			}
-			_, _ = s.out.Write([]byte(warnBanner))
+			s.reportBlockedCommand(ruleName, cmd)
 			blockedRule, blockedCommand = ruleName, cmd
 			return len(p), nil
 		}
@@ -632,12 +636,40 @@ type GuardConfirmation struct {
 	ID, SessionID, Command, RuleName string
 	RuleIDs                          []string
 	Deadline                         time.Time
+	Snippet                          bool
 }
 
 type guardConfirmationPending struct {
 	request    GuardConfirmation
 	submission byte
 	timer      *time.Timer
+	snippet    *snippetInput
+	payload    []byte // a direct snippet that has yet to reach the PTY
+}
+
+func (s *LiveSession) queueGuardConfirmationLocked(res GuardResult, snippet *snippetInput, payload []byte) *GuardConfirmation {
+	s.guardConfirmSeq++
+	request := GuardConfirmation{
+		ID: fmt.Sprintf("%s-%d", s.sessionID, s.guardConfirmSeq), SessionID: s.sessionID,
+		Command: res.Command, RuleName: res.Rule, RuleIDs: append([]string(nil), res.RuleIDs...),
+		Deadline: time.Now().Add(60 * time.Second), Snippet: snippet != nil,
+	}
+	pending := &guardConfirmationPending{request: request, submission: res.Submission, snippet: snippet, payload: payload}
+	s.guardPending = pending
+	pending.timer = time.AfterFunc(time.Until(request.Deadline), func() { _ = s.ResolveGuardConfirmation(request.ID, false) })
+	return &request
+}
+
+func (s *LiveSession) reportBlockedCommand(rule, command string) {
+	if s.store != nil && s.host != nil {
+		s.store.AddAuditLog(s.host.ID, s.host.Name, "BLOCKED_CMD", "WARN", s.clientIP,
+			fmt.Sprintf("已拦截高危命令 [%s]: %s", rule, command))
+	}
+	banner := []byte(fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", rule, command))
+	if s.recorder != nil && s.recordingActive.Load() {
+		s.recorder.RecordOutput(banner)
+	}
+	_, _ = s.out.Write(banner)
 }
 
 func (s *LiveSession) clearGuardPendingLocked() {
@@ -647,6 +679,7 @@ func (s *LiveSession) clearGuardPendingLocked() {
 	if s.guardPending.timer != nil {
 		s.guardPending.timer.Stop()
 	}
+	clear(s.guardPending.payload)
 	s.guardPending = nil
 }
 
@@ -654,7 +687,12 @@ func (s *LiveSession) cancelGuardPendingLocked() {
 	if s.guardPending == nil {
 		return
 	}
+	item := s.guardPending.snippet
 	s.clearGuardPendingLocked()
+	if item != nil {
+		s.finishSnippetLocked(item, true)
+		return
+	}
 	_, _ = s.stdin.Write([]byte{0x03})
 }
 
@@ -681,6 +719,7 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 	select {
 	case <-s.transportDone:
 		s.clearGuardPendingLocked()
+		s.finishSnippetLocked(pending.snippet, false)
 		return io.ErrClosedPipe
 	default:
 	}
@@ -688,11 +727,21 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		s.cancelGuardPendingLocked()
 		return nil
 	}
+	if pending.snippet != nil && !s.snippetCurrent(pending.snippet) {
+		s.cancelGuardPendingLocked()
+		return ErrSnippetPrompt
+	}
 	if s.store == nil || s.host == nil {
 		s.cancelGuardPendingLocked()
 		return errors.New("无法保存命令放行审计")
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), pending.request.Deadline)
+	parent := context.Background()
+	command := pending.request.Command
+	if pending.snippet != nil {
+		parent = pending.snippet.ctx
+		command = "命令片段"
+	}
+	ctx, cancel := context.WithDeadline(parent, pending.request.Deadline)
 	defer cancel()
 	go func() {
 		select {
@@ -701,11 +750,12 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		case <-ctx.Done():
 		}
 	}()
-	err := s.store.RecordGuardOverride(ctx, s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, pending.request.Command, pending.request.RuleIDs)
+	err := s.store.RecordGuardOverride(ctx, s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, command, pending.request.RuleIDs)
 	audited = err == nil
 	select {
 	case <-s.transportDone:
 		s.clearGuardPendingLocked()
+		s.finishSnippetLocked(pending.snippet, false)
 		return io.ErrClosedPipe
 	default:
 	}
@@ -717,9 +767,20 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		s.cancelGuardPendingLocked()
 		return context.DeadlineExceeded
 	}
+	if pending.snippet != nil && !s.snippetCurrent(pending.snippet) {
+		s.cancelGuardPendingLocked()
+		return ErrSnippetPrompt
+	}
+	payload := pending.payload
+	pending.payload = nil
 	s.clearGuardPendingLocked()
-	n, err := s.stdin.Write([]byte{pending.submission})
-	if err == nil && n != 1 {
+	s.finishSnippetLocked(pending.snippet, false)
+	if payload == nil {
+		payload = []byte{pending.submission}
+	}
+	defer clear(payload)
+	n, err := s.stdin.Write(payload)
+	if err == nil && n != len(payload) {
 		err = io.ErrShortWrite
 	}
 	return err
@@ -749,6 +810,7 @@ func (s *LiveSession) Close() error {
 		s.closeTransport()
 		s.writeMu.Lock()
 		s.clearGuardPendingLocked()
+		s.finishSnippetLocked(s.snippet, false)
 		s.writeMu.Unlock()
 		if s.stdin != nil {
 			_ = s.stdin.Close()

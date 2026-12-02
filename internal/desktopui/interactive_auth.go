@@ -91,7 +91,7 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 520)
 		panel.MaxHeight(620)
 		ui.Text(c, "SSH 交互认证").FontSize(16).Bold().TextColor(colTextPrimary)
-		ui.Text(c, challenge.HostName+" · "+challenge.Endpoint).TextColor(colTextMuted)
+		ui.Text(c, tab.promptTarget(challenge.HostName+" · "+challenge.Endpoint)).TextColor(colTextMuted)
 		ui.Scroll(c.Key("ssh-auth-fields")).MaxHeight(410).Gap(8).Children(func() {
 			if challenge.Instruction != "" {
 				ui.Text(c, sshPromptText(challenge.Instruction)).TextColor(colTextMuted)

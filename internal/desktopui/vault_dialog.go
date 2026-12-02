@@ -17,6 +17,7 @@ const (
 	vaultExport vaultAction = iota
 	vaultRestore
 	vaultRotate
+	vaultQuickUnlock
 )
 
 type vaultDialog struct {
@@ -39,6 +40,14 @@ func (a *App) openVaultDialog(action vaultAction) {
 	if a.vaultDialog != nil || (action == vaultRestore && a.initialized) || (action != vaultRestore && !a.unlocked) {
 		return
 	}
+	if action == vaultQuickUnlock {
+		if a.quickPlatform == nil || a.quickScope == "" {
+			return
+		}
+		a.reloadQuickUnlock()
+	} else {
+		a.cancelQuickUnlock()
+	}
 	a.touchActivity()
 	a.clearUnlockInputs()
 	a.closeHostImport()
@@ -52,6 +61,9 @@ func (a *App) openVaultDialog(action vaultAction) {
 func (a *App) closeVaultDialog() {
 	if d := a.vaultDialog; d != nil {
 		a.vaultDialog = nil
+		if d.action == vaultQuickUnlock {
+			a.cancelQuickUnlock()
+		}
 		d.clearInputs()
 		if d.cancel != nil {
 			d.cancel()
@@ -200,10 +212,13 @@ func (a *App) finishVaultAction(d *vaultDialog, err error) {
 		a.pushToast("加密备份已保存", d.path, "success")
 	case vaultRestore:
 		a.initialized = true
+		a.reloadQuickUnlock()
+		a.cleanupQuickUnlockWithNotice()
 		a.unlockErr = ""
 		a.unlockInfo = "已恢复备份，请使用新主密码解锁。"
 	case vaultRotate:
 		a.LockVault("主密码已更换，请使用新主密码解锁。")
+		a.cleanupQuickUnlockWithNotice()
 	}
 }
 
@@ -221,6 +236,10 @@ func (a *App) cancelVaultAction(d *vaultDialog) {
 func (a *App) renderVaultDialog(c *ui.Context) {
 	d := a.vaultDialog
 	if d == nil {
+		return
+	}
+	if d.action == vaultQuickUnlock {
+		a.renderQuickUnlockSettings(c, d)
 		return
 	}
 	dialog := ui.DialogBase(c.Key("vault-operation"), &d.open, func(backdrop, panel ui.Element) {

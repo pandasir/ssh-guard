@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -211,6 +211,35 @@ CREATE TABLE guard_builtin_actions (
 const sftpAuditOwnerSchema = `
 ALTER TABLE audit_logs ADD COLUMN operation_owner TEXT NOT NULL DEFAULT '';
 CREATE INDEX audit_pending_owner ON audit_logs(operation_owner, result) WHERE result='pending';
+`
+
+const snippetsSchema = `
+CREATE TABLE snippets (
+	id INTEGER PRIMARY KEY,
+	title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 256),
+	tags TEXT NOT NULL,
+	scope TEXT NOT NULL CHECK (scope IN ('global','host','group')),
+	host_id INTEGER REFERENCES hosts(id) ON DELETE SET NULL,
+	group_id INTEGER REFERENCES host_groups(id) ON DELETE SET NULL,
+	enc_cmd_dek TEXT NOT NULL CHECK (length(enc_cmd_dek) > 0),
+	enc_cmd_data TEXT NOT NULL CHECK (length(enc_cmd_data) > 0),
+	CHECK ((scope = 'host' OR host_id IS NULL) AND (scope = 'group' OR group_id IS NULL))
+);
+CREATE INDEX snippets_host ON snippets(host_id) WHERE host_id IS NOT NULL;
+CREATE INDEX snippets_group ON snippets(group_id) WHERE group_id IS NOT NULL;
+`
+
+const quickUnlockSchema = `
+CREATE TABLE vault_quick_unlock (
+	id TEXT PRIMARY KEY CHECK (length(id) = 32),
+	local_scope TEXT NOT NULL,
+	boot TEXT NOT NULL,
+	verified_ns INTEGER NOT NULL CHECK (verified_ns > 0),
+	biometry TEXT NOT NULL,
+	sealed BLOB NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked'))
+);
+CREATE UNIQUE INDEX vault_quick_unlock_active ON vault_quick_unlock(local_scope) WHERE state = 'active';
 `
 
 func backfillRecordingRetentionTimes(ctx context.Context, conn *sql.Conn) error {

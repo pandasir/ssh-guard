@@ -77,6 +77,10 @@ type remoteFilePanel struct {
 	transfer    *activeTransfer
 	status      string
 	failed      bool
+	editor      *remoteTextEditor
+	follow      bool
+	followSeen  uint64
+	followTask  *sftpFollowTask
 
 	// Context menu & modal dialogs
 	contextMenuOpen  bool
@@ -106,7 +110,7 @@ func (p *remoteFilePanel) hasActiveInput() bool {
 		return false
 	}
 	return p.editingPath || p.filterFocused || p.pending != nil || p.newFolderOpen || p.renameOpen ||
-		p.mutation != nil || (p.batch != nil && p.batch.open)
+		p.mutation != nil || p.editor != nil || (p.batch != nil && p.batch.open)
 }
 
 func (p *remoteFilePanel) visibleEntries() []fs.FileInfo {
@@ -272,6 +276,8 @@ func extractDroppedLocalFile(data transfer.Data) (string, error) {
 func (a *App) toggleRemoteFiles(tab *SessionTab) {
 	a.touchActivity()
 	if panel := tab.remoteFiles; panel != nil {
+		a.closeRemoteTextEditor(panel)
+		a.cancelSFTPFollow(panel)
 		if panel.cancel != nil {
 			panel.cancel()
 		}
@@ -296,10 +302,19 @@ func (a *App) remotePanelConnected(tab *SessionTab, panel *remoteFilePanel) bool
 }
 
 func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir string) {
-	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.pending != nil {
+	if !a.remotePanelConnected(tab, panel) || panel.pending != nil || panel.editor != nil {
+		return
+	}
+	if task := panel.followTask; task != nil {
+		task.manualTarget = &dir
+		task.cancel()
+		return
+	}
+	if panel.busy {
 		return
 	}
 	a.touchActivity()
+	panel.followSeen = panel.live.WorkingDirectory().Revision
 	ctx, cancel := context.WithCancel(context.Background())
 	panel.busy, panel.cancel = true, cancel
 	panel.editingPath = false
@@ -313,20 +328,15 @@ func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir strin
 				return
 			}
 			panel.busy, panel.cancel = false, nil
+			// The explicit path takes precedence over hints received while listing it.
+			panel.followSeen = panel.live.WorkingDirectory().Revision
 			panel.status, panel.failed = "", err != nil
 			if err != nil {
 				panel.status = err.Error()
 				return
 			}
 			if a.remotePanelConnected(tab, panel) {
-				panel.list = listing
-				panel.listGen++
-				panel.cacheReady = false
-				panel.selectedName = ""
-				panel.batchSelected = nil
-				if panel.homeDir == "" && listing.Path != "" {
-					panel.homeDir = listing.Path
-				}
+				panel.replaceDirectory(listing)
 			}
 		})
 	}()
@@ -685,7 +695,10 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		return
 	}
 	connected := a.remotePanelConnected(tab, panel)
-	canBrowse := connected && !panel.busy && panel.pending == nil && panel.mutation == nil &&
+	if connected {
+		a.followSFTPDirectory(tab, panel)
+	}
+	canBrowse := connected && !panel.busy && panel.pending == nil && panel.mutation == nil && panel.editor == nil &&
 		(panel.batch == nil || !panel.batch.open)
 	dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
 
@@ -742,7 +755,23 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		}
 
 		// 2. Dual-mode Path Navigation Bar
-		a.renderSFTPPathBar(c, tab, panel, canBrowse)
+		a.renderSFTPPathBar(c, tab, panel, canBrowse || panel.followTask != nil)
+		ui.Row(c.Key("sftp-follow-option")).Padding(2, 10).Children(func() {
+			toggle := ui.Checkbox(c.Key("sftp-follow"), &panel.follow, "跟随终端目录").
+				Disabled(panel.live.IsPTYJump())
+			if panel.live.IsPTYJump() {
+				toggle.Tooltip("交互式 PTY 跳板的 SFTP 通道连接跳板端点，无法跟随目标终端")
+			}
+			if toggle.Changed() {
+				a.touchActivity()
+				if panel.follow {
+					panel.followSeen = 0
+					a.followSFTPDirectory(tab, panel)
+				} else if panel.followTask == nil || panel.followTask.manualTarget == nil {
+					a.cancelSFTPFollow(panel)
+				}
+			}
+		})
 
 		// 3. Filter, Hidden-Files Toggle, and Sort Bar
 		a.renderSFTPFilterBar(c, panel)
@@ -812,6 +841,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 	a.renderSFTPRenameModal(c, tab, panel)
 	a.renderRemoteMutation(c, tab, panel)
 	a.renderSFTPBatchDialog(c, tab, panel)
+	a.renderRemoteTextEditor(c, tab, panel)
 }
 
 func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
@@ -1047,12 +1077,16 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		} else if row.Hovered() {
 			rowBox.Background(colCardBgHover)
 		}
-		if rowBox.Clicked() {
+		if rowBox.RowClicked() {
 			a.touchActivity()
 			panel.selectedName = name
 		}
-		if rowBox.DoubleClicked() && canBrowse && isDir {
-			a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, name))
+		if rowBox.RowDoubleClicked() && canBrowse {
+			if isDir {
+				a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, name))
+			} else if isRegular {
+				a.openRemoteTextEditor(tab, panel, entry)
+			}
 		}
 
 		// Right-click context menu for this entry
@@ -1076,6 +1110,10 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 				}
 			}
 			if canBrowse && isRegular {
+				if contextMenuItem(row.Context, cm, "编辑文本").Clicked() {
+					panel.contextMenuOpen = false
+					a.openRemoteTextEditor(tab, panel, entry)
+				}
 				if contextMenuItem(row.Context, cm, "下载文件").Clicked() {
 					panel.contextMenuOpen = false
 					a.chooseRemoteTransfer(tab, panel, entry)
@@ -1117,7 +1155,7 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		rowBox.Children(func() {
 			if panel.batchMode && (isDir || isRegular) {
 				selected := panel.batchSelected[name]
-				if ui.Checkbox(row.Context.Key("sftp-batch-select"), &selected, "").Label("选择 "+name).Disabled(!canBrowse).Changed() {
+				if ui.Checkbox(row.Context.Key("sftp-batch-select"), &selected, "").Label("选择 " + name).Disabled(!canBrowse).Changed() {
 					if selected {
 						if panel.batchSelected == nil {
 							panel.batchSelected = make(map[string]bool)

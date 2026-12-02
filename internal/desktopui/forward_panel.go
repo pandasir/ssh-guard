@@ -112,7 +112,7 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 620)
 		panel.MaxHeight(620)
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "端口转发 · "+p.tab.host.Name).FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, "端口转发 · "+p.tab.promptTarget(p.tab.host.Name)).FontSize(16).Bold().TextColor(colTextPrimary)
 			if subtleButton(c, "×", 2, 8).Clicked() {
 				p.open = false
 			}

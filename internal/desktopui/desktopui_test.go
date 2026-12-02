@@ -101,9 +101,11 @@ func (c *testPipeConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *testPipeConn) SetWriteDeadline(time.Time) error { return nil }
 
 type testSSHServer struct {
-	pubKey       ssh.PublicKey
-	cfg          *ssh.ServerConfig
-	sftpRequests chan struct{}
+	pubKey        ssh.PublicKey
+	cfg           *ssh.ServerConfig
+	sftpRequests  chan struct{}
+	sftpHandler   func(ssh.Channel)
+	snippetPrompt bool
 }
 
 func newTestSSHServer(t *testing.T, password string) *testSSHServer {
@@ -155,6 +157,11 @@ func (s *testSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 							s.sftpRequests <- struct{}{}
 							continue
 						}
+						if s.sftpHandler != nil {
+							_ = req.Reply(true, nil)
+							s.sftpHandler(ch)
+							return
+						}
 						_ = req.Reply(false, nil)
 					case "pty-req", "window-change":
 						if req.Type == "window-change" && len(req.Payload) >= 8 {
@@ -164,12 +171,18 @@ func (s *testSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 					case "shell":
 						_ = req.Reply(true, nil)
 						_, _ = ch.Write([]byte("WELCOME-NATIVE-GHOSTTY\r\n"))
+						if s.snippetPrompt {
+							_, _ = ch.Write([]byte("\x1b]133;A\aops$ \x1b]133;B\a"))
+						}
 						go func() {
 							buf := make([]byte, 1024)
 							for {
 								n, rerr := ch.Read(buf)
 								if n > 0 {
 									_, _ = ch.Write([]byte("OUT:" + string(buf[:n])))
+									if s.snippetPrompt && strings.ContainsAny(string(buf[:n]), "\r\n") {
+										_, _ = ch.Write([]byte("\x1b]133;C\a\x1b]133;D;0\a\x1b]133;A\aops$ \x1b]133;B\a"))
+									}
 								}
 								if rerr != nil {
 									return

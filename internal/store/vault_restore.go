@@ -80,6 +80,9 @@ func (s *Store) RestoreVault(ctx context.Context, path, password, master string)
 	if err := restoreHostRelations(tx, relations); err != nil {
 		return fmt.Errorf("备份主机关系无效：%w", err)
 	}
+	if err := revokeAllQuickUnlock(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO vault_meta (id, salt_b64, verifier_b64) VALUES (1, ?, ?)", meta.SaltBase64, meta.VerifierBase64); err != nil {
 		return err
 	}
@@ -93,6 +96,7 @@ func checkVaultEmpty(ctx context.Context, db interface {
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vault_meta)
 		OR EXISTS(SELECT 1 FROM hosts) OR EXISTS(SELECT 1 FROM ssh_keys)
 		OR EXISTS(SELECT 1 FROM host_groups) OR EXISTS(SELECT 1 FROM tags)
+		OR EXISTS(SELECT 1 FROM snippets)
 		OR EXISTS(SELECT 1 FROM audit_logs) OR EXISTS(SELECT 1 FROM recordings)`).Scan(&occupied)
 	if err == nil && occupied {
 		return ErrVaultNotEmpty
@@ -136,7 +140,7 @@ func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.
 			return crypto.ErrInvalidBackup
 		}
 		if key.Certificate != "" {
-			if version != 2 {
+			if version < 2 {
 				return crypto.ErrInvalidBackup
 			}
 			cert, _, err := sshcert.Parse(key.Certificate)
@@ -225,6 +229,34 @@ func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO forward_rules (id, host_id, kind, listen_address, target_address)
 			VALUES (?, ?, ?, ?, ?)`, rule.ID, rule.HostID, rule.Kind, rule.Listen, rule.Target)
+		return err
+	case backupSnippetKind:
+		if version != 3 {
+			return crypto.ErrInvalidBackup
+		}
+		var item backupSnippet
+		if err := decodeBackupRecord(record.Data, &item); err != nil || item.Snippet.ID <= 0 {
+			return crypto.ErrInvalidBackup
+		}
+		snippet, err := normalizeSnippet(item.Snippet, true)
+		if err != nil {
+			return crypto.ErrInvalidBackup
+		}
+		plain, err := source.DecryptSecret(&item.Command)
+		defer crypto.Zeroize(plain)
+		if err != nil || ValidateSnippetCommand(plain) != nil {
+			return crypto.ErrInvalidBackup
+		}
+		command, err := source.Rewrap(item.Command, destination)
+		if err != nil {
+			return err
+		}
+		tags, err := json.Marshal(snippet.Tags)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, insertSnippet, snippet.ID, snippet.Title, string(tags), snippet.Scope,
+			snippet.HostID, snippet.GroupID, command.EncDEK, command.EncSecret)
 		return err
 	default:
 		return crypto.ErrInvalidBackup

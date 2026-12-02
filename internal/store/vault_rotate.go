@@ -110,7 +110,13 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	if err := rotateRecordingKeys(ctx, tx, old, fresh); err != nil {
 		return err
 	}
-	if err := rotateGuardRules(ctx, tx, old, fresh); err != nil {
+	if err := rotateSecretWrappers(ctx, tx, "guard_rules", "enc_pattern", old, fresh); err != nil {
+		return err
+	}
+	if err := rotateSecretWrappers(ctx, tx, "snippets", "enc_cmd", old, fresh); err != nil {
+		return err
+	}
+	if err := revokeAllQuickUnlock(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
@@ -168,10 +174,12 @@ func rotateRecordingKeys(ctx context.Context, tx *sql.Tx, source, destination *c
 	}
 }
 
-func rotateGuardRules(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+func rotateSecretWrappers(ctx context.Context, tx *sql.Tx, table, prefix string, source, destination *crypto.Vault) error {
+	query := "SELECT id, " + prefix + "_dek, " + prefix + "_data FROM " + table + " WHERE id > ? ORDER BY id LIMIT 32"
+	update := "UPDATE " + table + " SET " + prefix + "_dek = ? WHERE id = ?"
 	var after int64
 	for {
-		rows, err := tx.QueryContext(ctx, "SELECT id, enc_pattern_dek, enc_pattern_data FROM guard_rules WHERE id > ? ORDER BY id LIMIT 32", after)
+		rows, err := tx.QueryContext(ctx, query, after)
 		if err != nil {
 			return err
 		}
@@ -194,7 +202,7 @@ func rotateGuardRules(ctx context.Context, tx *sql.Tx, source, destination *cryp
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE guard_rules SET enc_pattern_dek = ? WHERE id = ?", wrapped.EncDEK, row.id); err != nil {
+			if _, err := tx.ExecContext(ctx, update, wrapped.EncDEK, row.id); err != nil {
 				return err
 			}
 			after = row.id

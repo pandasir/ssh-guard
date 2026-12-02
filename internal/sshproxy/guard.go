@@ -191,7 +191,7 @@ func (g *CommandGuard) Feed(data []byte) GuardResult {
 // ObserveOutput watches remote PTY output for alternate-screen switches so the
 // guard is suspended while a full-screen program (vim, less, top...) runs.
 func (g *CommandGuard) ObserveOutput(data []byte) {
-	if g == nil || !g.enabled || len(data) == 0 {
+	if g == nil || len(data) == 0 {
 		return
 	}
 	g.mu.Lock()
@@ -293,6 +293,9 @@ func bytesTrimSpaceString(s string) string {
 }
 
 func (g *CommandGuard) resetLocked() {
+	clear(g.line[:cap(g.line)])
+	clear(g.escBuf[:cap(g.escBuf)])
+	clear(g.utf8Buf[:cap(g.utf8Buf)])
 	g.line = g.line[:0]
 	g.cur = 0
 	g.pending = ""

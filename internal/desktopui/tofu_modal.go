@@ -175,8 +175,11 @@ func (a *App) renderTofuModal(c *ui.Context) {
 		ui.Column(c).Padding(12).Gap(6).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
 			label := "目标主机"
-			if tab := a.findTabByID(item.tabID); tab != nil && tab.host.ID != item.endpoint.ID {
-				label = "跳板主机"
+			if tab := a.findTabByID(item.tabID); tab != nil {
+				if tab.host.ID != item.endpoint.ID {
+					label = "跳板主机"
+				}
+				label = tab.promptTarget(label)
 			}
 			ui.Text(c, label+" · "+item.endpoint.Name+" ("+item.endpoint.String()+")").FontSize(12).TextColor(colTextMuted)
 			ui.Text(c, "密钥类型: "+item.keyType).FontSize(12).TextColor(colTextSecondary)

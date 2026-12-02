@@ -31,21 +31,22 @@ type signedAsset struct {
 type releaseManifest struct {
 	signedAsset
 	Version string
+	Notes   string
 	Deltas  []signedAsset
 }
 
 func main() {
-	if len(os.Args) != 4 {
-		fmt.Fprintln(os.Stderr, "usage: go run scripts/verify-release-assets.go mygo.json release-assets v<version>")
+	if len(os.Args) != 4 && (len(os.Args) != 5 || os.Args[4] != "darwin-arm64") {
+		fmt.Fprintln(os.Stderr, "usage: go run scripts/verify-release-assets.go mygo.json release-assets v<version> [darwin-arm64]")
 		os.Exit(2)
 	}
-	if err := verifyRelease(os.Args[1], os.Args[2], os.Args[3]); err != nil {
+	if err := verifyRelease(os.Args[1], os.Args[2], os.Args[3], len(os.Args) == 5); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func verifyRelease(configPath, dir, tag string) error {
+func verifyRelease(configPath, dir, tag string, macOnly bool) error {
 	var config releaseConfig
 	if err := readJSON(configPath, &config); err != nil {
 		return err
@@ -57,12 +58,24 @@ func verifyRelease(configPath, dir, tag string) error {
 	if err != nil || len(publicKey) != ed25519.PublicKeySize {
 		return fmt.Errorf("invalid release public key")
 	}
-	required := map[string]bool{
-		"SSH-Guard-macOS-arm64.dmg":             true,
-		"SSH-Guard-Windows-amd64-installer.exe": true,
-		"SSH-Guard-Windows-amd64-portable.exe":  true,
+	changelog, err := os.ReadFile(filepath.Join(filepath.Dir(configPath), "CHANGELOG.md"))
+	if err != nil {
+		return err
 	}
-	for _, target := range []string{"darwin-arm64", "windows-amd64", "linux-amd64", "linux-arm64"} {
+	notes := releaseNotes(string(changelog), config.Version)
+	if notes == "" {
+		return fmt.Errorf("missing changelog section for %s", tag)
+	}
+	required := map[string]bool{
+		"SSH-Guard-macOS-arm64.dmg": true,
+	}
+	targets := []string{"darwin-arm64"}
+	if !macOnly {
+		targets = append(targets, "windows-amd64", "linux-amd64", "linux-arm64")
+		required["SSH-Guard-Windows-amd64-installer.exe"] = true
+		required["SSH-Guard-Windows-amd64-portable.exe"] = true
+	}
+	for _, target := range targets {
 		manifestName := "update-" + target + ".json"
 		var manifest releaseManifest
 		if err := readJSON(filepath.Join(dir, manifestName), &manifest); err != nil {
@@ -72,6 +85,9 @@ func verifyRelease(configPath, dir, tag string) error {
 		archive := config.Slug + "-" + config.Version + "-" + target + ".tar.gz"
 		if manifest.Version != config.Version {
 			return fmt.Errorf("%s: unexpected version %q", manifestName, manifest.Version)
+		}
+		if manifest.Notes != notes {
+			return fmt.Errorf("%s: notes differ from CHANGELOG.md for %s", manifestName, tag)
 		}
 		origin := "https://github.com/" + config.Updates.GitHub + "/releases/download/" + url.PathEscape(tag) + "/"
 		if err := verifyAsset(dir, origin, archive, manifest.signedAsset, publicKey); err != nil {
@@ -107,6 +123,32 @@ func verifyRelease(configPath, dir, tag string) error {
 		return fmt.Errorf("release is missing required assets: %v", required)
 	}
 	return nil
+}
+
+func releaseNotes(changelog, version string) string {
+	var notes []string
+	inRelease := false
+	for _, line := range strings.Split(strings.ReplaceAll(changelog, "\r\n", "\n"), "\n") {
+		if heading, ok := strings.CutPrefix(line, "## "); ok {
+			if inRelease {
+				break
+			}
+			fields := strings.Fields(heading)
+			if len(fields) == 0 {
+				continue
+			}
+			name := fields[0]
+			if bracketed, ok := strings.CutPrefix(name, "["); ok {
+				name, _, _ = strings.Cut(bracketed, "]")
+			}
+			inRelease = strings.TrimPrefix(name, "v") == version
+			continue
+		}
+		if inRelease {
+			notes = append(notes, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(notes, "\n"))
 }
 
 func readJSON(path string, value any) error {

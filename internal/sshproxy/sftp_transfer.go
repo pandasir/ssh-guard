@@ -109,12 +109,8 @@ func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remot
 		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
 			return err
 		}
-		extension := "hardlink@openssh.com"
-		if overwrite {
-			extension = "posix-rename@openssh.com"
-		}
-		if a.extensions[extension] != "1" {
-			return fmt.Errorf("服务器缺少 %s v1，无法安全写入 %q", extension, remote)
+		if err := a.requireSafePublication(remote, overwrite); err != nil {
+			return err
 		}
 		src, err := local.openRegular()
 		if err != nil {
@@ -125,69 +121,84 @@ func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remot
 		if err != nil {
 			return err
 		}
-		staging := path.Join(path.Dir(remote), newStagingName())
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		a.operation.setStaging(staging)
-		dst, err := a.client.open(staging, true)
-		if err != nil {
-			var status *sshfx.StatusPacket
-			if !errors.As(err, &status) {
-				return fmt.Errorf("临时文件创建未确认，可能保留在 %q: %w", staging, err)
-			}
-			return err
-		}
-		removeStaging := true
-		defer func() {
-			if removeStaging {
-				result = cleanupStaging(result, staging, a.client.remove)
-			}
-		}()
-		meta, err := dst.Stat()
-		if err == nil && (!IsRegularTransferFile(meta) || meta.Mode().Perm()&0o177 != 0 || meta.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0) {
-			err = errors.New("服务器未按要求创建私有临时文件")
-		}
-		if err == nil {
-			err = copyTransfer(ctx, dst, src, info.Size(), progress)
-		}
-		if err := errors.Join(err, dst.Close()); err != nil {
-			return transferError(ctx, err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if verify != nil {
-			if err := verify(a.client); err != nil {
-				return err
-			}
-		}
-		if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
-			return transferError(ctx, err)
-		}
-		if err := a.operation.beginPublish(ctx, remote); err != nil {
-			return err
-		}
-		replyDeadline := time.AfterFunc(sftpPublishReplyTimeout, a.operation.cancel)
-		err = a.client.publish(staging, remote, overwrite)
-		replyDeadline.Stop()
-		if err != nil {
-			var status *sshfx.StatusPacket
-			if !errors.As(err, &status) || status.StatusCode == sshfx.StatusConnectionLost || status.StatusCode == sshfx.StatusNoConnection {
-				return &UnknownPublicationError{Destination: remote, Cause: err}
-			}
-			a.operation.finishPublish(false)
-			if !overwrite && ctx.Err() == nil {
-				if _, targetErr := a.client.lstat(remote); targetErr == nil {
-					return fmt.Errorf("同名远程目标已存在，请刷新后重试: %w", fs.ErrExist)
-				}
-			}
-			return fmt.Errorf("服务器拒绝写入目标 %q: %w", remote, err)
-		}
-		a.operation.finishPublish(true)
-		removeStaging = !overwrite
-		return nil
+		return a.publishRemoteFile(ctx, remote, overwrite, verify, src, info.Size(), progress)
 	})
+}
+
+func (a *sftpAccess) requireSafePublication(remote string, overwrite bool) error {
+	extension := "hardlink@openssh.com"
+	if overwrite {
+		extension = "posix-rename@openssh.com"
+	}
+	if a.extensions[extension] != "1" {
+		return fmt.Errorf("服务器缺少 %s v1，无法安全写入 %q", extension, remote)
+	}
+	return nil
+}
+
+func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress TransferProgress) (result error) {
+	staging := path.Join(path.Dir(remote), newStagingName())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.operation.setStaging(staging)
+	dst, err := a.client.open(staging, true)
+	if err != nil {
+		var status *sshfx.StatusPacket
+		if !errors.As(err, &status) {
+			return fmt.Errorf("临时文件创建未确认，可能保留在 %q: %w", staging, err)
+		}
+		return err
+	}
+	removeStaging := true
+	defer func() {
+		if removeStaging {
+			result = cleanupStaging(result, staging, a.client.remove)
+		}
+	}()
+	meta, err := dst.Stat()
+	if err == nil && (!IsRegularTransferFile(meta) || meta.Mode().Perm()&0o177 != 0 || meta.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0) {
+		err = errors.New("服务器未按要求创建私有临时文件")
+	}
+	if err == nil {
+		err = copyTransfer(ctx, dst, src, size, progress)
+	}
+	if err := errors.Join(err, dst.Close()); err != nil {
+		return transferError(ctx, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if verify != nil {
+		if err := verify(a.client); err != nil {
+			return err
+		}
+	}
+	if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
+		return transferError(ctx, err)
+	}
+	if err := a.operation.beginPublish(ctx, remote); err != nil {
+		return err
+	}
+	replyDeadline := time.AfterFunc(sftpPublishReplyTimeout, a.operation.cancel)
+	err = a.client.publish(staging, remote, overwrite)
+	replyDeadline.Stop()
+	if err != nil {
+		var status *sshfx.StatusPacket
+		if !errors.As(err, &status) || status.StatusCode == sshfx.StatusConnectionLost || status.StatusCode == sshfx.StatusNoConnection {
+			return &UnknownPublicationError{Destination: remote, Cause: err}
+		}
+		a.operation.finishPublish(false)
+		if !overwrite && ctx.Err() == nil {
+			if _, targetErr := a.client.lstat(remote); targetErr == nil {
+				return fmt.Errorf("同名远程目标已存在，请刷新后重试: %w", fs.ErrExist)
+			}
+		}
+		return fmt.Errorf("服务器拒绝写入目标 %q: %w", remote, err)
+	}
+	a.operation.finishPublish(true)
+	removeStaging = !overwrite
+	return nil
 }
 
 func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, overwrite bool, progress TransferProgress) error {
@@ -322,6 +333,7 @@ func transferError(ctx context.Context, err error) error {
 
 func copyTransfer(ctx context.Context, dst io.Writer, src io.Reader, total int64, progress TransferProgress) error {
 	buffer := make([]byte, 32*1024)
+	defer clear(buffer)
 	var copied int64
 	var last time.Time
 	for {

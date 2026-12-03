@@ -28,7 +28,7 @@
       content="https://pandasir.github.io/ssh-guard/assets/workspace.png"
     />
     <meta property="og:image:width" content="2560" />
-    <meta property="og:image:height" content="1480" />
+    <meta property="og:image:height" content="1640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="canonical" href="https://pandasir.github.io/ssh-guard/" />
     <link rel="icon" type="image/png" href="assets/icon.png" />
@@ -143,7 +143,7 @@
       <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="hero-copy">
           <p class="eyebrow">
-            <span class="version-label" data-version>v1.1.0</span>
+            <span class="version-label" data-version>v1.3.1</span>
             <span class="eyebrow-sep">·</span>
             <span data-i18n="hero.platform">macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64</span>
             <span class="eyebrow-sep">·</span>
@@ -234,7 +234,7 @@
               <img
                 src="assets/workspace.png"
                 width="2560"
-                height="1480"
+                height="1640"
                 alt="SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为两个本地终端标签和终端输出"
                 data-i18n-alt="hero.imageAlt"
                 fetchpriority="high"
@@ -244,7 +244,7 @@
           </div>
           <figcaption>
             <span data-i18n="hero.captionWorkspace">原生工作区</span>
-            <span data-i18n="hero.captionNative">Ghostty 终端 / 多标签 / 进程内直连</span>
+            <span data-i18n="hero.captionNative">Ghostty 终端 / 多标签分屏 / 进程内直连</span>
           </figcaption>
         </figure>
       </section>
@@ -310,8 +310,8 @@
             <p class="card-eyebrow" data-i18n="security.inputEyebrow">输入时</p>
             <h3 data-i18n="security.inputTitle">按下回车前先拦下</h3>
             <p data-i18n-html="security.inputBody">
-              终端输入层实时匹配高危命令。命中后发送 <code>Ctrl+C</code>，在终端内打印红色阻断横幅，
-              并记录 <code>BLOCKED_CMD</code> 审计日志。内置 8 类规则，可按主机独立启用。
+              终端输入层实时匹配高危命令。命中后阻断提交，在终端内打印红色横幅，
+              并记录 <code>BLOCKED_CMD</code> 审计日志。内置 9 类规则，支持自定义正则、主机例外与带审计的单次确认放行。
             </p>
             <div class="guard-demo" data-guard-demo>
               <div class="guard-bar">
@@ -386,7 +386,7 @@
             </div>
             <div class="feature-card-footer">
               <span data-i18n="features.workspaceFooter"
-                >原生 Ghostty 终端 / 多标签 SSH / 进程内直连</span
+                >原生 Ghostty 终端 / 多标签与分屏 / 进程内直连</span
               >
               <span aria-hidden="true">LOCAL-FIRST</span>
             </div>
@@ -421,8 +421,7 @@
             <p class="card-eyebrow">COMMAND GUARD</p>
             <h3 data-i18n="features.guardTitle">灾难操作，先于回车</h3>
             <p data-i18n-html="features.guardBody">
-              实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 8 类高危命令，命中即发送
-              <code>Ctrl+C</code>。
+              实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 9 类高危命令，支持自定义正则、主机例外与带审计的单次放行。
             </p>
           </article>
 
@@ -450,8 +449,7 @@
             <p class="card-eyebrow">REPLAY</p>
             <h3 data-i18n="features.replayTitle">录下来，也能流式看完</h3>
             <p data-i18n-html="features.replayBody">
-              会话自动写入标准 asciinema v2 <code>.cast</code> 文件，内置播放器支持暂停与
-              1x / 2x / 4x 倍速。
+              会话以分帧加密的 <code>.cast.enc</code> 格式保存 asciinema v2 录像，内置播放器支持 1x / 2x / 4x 倍速、明文导出与保留策略。
             </p>
           </article>
 
@@ -462,10 +460,10 @@
                 <path d="M13 16h5" />
               </svg>
             </div>
-            <p class="card-eyebrow">LOCAL SHELL</p>
-            <h3 data-i18n="features.localShellTitle">同一个主机，多个会话</h3>
+            <p class="card-eyebrow">SPLIT / SEARCH / SNIPPETS</p>
+            <h3 data-i18n="features.localShellTitle">多标签分屏，检索与片段随手用</h3>
             <p data-i18n="features.localShellBody">
-              多标签同时连接 SSH；也可不创建主机，直接打开多个本地登录 Shell。
+              支持最多 4 窗格横纵分屏与多标签本地 Shell；内置终端回滚搜索（含正则）与加密离线命令片段（OSC 133）。
             </p>
           </article>
 
@@ -495,7 +493,7 @@
             <p class="card-eyebrow">SFTP DRAWER</p>
             <h3 data-i18n="features.sftpTitle">右侧抽屉，随手传文件</h3>
             <p data-i18n="features.sftpBody">
-              复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持面包屑直达、过滤排序、拖放上传、新建目录与安全重命名。
+              复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。
             </p>
           </article>
 
@@ -530,8 +528,7 @@
             <p class="card-eyebrow">JUMP / PROXY / FORWARD</p>
             <h3 data-i18n="features.routingTitle">跳板与转发，逐条可控</h3>
             <p data-i18n="features.routingBody">
-              多跳跳板逐段校验指纹，首跳可走 HTTP CONNECT 或 SOCKS5 代理，心跳按主机配置。
-              会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。
+              多跳跳板逐段校验指纹，支持交互式 PTY 堡垒机（含 TOTP）、ProxyCommand 网关与 HTTP/SOCKS5 代理；会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。
             </p>
           </article>
 
@@ -546,8 +543,7 @@
             <p class="card-eyebrow">KEYS / AGENT / KBD-INTERACTIVE</p>
             <h3 data-i18n="features.credentialsTitle">密钥、Agent 与多轮认证</h3>
             <p data-i18n="features.credentialsBody">
-              加密密钥库可被多台主机引用并集中轮换；也可走本机 SSH Agent，私钥留在 Agent 内。
-              需要口令、OTP 或多轮询问时使用 Keyboard-Interactive。
+              加密密钥库支持多主机引用、集中轮换与 OpenSSH 用户证书；也支持本机 SSH Agent（含 FIDO2 硬件密钥等待提示与取消）及 Keyboard-Interactive 多轮认证。
             </p>
           </article>
 
@@ -641,7 +637,7 @@
           <p class="release-meta" data-release-meta>
             <span class="status-dot status-dot--green"></span>
             <span data-i18n="download.releaseLatest">最新版</span>
-            <strong data-release-version>v1.1.0</strong>
+            <strong data-release-version>v1.3.1</strong>
             <span class="release-sep">·</span>
             <span data-platform-summary data-i18n="download.platformSummary"
               >正在识别当前平台…</span
@@ -871,7 +867,7 @@
               Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>
             </p>
             <p data-i18n-html="download.dataPermissions">
-              保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。
+              保险库、审计记录与加密 <code>.cast.enc</code> 录像默认只对本机用户可读。
             </p>
           </div>
         </div>

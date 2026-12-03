@@ -51,7 +51,7 @@ const MESSAGES = {
     "hero.imageAlt":
       "SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为两个本地终端标签和终端输出",
     "hero.captionWorkspace": "原生工作区",
-    "hero.captionNative": "Ghostty 终端 / 多标签 / 进程内直连",
+    "hero.captionNative": "Ghostty 终端 / 多标签分屏 / 进程内直连",
     "security.title": "三道防线，守在同一条会话上。",
     "security.intro":
       "多数 SSH 客户端把风险留到连接之后。SSH-Guard 从解锁、握手到命令输入，把保护放在每一步之前。",
@@ -68,7 +68,7 @@ const MESSAGES = {
     "security.inputEyebrow": "输入时",
     "security.inputTitle": "按下回车前先拦下",
     "security.inputBody":
-      "终端输入层实时匹配高危命令。命中后发送 <code>Ctrl+C</code>，在终端内打印红色阻断横幅，并记录 <code>BLOCKED_CMD</code> 审计日志。内置 8 类规则，可按主机独立启用。",
+      "终端输入层实时匹配高危命令。命中后阻断提交，在终端内打印红色横幅，并记录 <code>BLOCKED_CMD</code> 审计日志。内置 9 类规则，支持自定义正则、主机例外与带审计的单次确认放行。",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 已阻断高危命令：递归删除根目录",
     "security.guardRun": "执行示例",
@@ -80,37 +80,37 @@ const MESSAGES = {
     "features.title": "原生的，能感觉到。",
     "features.intro": "应用默认不监听端口，也没有内置 Web 服务。只有你在 SSH 会话中手动启动转发时，才会创建按需的回环监听。",
     "features.workspaceAlt": "SSH-Guard 工作区展示主机侧边栏、多个终端标签和原生命令输出",
-    "features.workspaceFooter": "原生 Ghostty 终端 / 多标签 SSH / 进程内直连",
+    "features.workspaceFooter": "原生 Ghostty 终端 / 多标签与分屏 / 进程内直连",
     "features.vaultTitle": "每条凭据，独立信封",
     "features.vaultBody":
       "主机密码、私钥与口令分别使用独立 DEK 加密；主密码不落盘，锁定时 KEK 与会话一起清零。",
     "features.guardTitle": "灾难操作，先于回车",
     "features.guardBody":
-      "实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 8 类高危命令，命中即发送 <code>Ctrl+C</code>。",
+      "实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 9 类高危命令，支持自定义正则、主机例外与带审计的单次放行。",
     "features.tofuTitle": "TOFU 不是弹窗装饰",
     "features.tofuBody":
       "首次核对 SHA-256 指纹，后续变更立即阻断。并发连接会排队确认，不会互相覆盖。",
     "features.replayTitle": "录下来，也能流式看完",
     "features.replayBody":
-      "会话自动写入标准 asciinema v2 <code>.cast</code> 文件，内置播放器支持暂停与 1x / 2x / 4x 倍速。",
-    "features.localShellTitle": "同一个主机，多个会话",
+      "会话以分帧加密的 <code>.cast.enc</code> 格式保存 asciinema v2 录像，内置播放器支持 1x / 2x / 4x 倍速、明文导出与保留策略。",
+    "features.localShellTitle": "多标签分屏，检索与片段随手用",
     "features.localShellBody":
-      "多标签同时连接 SSH；也可不创建主机，直接打开多个本地登录 Shell。",
+      "支持最多 4 窗格横纵分屏与多标签本地 Shell；内置终端回滚搜索（含正则）与加密离线命令片段（OSC 133）。",
     "features.memoryTitle": "低内存不是口号",
     "features.memoryBody":
       "原生渲染、懒加载终端引擎与 256 KiB 单标签回滚上限，配合默认 28 MiB 稳态内存预算。",
     "features.sftpTitle": "右侧抽屉，随手传文件",
     "features.sftpBody":
-      "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持面包屑直达、过滤排序、拖放上传、新建目录与安全重命名。",
+      "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。",
     "features.inventoryTitle": "把散落的服务器，收进一处",
     "features.inventoryBody":
       "侧栏采用分组折叠与紧凑双行列表，支持标签与搜索筛选、双击直连及右键/悬停快捷菜单。可直接导入 <code>~/.ssh/config</code>：先预览 <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code> 与 <code>ProxyJump</code>，确认后再写入。",
     "features.routingTitle": "跳板与转发，逐条可控",
     "features.routingBody":
-      "多跳跳板逐段校验指纹，首跳可走 HTTP CONNECT 或 SOCKS5 代理，心跳按主机配置。会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。",
+      "多跳跳板逐段校验指纹，支持交互式 PTY 堡垒机（含 TOTP）、ProxyCommand 网关与 HTTP/SOCKS5 代理；会话内手动启停 -L / -R / -D 转发，只绑回环，锁库即清理。",
     "features.credentialsTitle": "密钥、Agent 与多轮认证",
     "features.credentialsBody":
-      "加密密钥库可被多台主机引用并集中轮换；也可走本机 SSH Agent，私钥留在 Agent 内。需要口令、OTP 或多轮询问时使用 Keyboard-Interactive。",
+      "加密密钥库支持多主机引用、集中轮换与 OpenSSH 用户证书；也支持本机 SSH Agent（含 FIDO2 硬件密钥等待提示与取消）及 Keyboard-Interactive 多轮认证。",
     "features.backupTitle": "换机，不换安全边界",
     "features.backupBody":
       "离线加密备份带独立备份密码，可恢复到全新数据目录；更换主密码时以事务重包 DEK，会话关闭、旧备份继续用自己的密码解开。",
@@ -160,7 +160,7 @@ const MESSAGES = {
     "download.dataLocationBody":
       "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code><br />Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
-      "保险库、审计记录与 <code>.cast</code> 录像默认只对本机用户可读。",
+      "保险库、审计记录与加密 <code>.cast.enc</code> 录像默认只对本机用户可读。",
     "download.releaseErrorRetry": "无法获取最新版本信息，重试不会影响现有下载链接",
     "download.releaseErrorMeta":
       "无法获取最新版本信息；下载仍会前往 GitHub Releases。",
@@ -269,7 +269,7 @@ const MESSAGES = {
     "hero.imageAlt":
       "SSH-Guard native desktop workspace with a demo host list on the left and two local terminal tabs with output on the right",
     "hero.captionWorkspace": "Native workspace",
-    "hero.captionNative": "Ghostty terminal / Multiple tabs / In-process connections",
+    "hero.captionNative": "Ghostty terminal / Tabs & split panes / In-process connections",
     "security.title": "Three lines of defense, on every session.",
     "security.intro":
       "Most SSH clients leave risk until after the connection. SSH-Guard places protection before every step: unlock, handshake, and command input.",
@@ -286,7 +286,7 @@ const MESSAGES = {
     "security.inputEyebrow": "On input",
     "security.inputTitle": "Stop it before Enter",
     "security.inputBody":
-      "The terminal input layer matches dangerous commands in real time. On a match it sends <code>Ctrl+C</code>, prints a red block banner in the terminal, and records a <code>BLOCKED_CMD</code> audit entry. Eight rule categories ship built in and can be enabled per host.",
+      "The terminal input layer matches dangerous commands in real time. On a match it blocks submission, prints a red banner in the terminal, and records a <code>BLOCKED_CMD</code> audit entry. Nine built-in rule categories ship with custom regex, host exceptions, and audited single-use overrides.",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner":
       "[SSH-GUARD] Blocked dangerous command: recursive root delete",
@@ -301,37 +301,37 @@ const MESSAGES = {
     "features.workspaceAlt":
       "SSH-Guard workspace showing the host sidebar, multiple terminal tabs, and native command output",
     "features.workspaceFooter":
-      "Native Ghostty terminal / Multi-tab SSH / In-process connections",
+      "Native Ghostty terminal / Multi-tab & split panes / In-process connections",
     "features.vaultTitle": "Every credential, its own envelope",
     "features.vaultBody":
       "Host passwords, private keys, and passphrases each use a separate DEK. The master password never touches disk; locking clears the KEK and sessions together.",
     "features.guardTitle": "Disaster, stopped before Enter",
     "features.guardBody":
-      "Detects eight categories of dangerous commands in real time, including recursive root deletes, formatting, block-device overwrites, and fork bombs. On a match, it sends <code>Ctrl+C</code>.",
+      "Detects nine categories of dangerous commands in real time, including recursive root deletes, formatting, block-device overwrites, and fork bombs, with custom regex, host exceptions, and audited single-use overrides.",
     "features.tofuTitle": "TOFU is not a decorative dialog",
     "features.tofuBody":
       "Verify the SHA-256 fingerprint on first use; block any later change immediately. Concurrent connections queue for confirmation instead of overwriting each other.",
     "features.replayTitle": "Record it. Stream it back.",
     "features.replayBody":
-      "Sessions are written automatically as standard asciinema v2 <code>.cast</code> files. The built-in player supports pause and 1x / 2x / 4x playback.",
-    "features.localShellTitle": "One host, many sessions",
+      "Sessions are saved as frame-encrypted <code>.cast.enc</code> asciinema v2 recordings. The built-in player supports 1x / 2x / 4x playback, confirmed plaintext export, and retention policies.",
+    "features.localShellTitle": "Split panes, scrollback search, and snippets",
     "features.localShellBody":
-      "Connect over SSH in multiple tabs at once, or skip host creation and open several local login shells directly.",
+      "Split workspaces into up to 4 panes alongside multi-tab local login shells, with built-in scrollback search (including regex) and encrypted offline snippets (OSC 133).",
     "features.memoryTitle": "Low memory is not a slogan",
     "features.memoryBody":
       "Native rendering, a lazy-loaded terminal engine, a 256 KiB scrollback cap per tab, and a default 28 MiB steady-state memory budget.",
     "features.sftpTitle": "Right-side SFTP drawer, always at hand",
     "features.sftpBody":
-      "Reuse the active SSH session in a resizable side drawer with breadcrumbs, instant filtering, drag-and-drop uploads, new folders, and safe rename.",
+      "Reuse the active SSH session in a resizable side drawer with batch transfers, remote text editing (<=1 MiB atomic replace), OSC 7 directory follow, and per-operation audit logs.",
     "features.inventoryTitle": "Every server, in one place",
     "features.inventoryBody":
       "Collapsible groups and a compact two-line host list with tag and search filtering, double-click connect, and hover/context menus. Import <code>~/.ssh/config</code> after previewing <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, and <code>ProxyJump</code>.",
     "features.routingTitle": "Jumps and forwards, one at a time",
     "features.routingBody":
-      "Each hop in a jump chain is fingerprinted separately, the first hop can use an HTTP CONNECT or SOCKS5 proxy, and keepalive is per host. Start -L / -R / -D forwards inside a session; they bind loopback only and are torn down on lock.",
+      "Each hop in a jump chain is fingerprinted separately, with interactive PTY bastions (including TOTP), ProxyCommand gateways, and HTTP/SOCKS5 proxies. Start -L / -R / -D forwards inside a session; they bind loopback only and are torn down on lock.",
     "features.credentialsTitle": "Keys, agents, and multi-round auth",
     "features.credentialsBody":
-      "An encrypted key store can be shared by several hosts and rotated in one place, or keep signing inside your local SSH agent. Use Keyboard-Interactive when the server asks for a passphrase, OTP, or several rounds.",
+      "Shared encrypted keys support central rotation and OpenSSH user certificates, or sign via your local SSH agent (with FIDO2 touch prompts and cancellation). Use Keyboard-Interactive for passphrases, OTP, or multi-round prompts.",
     "features.backupTitle": "New machine, same boundary",
     "features.backupBody":
       "Encrypted offline backups carry their own backup password and restore into a fresh data directory. Changing the master password rewraps the DEK in a transaction; sessions close and old backups keep their own password.",
@@ -382,7 +382,7 @@ const MESSAGES = {
     "download.dataLocationBody":
       "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code><br />Linux: <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
-      "Vaults, audit records, and <code>.cast</code> recordings are readable only by the local user by default.",
+      "Vaults, audit records, and encrypted <code>.cast.enc</code> recordings are readable only by the local user by default.",
     "download.releaseErrorRetry":
       "Could not load the latest version. Retrying will not affect existing download links.",
     "download.releaseErrorMeta":
@@ -495,7 +495,7 @@ const MESSAGES = {
     "hero.imageAlt":
       "SSH-Guard のネイティブデスクトップワークスペース。左にデモ用ホスト一覧、右に 2 つのローカルターミナルタブと出力",
     "hero.captionWorkspace": "ネイティブワークスペース",
-    "hero.captionNative": "Ghostty ターミナル / マルチタブ / プロセス内接続",
+    "hero.captionNative": "Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "security.title": "3 つの防御を、同じセッションに。",
     "security.intro":
       "多くの SSH クライアントは、接続後にリスクを残します。SSH-Guard はロック解除、ハンドシェイク、コマンド入力の各段階で、保護を一歩手前に置きます。",
@@ -512,7 +512,7 @@ const MESSAGES = {
     "security.inputEyebrow": "入力時",
     "security.inputTitle": "Enter の前に止める",
     "security.inputBody":
-      "ターミナル入力層が危険なコマンドをリアルタイムで照合します。一致すると <code>Ctrl+C</code> を送信し、ターミナル内に赤い遮断バナーを表示して、<code>BLOCKED_CMD</code> 監査ログを記録します。8 種類のルールを内蔵し、ホストごとに有効化できます。",
+      "ターミナル入力層が危険なコマンドをリアルタイムで照合します。一致すると送信を遮断して赤いバナーを表示し、<code>BLOCKED_CMD</code> 監査ログを記録します。9 種類の内蔵ルールに加え、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 危険なコマンドを遮断しました：ルートの再帰削除",
     "security.guardRun": "デモを実行",
@@ -526,37 +526,37 @@ const MESSAGES = {
     "features.workspaceAlt":
       "SSH-Guard のワークスペース。ホストサイドバー、複数のターミナルタブ、ネイティブのコマンド出力を表示",
     "features.workspaceFooter":
-      "ネイティブ Ghostty ターミナル / マルチタブ SSH / プロセス内接続",
+      "ネイティブ Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "features.vaultTitle": "認証情報ごとに、独立した封筒",
     "features.vaultBody":
       "ホストのパスワード、秘密鍵、パスフレーズはそれぞれ独立した DEK で暗号化。マスターパスワードはディスクに残らず、ロック時に KEK とセッションをまとめてゼロ化します。",
     "features.guardTitle": "惨事を、Enter の前に",
     "features.guardBody":
-      "ルートの再帰削除、フォーマット、ブロックデバイスの上書き、Fork 爆弾など、8 種類の危険なコマンドをリアルタイムで検出し、一致時に <code>Ctrl+C</code> を送信します。",
+      "ルートの再帰削除、フォーマット、ブロックデバイスの上書き、Fork 爆弾など 9 種類の危険なコマンドをリアルタイムで検出し、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
     "features.tofuTitle": "TOFU は飾りのダイアログではない",
     "features.tofuBody":
       "初回に SHA-256 指紋を確認し、その後の変更は即座に遮断。同時接続は互いを上書きせず、確認待ちのキューに入ります。",
     "features.replayTitle": "記録して、ストリーミング再生。",
     "features.replayBody":
-      "セッションは標準 asciinema v2 の <code>.cast</code> ファイルとして自動保存されます。内蔵プレイヤーは一時停止と 1x / 2x / 4x 再生に対応します。",
-    "features.localShellTitle": "1 つのホストに、複数のセッション",
+      "セッションはフレーム暗号化された <code>.cast.enc</code> 形式の asciinema v2 録画として保存されます。1x / 2x / 4x 再生、平文エクスポート、保持ポリシーに対応します。",
+    "features.localShellTitle": "画面分割・検索・スニペットをひとつに",
     "features.localShellBody":
-      "複数タブで同時に SSH 接続できます。ホストを作成せず、ローカルのログインシェルを複数開くこともできます。",
+      "最大 4 ペインの縦横分割と複数タブのローカルシェルに対応。正規表現対応のスクロールバック検索と暗号化オフラインスニペット（OSC 133）を内蔵します。",
     "features.memoryTitle": "低メモリはスローガンではない",
     "features.memoryBody":
       "ネイティブ描画、遅延読み込みのターミナルエンジン、タブあたり 256 KiB のスクロールバック上限、既定 28 MiB の定常メモリ予算。",
     "features.sftpTitle": "右側 SFTP ドロワーでそのまま転送",
     "features.sftpBody":
-      "既存の SSH 接続を再利用し、幅調整可能なドロワーでパンくず移動、絞り込み、ドラッグ＆ドロップ転送、フォルダ作成と安全な名前変更を行えます。",
+      "既存の SSH 接続を再利用する幅調整可能なドロワーで、一括転送、リモートテキスト編集（1 MiB 以下の原子的置換）、OSC 7 ディレクトリ追従、操作ごとの監査に対応します。",
     "features.inventoryTitle": "散らばったサーバーを 1 か所に",
     "features.inventoryBody":
       "折りたたみ可能なグループとコンパクトな 2 行ホスト一覧で整理し、タグや検索による絞り込み、ダブルクリック接続、ホバー／右クリックメニューに対応。<code>~/.ssh/config</code> は <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code>、<code>ProxyJump</code> をプレビューしてから取り込めます。",
     "features.routingTitle": "踏み台と転送を、1 つずつ制御",
     "features.routingBody":
-      "多段の踏み台は各ホップで指紋を検証し、最初のホップは HTTP CONNECT または SOCKS5 プロキシを利用できます。キープアライブはホスト単位。-L / -R / -D 転送はセッション内で手動起動し、ループバックのみにバインド、ロック時に破棄されます。",
+      "多段の踏み台は各ホップで指紋を検証し、対話型 PTY 踏み台（TOTP 対応）、ProxyCommand ゲートウェイ、HTTP/SOCKS5 プロキシを利用できます。-L / -R / -D 転送はセッション内で手動起動し、ループバックのみにバインド、ロック時に破棄されます。",
     "features.credentialsTitle": "鍵、エージェント、多段認証",
     "features.credentialsBody":
-      "暗号化キーストアは複数ホストから参照でき、まとめてローテーションできます。ローカル SSH エージェントに署名を任せることも可能。パスフレーズ、OTP、複数回の問い合わせには Keyboard-Interactive を使います。",
+      "暗号化キーストアは複数ホスト参照、一括ローテーション、OpenSSH ユーザー証明書に対応。ローカル SSH エージェント（FIDO2 待機表示・キャンセル対応）や Keyboard-Interactive 多段認証も利用できます。",
     "features.backupTitle": "マシンを替えても、境界はそのまま",
     "features.backupBody":
       "オフライン暗号化バックアップは専用のバックアップパスワードを持ち、新しいデータディレクトリへ復元できます。マスターパスワード変更時は DEK をトランザクションで再ラップし、旧バックアップはそれぞれのパスワードで開けます。",
@@ -608,7 +608,7 @@ const MESSAGES = {
     "download.dataLocationBody":
       "macOS：<code>~/Library/Application Support/SSH-Guard</code><br />Windows：<code>%AppData%\\SSH-Guard</code><br />Linux：<code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
-      "保険庫、監査記録、<code>.cast</code> 録画は既定でローカルユーザーのみ読み取り可能です。",
+      "保険庫、監査記録、暗号化 <code>.cast.enc</code> 録画は既定でローカルユーザーのみ読み取り可能です。",
     "download.releaseErrorRetry":
       "最新バージョン情報を取得できませんでした。再試行しても既存のダウンロードリンクには影響しません。",
     "download.releaseErrorMeta":
@@ -722,7 +722,7 @@ const MESSAGES = {
     "hero.imageAlt":
       "SSH-Guard 네이티브 데스크톱 작업 공간. 왼쪽에는 데모 호스트 목록, 오른쪽에는 두 개의 로컬 터미널 탭과 출력",
     "hero.captionWorkspace": "네이티브 작업 공간",
-    "hero.captionNative": "Ghostty 터미널 / 멀티 탭 / 프로세스 내 연결",
+    "hero.captionNative": "Ghostty 터미널 / 탭·화면 분할 / 프로세스 내 연결",
     "security.title": "세 가지 방어선, 하나의 세션.",
     "security.intro":
       "대부분의 SSH 클라이언트는 연결 이후에 위험을 남깁니다. SSH-Guard는 잠금 해제, 핸드셰이크, 명령 입력의 모든 단계에서 보호를 한 걸음 앞에 둡니다.",
@@ -739,7 +739,7 @@ const MESSAGES = {
     "security.inputEyebrow": "입력 시",
     "security.inputTitle": "Enter 전에 막습니다",
     "security.inputBody":
-      "터미널 입력 계층이 위험한 명령을 실시간으로 대조합니다. 일치하면 <code>Ctrl+C</code>를 보내고 터미널에 빨간 차단 배너를 출력하며 <code>BLOCKED_CMD</code> 감사 로그를 기록합니다. 8개 규칙 범주가 내장되어 있으며 호스트별로 켤 수 있습니다.",
+      "터미널 입력 계층이 위험한 명령을 실시간으로 대조합니다. 일치하면 제출을 차단하고 빨간 배너를 출력하며 <code>BLOCKED_CMD</code> 감사 로그를 기록합니다. 9개 내장 규칙과 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 위험한 명령을 차단했습니다: 루트 재귀 삭제",
     "security.guardRun": "데모 실행",
@@ -753,37 +753,37 @@ const MESSAGES = {
     "features.workspaceAlt":
       "호스트 사이드바, 여러 터미널 탭, 네이티브 명령 출력을 보여 주는 SSH-Guard 작업 공간",
     "features.workspaceFooter":
-      "네이티브 Ghostty 터미널 / 멀티 탭 SSH / 프로세스 내 연결",
+      "네이티브 Ghostty 터미널 / 멀티 탭·화면 분할 / 프로세스 내 연결",
     "features.vaultTitle": "자격 증명마다 독립된 봉투",
     "features.vaultBody":
       "호스트 비밀번호, 개인 키, 패스프레이즈는 각각 별도의 DEK로 암호화됩니다. 마스터 비밀번호는 디스크에 남지 않으며, 잠글 때 KEK와 세션이 함께 지워집니다.",
     "features.guardTitle": "재앙을 Enter 전에",
     "features.guardBody":
-      "루트 재귀 삭제, 포맷, 블록 장치 덮어쓰기, Fork 폭탄 등 8개 범주의 위험한 명령을 실시간으로 감지하고 일치 시 <code>Ctrl+C</code>를 보냅니다.",
+      "루트 재귀 삭제, 포맷, 블록 장치 덮어쓰기, Fork 폭탄 등 9개 범주의 위험한 명령을 실시간으로 감지하며 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
     "features.tofuTitle": "TOFU는 장식용 대화 상자가 아닙니다",
     "features.tofuBody":
       "처음 사용할 때 SHA-256 지문을 확인하고 이후 변경은 즉시 차단합니다. 동시 연결은 서로 덮어쓰지 않고 확인 대기열에 들어갑니다.",
     "features.replayTitle": "기록하고, 스트리밍으로 다시 봅니다.",
     "features.replayBody":
-      "세션은 표준 asciinema v2 <code>.cast</code> 파일로 자동 저장됩니다. 내장 플레이어는 일시 정지와 1x / 2x / 4x 재생을 지원합니다.",
-    "features.localShellTitle": "하나의 호스트, 여러 세션",
+      "세션은 프레임 암호화된 <code>.cast.enc</code> 형식의 asciinema v2 녹화로 저장됩니다. 내장 플레이어는 1x / 2x / 4x 재생, 평문 내보내기, 보존 정책을 지원합니다.",
+    "features.localShellTitle": "화면 분할, 검색, 스니펫을 한곳에서",
     "features.localShellBody":
-      "여러 탭에서 동시에 SSH로 연결하거나, 호스트를 만들지 않고 로컬 로그인 셸을 여러 개 열 수 있습니다.",
+      "최대 4개 패널 가로·세로 분할과 멀티 탭 로컬 셸을 지원하며, 정규식 스크롤백 검색과 암호화된 오프라인 명령 스니펫(OSC 133)을 내장합니다.",
     "features.memoryTitle": "낮은 메모리는 구호가 아닙니다",
     "features.memoryBody":
       "네이티브 렌더링, 지연 로드 터미널 엔진, 탭당 256 KiB 스크롤백 상한, 기본 28 MiB 정상 상태 메모리 예산.",
     "features.sftpTitle": "오른쪽 SFTP 드로어로 바로 전송",
     "features.sftpBody":
-      "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 브레드크럼 이동, 실시간 필터, 드래그 앤 드롭 업로드, 새 폴더 및 안전한 이름 변경을 지원합니다.",
+      "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 일괄 전송, 원격 텍스트 편집(1 MiB 이하 원자적 교체), OSC 7 디렉터리 추적 및 항목별 감사를 지원합니다.",
     "features.inventoryTitle": "흩어진 서버를 한곳에",
     "features.inventoryBody":
       "접을 수 있는 그룹과 컴팩트한 2줄 호스트 목록으로 정리하며 태그·검색 필터링, 더블클릭 연결, 호버/우클릭 메뉴를 지원합니다. <code>~/.ssh/config</code>는 <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, <code>ProxyJump</code>를 미리 보고 가져올 수 있습니다.",
     "features.routingTitle": "점프와 포워딩을 하나씩 제어",
     "features.routingBody":
-      "다단 점프는 각 홉의 지문을 따로 검증하고, 첫 홉은 HTTP CONNECT 또는 SOCKS5 프록시를 쓸 수 있습니다. 키프얼라이브는 호스트 단위입니다. -L / -R / -D 포워딩은 세션에서 직접 시작하며 루프백에만 바인딩되고 잠금 시 정리됩니다.",
+      "다단 점프는 각 홉의 지문을 따로 검증하며, 대화형 PTY 배스천(TOTP 포함), ProxyCommand 게이트웨이, HTTP/SOCKS5 프록시를 지원합니다. -L / -R / -D 포워딩은 세션에서 직접 시작하며 루프백에만 바인딩되고 잠금 시 정리됩니다.",
     "features.credentialsTitle": "키, 에이전트, 다단계 인증",
     "features.credentialsBody":
-      "암호화 키 저장소를 여러 호스트가 참조하고 한 번에 교체할 수 있으며, 로컬 SSH 에이전트에 서명을 맡길 수도 있습니다. 패스프레이즈, OTP, 여러 차례 질의에는 Keyboard-Interactive를 사용합니다.",
+      "암호화 키 저장소는 다중 호스트 참조, 일괄 교체, OpenSSH 사용자 인증서를 지원합니다. 로컬 SSH 에이전트(FIDO2 대기 안내·취소 포함)와 Keyboard-Interactive 다단계 인증도 지원합니다.",
     "features.backupTitle": "기기를 바꿔도 경계는 그대로",
     "features.backupBody":
       "오프라인 암호화 백업은 자체 백업 비밀번호를 가지며 새 데이터 디렉터리로 복원할 수 있습니다. 마스터 비밀번호를 바꾸면 DEK를 트랜잭션으로 다시 감싸고, 세션은 닫히며 기존 백업은 각자의 비밀번호로 열립니다.",
@@ -835,7 +835,7 @@ const MESSAGES = {
     "download.dataLocationBody":
       "macOS: <code>~/Library/Application Support/SSH-Guard</code><br />Windows: <code>%AppData%\\SSH-Guard</code><br />Linux: <code>${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard</code>",
     "download.dataPermissions":
-      "보관소, 감사 기록, <code>.cast</code> 녹화는 기본적으로 로컬 사용자만 읽을 수 있습니다.",
+      "보관소, 감사 기록, 암호화된 <code>.cast.enc</code> 녹화는 기본적으로 로컬 사용자만 읽을 수 있습니다.",
     "download.releaseErrorRetry":
       "최신 버전 정보를 가져오지 못했습니다. 다시 시도해도 기존 다운로드 링크에는 영향이 없습니다.",
     "download.releaseErrorMeta":

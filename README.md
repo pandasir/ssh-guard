@@ -65,7 +65,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>⚡ 纯 Go 原生桌面 + Ghostty 终端</h3>
-      <p>使用 <code>MyGo</code> + <code>libghostty-vt</code> 原生渲染界面与终端，默认不打开本地监听端口。支持多标签并发 SSH 会话、本地登录 Shell（同主机可开多个会话）、实时主机检索、原生私钥文件选择器、内联重连以及基于纯 Go SQLite 的跨平台构建。</p>
+      <p>使用 <code>MyGo</code> + <code>libghostty-vt</code> 原生渲染界面与终端，默认不打开本地监听端口。支持多标签与最多 4 窗格分屏并发 SSH 会话、终端回滚搜索、离线命令片段、本地登录 Shell（同主机可开多个会话）、实时主机检索、原生私钥文件选择器、内联重连以及基于纯 Go SQLite 的跨平台构建。</p>
     </td>
   </tr>
   <tr>
@@ -222,6 +222,12 @@ cd ssh-guard
 go run ./scripts/with-mygo-patch tool mygo dev
 ```
 
+#### 分屏工作区与终端搜索
+
+SSH 工作区支持最多 **4 个独立窗格**横向或纵向分屏，每个窗格独立管理 SSH 会话、会话录像与 SFTP 文件抽屉。可通过精简顶部工具栏按需弹出分屏目标选择器，或在侧边栏主机右键菜单选择「在右侧分屏打开」/「在下方分屏打开」，也支持快捷键直接分屏与切换窗格焦点。
+
+SSH 终端支持回滚搜索、匹配高亮与上下跳转，可选区分大小写、忽略大小写或正则表达式模式。
+
 #### 离线命令片段
 
 用 Cmd/Ctrl+Shift+P 或「终端 → 命令片段」按标题、标签、主机或分组查找片段。「填入」在当前窗格显示命令草稿，Enter 提交，Esc 取消。「执行」在守卫许可后提交。两种方式都要求远端 shell 的 OSC 133 标记表明主提示符已就绪。
@@ -262,7 +268,7 @@ go run ./scripts/with-mygo-patch tool mygo dev
 
 #### 跳板、代理与端口转发
 
-在主机表单中按连接顺序添加已保存的跳板。应用独立校验每个跳点和目标的 SSH 指纹。「首跳代理」可使用无需认证的 HTTP CONNECT 或 SOCKS5，地址填入 `主机:端口`。SSH 心跳间隔填 `0` 时关闭。启用后，三个间隔内没有回复会结束该会话并指出超时端点。
+在主机表单中按连接顺序添加已保存的跳板，应用独立校验每个跳点和目标的 SSH 指纹。针对禁用 `AllowTcpForwarding` 的堡垒机环境，支持交互式 PTY 跳板（含 JumpServer 等模板、二次密文与 TOTP）以及 `ProxyCommand` 零信任网关接入（如 AWS SSM / Cloudflared / Teleport）；可将主机标记为跳板机角色，快速筛选下属目标或发起免建卡片的「临时直连」。「首跳代理」可使用无需认证的 HTTP CONNECT 或 SOCKS5，地址填入 `主机:端口`。SSH 心跳间隔填 `0` 时关闭。启用后，三个间隔内没有回复会结束该会话并指出超时端点。
 
 连接成功后，在标签状态栏打开「端口转发」。保存规则后点击「启动」，界面会显示实际监听地址。`0` 端口让监听侧自动分配端口。
 
@@ -342,11 +348,11 @@ make build-desktop-win-nsis
 
 ### GitHub Actions 自动构建与发布
 
-仓库内置 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)。Go 1.27 并行构建 macOS arm64、Windows amd64、Linux amd64 和 Linux arm64。Linux 归档在相应架构的 Ubuntu 24.04 X11 环境完成启动验证。推送与 `mygo.json` 版本一致的 `v*` 标签后，流程校验四套更新归档、可用的增量补丁及更新清单，生成 `SHA256SUMS.txt` 并创建 GitHub Release。
+仓库内置 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)。Go 1.27 并行构建 macOS arm64、Windows amd64、Linux amd64 和 Linux arm64。Linux 归档在相应架构的 Ubuntu 24.04 X11 环境完成启动验证。推送与 `mygo.json` 版本一致的 `v*` 标签后，流程校验四套更新归档及更新清单（应用内更新已禁用增量补丁 `deltas: 0`），生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 ```bash
-git tag v0.7.0
-git push origin v0.7.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 在 GitHub **Actions → Build & Release → Run workflow** 可手动构建验签并下载 Artifacts。默认只验 macOS。取消 `macos_only` 可验四个平台。手动运行只上传 Actions Artifacts。

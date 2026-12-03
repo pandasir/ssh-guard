@@ -352,7 +352,7 @@ func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
 	if err != nil {
 		return err
 	}
-	tab.statusText = fmt.Sprintf("正在经跳板临时连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port)
+	tab.statusText = fmt.Sprintf("正在连接 %s", formatHostEndpoint(host))
 	tab.ephemeral = true
 	tab.ephemeralPass = tempPass
 	a.addWorkspaceTab(tab)
@@ -387,7 +387,7 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		conn:       tc,
 		term:       term,
 		status:     "connecting",
-		statusText: fmt.Sprintf("正在连接 %s (%s@%s:%d)", host.Name, host.Username, host.Address, host.Port),
+		statusText: fmt.Sprintf("正在连接 %s", formatHostEndpoint(host)),
 	}, nil
 }
 
@@ -570,7 +570,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		tab.dialDone = nil
 	}
 	tab.status = "connecting"
-	tab.statusText = fmt.Sprintf("正在重连 %s (%s@%s:%d)", tab.host.Name, tab.host.Username, tab.host.Address, tab.host.Port)
+	tab.statusText = fmt.Sprintf("正在重连 %s", formatHostEndpoint(tab.host))
 	tab.conn.WriteLocal("\r\n")
 	a.startTabDial(tab)
 }
@@ -768,7 +768,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			}
 			cur.hardwareWaiting = false
 			cur.status = "connected"
-			cur.statusText = fmt.Sprintf("已连接 · %s (%s@%s:%d)", hostCopy.Name, hostCopy.Username, hostCopy.Address, hostCopy.Port)
+			cur.statusText = formatHostEndpoint(hostCopy)
 		})
 	}()
 }

@@ -283,7 +283,7 @@ func TestUnlockSetupFlowSecretClearingAndLock(t *testing.T) {
 	if app.unlockPass != "" || app.unlockConfirm != "" {
 		t.Fatalf("expected password fields cleared after setup")
 	}
-	if !tt.HasText("SSH 与本地 Shell 原生终端") {
+	if !tt.HasText("选择主机或打开本地终端") {
 		t.Fatalf("expected workspace empty state, got %q", tt.Texts())
 	}
 
@@ -1249,8 +1249,13 @@ func TestDesktopUIMemoryOptimizations(t *testing.T) {
 	if app.theme != firstTheme {
 		t.Fatal("expected App.theme pointer to remain cached after View frame")
 	}
+	if tt.HasText("Ghostty") {
+		t.Fatalf("expected main workspace header to omit Ghostty badge, got %q", tt.Texts())
+	}
+	app.openAboutModal()
+	tt.Frame()
 	if !tt.HasText("Ghostty CPU") {
-		t.Fatalf("expected workspace header to show Ghostty CPU when MYGO_GPU=0, got %q", tt.Texts())
+		t.Fatalf("expected about modal to show Ghostty CPU when MYGO_GPU=0, got %q", tt.Texts())
 	}
 
 	t.Setenv("MYGO_GPU", "1")
@@ -1259,8 +1264,9 @@ func TestDesktopUIMemoryOptimizations(t *testing.T) {
 		t.Fatal("expected App.theme pointer to remain cached across frames")
 	}
 	if !tt.HasText("Ghostty GPU") {
-		t.Fatalf("expected workspace header to show Ghostty GPU when MYGO_GPU=1, got %q", tt.Texts())
+		t.Fatalf("expected about modal to show Ghostty GPU when MYGO_GPU=1, got %q", tt.Texts())
 	}
+	app.closeAboutModal()
 
 	// 3. LockVault invokes store.ShrinkMemory() and leaves store usable.
 	app.LockVault("memory shrink check")

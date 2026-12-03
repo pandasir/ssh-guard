@@ -53,6 +53,39 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			mod = ui.Super | ui.Shift
 		}
 		c.OnWindowShortcut(mod, ui.KeyP, a.openSnippetPanel)
+		if a.canSplitActiveSSH() {
+			if a.platform == "darwin" {
+				c.OnWindowShortcut(ui.Super, ui.KeyD, func() {
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, cur.host.ID, false)
+					}
+				})
+				c.OnWindowShortcut(ui.Super|ui.Shift, ui.KeyD, func() {
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, cur.host.ID, true)
+					}
+				})
+			} else {
+				c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyD, func() {
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, cur.host.ID, false)
+					}
+				})
+				c.OnWindowShortcut(ui.Ctrl|ui.Alt, ui.KeyD, func() {
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, cur.host.ID, true)
+					}
+				})
+			}
+		}
+		if active != nil && active.workspace != nil && active.workspace.root.count() >= 2 {
+			cycleMod := ui.Ctrl | ui.Alt
+			if a.platform == "darwin" {
+				cycleMod = ui.Super | ui.Alt
+			}
+			c.OnWindowShortcut(cycleMod, ui.KeyLeft, func() { a.cycleWorkspacePane(-1) })
+			c.OnWindowShortcut(cycleMod, ui.KeyRight, func() { a.cycleWorkspacePane(1) })
+		}
 	}
 
 	ui.Column(c).Grow(1).FillHeight().Background(colCanvasBg).Children(func() {
@@ -61,7 +94,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			Background(colTopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).
 			Children(func() {
 				status := "idle"
-				label := "未连接 · 请从左侧选择主机"
+				label := "未连接"
 				if active != nil {
 					status = active.status
 					label = active.statusText
@@ -79,8 +112,6 @@ func (a *App) renderWorkspace(c *ui.Context) {
 					if subtleButton(c.Key("workspace-snippets"), "命令片段", 5, 8).Clicked() {
 						a.openSnippetPanel()
 					}
-					ui.Text(c, fmt.Sprintf("原生桌面端 · %s (%s)", renderBackendLabel(), a.platform)).
-						FontSize(12).TextColor(colTextDim).SingleLine()
 					if active != nil && active.hardwareWaiting && active.status == "connecting" {
 						if subtleButton(c, "取消硬件签名", 5, 10).Clicked() {
 							active.hardwareWaiting = false
@@ -349,14 +380,9 @@ func (a *App) renderEmptyWorkspaceHero(c *ui.Context) {
 				})
 
 			// Headline
-			ui.Text(c, "SSH 与本地 Shell 原生终端").
-				FontSize(24).Bold().LetterSpacing(0.3).
+			ui.Text(c, "选择主机或打开本地终端").
+				FontSize(20).Bold().LetterSpacing(0.2).
 				TextColor(colTextPrimary).TextAlign(ui.Center)
-
-			// Subtitle / zero-trust architecture note
-			ui.Text(c, "选择左侧主机连接，或直接打开本地终端（支持同时打开多个）。SSH 密码和私钥仅在本地 Go 核心握手瞬间解密并立即内存清零，全部终端由 Ghostty 引擎原生渲染。").
-				FontSize(13).LineHeight(1.65).
-				TextColor(colTextMuted).TextAlign(ui.Center).MaxWidth(504)
 
 			// Glowing primary CTA button
 			ui.Box(c).Margin(14, 0, 0, 0).Children(func() {

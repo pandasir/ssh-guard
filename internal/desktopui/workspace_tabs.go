@@ -3,11 +3,60 @@ package desktopui
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
 
 const maxWorkspacePanes = 4
+
+type splitPickerState struct {
+	open     bool
+	vertical bool
+	query    string
+}
+
+func (a *App) canSplitActiveSSH() bool {
+	active := a.activeSessionTab()
+	return active != nil && active.kind == tabKindSSH && active.workspace != nil && active.workspace.root.count() < maxWorkspacePanes
+}
+
+func (a *App) openSplitPicker(vertical bool) {
+	if !a.canSplitActiveSSH() {
+		return
+	}
+	a.touchActivity()
+	a.splitPicker = splitPickerState{
+		open:     true,
+		vertical: vertical,
+	}
+}
+
+func (a *App) cycleWorkspacePane(delta int) {
+	active := a.activeSessionTab()
+	if active == nil || active.workspace == nil {
+		return
+	}
+	var panes []*SessionTab
+	for _, t := range a.tabs {
+		if t.workspace == active.workspace {
+			panes = append(panes, t)
+		}
+	}
+	if len(panes) < 2 {
+		return
+	}
+	idx := slices.Index(panes, active)
+	if idx < 0 {
+		return
+	}
+	next := (idx + delta) % len(panes)
+	if next < 0 {
+		next += len(panes)
+	}
+	a.focusTerminalPane(panes[next])
+	a.touchActivity()
+}
 
 func (pane *SessionTab) promptTarget(name string) string {
 	if pane == nil || pane.workspace == nil || pane.workspace.root.count() < 2 {
@@ -126,23 +175,171 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 	if pane == nil || pane.kind != tabKindSSH || pane.workspace == nil {
 		return
 	}
-	ui.PopoverMenuButton(c.Key("terminal-split"), "分屏", func(m *ui.Menu) {
-		for _, direction := range []struct {
-			label    string
-			vertical bool
-		}{{"左右分屏", false}, {"上下分屏", true}} {
-			m.Submenu(direction.label, func(sub *ui.Menu) {
-				if sub.Item("连接当前主机").Chosen() {
-					a.splitTerminalPane(pane, pane.host.ID, direction.vertical)
+	atLimit := pane.workspace.root.count() >= maxWorkspacePanes
+	rightTip, downTip, pickTip := "左右分屏 (⌘D)", "上下分屏 (⌘⇧D)", "选择主机分屏"
+	if a.platform != "darwin" {
+		rightTip, downTip = "左右分屏 (Ctrl+Shift+D)", "上下分屏 (Ctrl+Alt+D)"
+	}
+	if atLimit {
+		rightTip, downTip, pickTip = "已达 4 窗格上限", "已达 4 窗格上限", "已达 4 窗格上限"
+	}
+
+	ui.Row(c.Key("terminal-split-group")).Height(28).Radius(7).AlignItems(ui.Center).
+		Background(colSurfaceBtn).Border(1, colBorder).Children(func() {
+		segBtn := func(key, label, tip string, w float32, icon *ui.SVG, iconSize float32) bool {
+			btn := ui.ButtonBase(c.Key(key)).Label(label).Tooltip(tip).
+				Size(w, 26).Center().Radius(5).Cursor(ui.CursorPointer)
+			if atLimit {
+				btn.Disabled(true).Opacity(0.38)
+			} else if btn.Hovered() {
+				btn.Background(colSurfaceBtnHover)
+			}
+			btn.Children(func() {
+				col := colTextSecondary
+				if btn.Hovered() && !atLimit {
+					col = colTextPrimary
 				}
-				for _, host := range a.hosts {
-					if host.ID != pane.host.ID && sub.Item(fmt.Sprintf("%s · %s", host.Name, host.Address)).Chosen() {
-						a.splitTerminalPane(pane, host.ID, direction.vertical)
+				ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(col)
+			})
+			return btn.Clicked() && !atLimit
+		}
+
+		if segBtn("split-right", "左右分屏", rightTip, 28, iconSplitRightSVG, 14) {
+			a.splitTerminalPane(pane, pane.host.ID, false)
+		}
+		ui.Box(c).Size(1, 14).Background(colDivider)
+		if segBtn("split-down", "上下分屏", downTip, 28, iconSplitDownSVG, 14) {
+			a.splitTerminalPane(pane, pane.host.ID, true)
+		}
+		ui.Box(c).Size(1, 14).Background(colDivider)
+		if segBtn("split-picker", "选择主机分屏", pickTip, 22, iconChevronDownSVG, 12) {
+			a.openSplitPicker(false)
+		}
+	})
+}
+
+func (a *App) renderSplitPickerModal(c *ui.Context) {
+	if !a.splitPicker.open {
+		return
+	}
+	active := a.activeSessionTab()
+	if !a.canSplitActiveSSH() {
+		a.splitPicker.open = false
+		return
+	}
+
+	m := ui.DialogBase(c, &a.splitPicker.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 420)
+
+		// Header: Title + Direction segmented toggle
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "分屏连接").FontSize(15).Bold().TextColor(colTextPrimary)
+			ui.Row(c).Padding(2).Gap(2).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
+				dirBtn := func(key, label string, vertical bool, icon *ui.SVG) {
+					selected := a.splitPicker.vertical == vertical
+					btn := ui.ButtonBase(c.Key(key)).Padding(4, 9).Radius(5).Cursor(ui.CursorPointer)
+					if selected {
+						btn.Background(colAccent)
+					} else if btn.Hovered() {
+						btn.Background(colSurfaceBtnHover)
+					}
+					btn.Children(func() {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							col := colTextSecondary
+							if selected {
+								col = ui.Hex("#ffffff")
+							}
+							ui.Icon(c, icon).Size(12, 12).TextColor(col)
+							ui.Text(c, label).FontSize(11).TextColor(col).SingleLine()
+						})
+					})
+					if btn.Clicked() {
+						a.splitPicker.vertical = vertical
 					}
 				}
+				dirBtn("split-dir-right", "左右分屏", false, iconSplitRightSVG)
+				dirBtn("split-dir-down", "上下分屏", true, iconSplitDownSVG)
 			})
+		})
+
+		// Search input
+		ui.SearchField(c.Key("split-picker-search"), &a.splitPicker.query).
+			Placeholder("搜索主机名称 / IP / 用户名").
+			Background(colInputBg).Border(1, colBorder).Radius(7)
+
+		q := strings.ToLower(strings.TrimSpace(a.splitPicker.query))
+		matchHost := func(name, addr, user string) bool {
+			if q == "" {
+				return true
+			}
+			return strings.Contains(strings.ToLower(name), q) ||
+				strings.Contains(strings.ToLower(addr), q) ||
+				strings.Contains(strings.ToLower(user), q)
 		}
-	}).Disabled(pane.workspace.root.count() >= maxWorkspacePanes)
+
+		// Host list
+		ui.Scroll(c.Key("split-picker-list")).MaxHeight(280).Children(func() {
+			ui.Column(c).Gap(4).FillWidth().Children(func() {
+				renderRow := func(key, title, subtitle, badge string, onPick func()) {
+					btn := ui.ButtonBase(c.Key(key)).Label(title).FillWidth().Padding(8, 10).Radius(7).Cursor(ui.CursorPointer)
+					if btn.Hovered() {
+						btn.Background(colCardBgHover).Border(1, colBorderStrong)
+					} else {
+						btn.Background(colCardBg).Border(1, colBorder)
+					}
+					btn.Children(func() {
+						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+							ui.Column(c).Gap(2).Shrink(1).Children(func() {
+								ui.Text(c, title).FontSize(12).Bold().TextColor(colTextPrimary).SingleLine()
+								if subtitle != "" {
+									ui.Text(c, subtitle).FontSize(11).TextColor(colTextMuted).SingleLine()
+								}
+							})
+							if badge != "" {
+								ui.Box(c).Padding(2, 6).Radius(4).Background(ui.RGBA(59, 130, 246, 0.14)).Children(func() {
+									ui.Text(c, badge).FontSize(10).TextColor(colAccentText).SingleLine()
+								})
+							}
+						})
+					})
+					if btn.Clicked() {
+						a.splitPicker.open = false
+						onPick()
+					}
+				}
+
+				shown := 0
+				if matchHost(active.host.Name, active.host.Address, active.host.Username) || strings.Contains("当前主机", q) {
+					shown++
+					renderRow("split-current-host", "连接当前主机", formatHostEndpoint(active.host), "当前", func() {
+						a.splitTerminalPane(active, active.host.ID, a.splitPicker.vertical)
+					})
+				}
+				for _, h := range a.hosts {
+					if h.ID == active.host.ID {
+						continue
+					}
+					if !matchHost(h.Name, h.Address, h.Username) {
+						continue
+					}
+					shown++
+					host := h
+					renderRow(fmt.Sprintf("split-host-%d", host.ID), host.Name, formatHostEndpoint(host), "", func() {
+						a.splitTerminalPane(active, host.ID, a.splitPicker.vertical)
+					})
+				}
+				if shown == 0 {
+					ui.Box(c).Padding(20, 0).Center().Children(func() {
+						ui.Text(c, "未找到匹配的主机").FontSize(12).TextColor(colTextDim)
+					})
+				}
+			})
+		})
+	})
+
+	if m.Dismissed() {
+		a.splitPicker.open = false
+	}
 }
 
 func (a *App) renderTerminalLayout(c *ui.Context, active *SessionTab) {
@@ -155,9 +352,25 @@ func (a *App) renderTerminalLayout(c *ui.Context, active *SessionTab) {
 
 func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 	if pane := node.pane; pane != nil {
+		isFocused := pane == a.activeSessionTab()
+		atLimit := pane.workspace != nil && pane.workspace.root.count() >= maxWorkspacePanes
 		ui.Column(c.Key(pane.id)).Fill().Children(func() {
-			ui.Row(c.Key("pane-title")).Height(30).Padding(0, 8).Gap(5).
-				AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(colTabStripBg).Children(func() {
+			// 2px top focus indicator bar
+			focusBarCol := colDivider
+			if isFocused {
+				focusBarCol = colAccent
+			}
+			ui.Box(c).FillWidth().Height(2).Background(focusBarCol)
+
+			headerBg := colSidebarBg
+			if isFocused {
+				headerBg = colTabStripBg
+			}
+			header := ui.Row(c.Key("pane-title")).Height(28).Padding(0, 8).Gap(6).
+				AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(headerBg).
+				BorderWidth(0, 0, 1, 0).BorderColor(colDivider)
+			showActions := header.Hovered() || isFocused
+			header.Children(func() {
 				label := pane.displayName()
 				if pane.authPrompt != nil {
 					label += " · 待认证"
@@ -165,17 +378,59 @@ func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 				if pane.guardPrompt != nil {
 					label += " · 待确认"
 				}
-				button := subtleButton(c.Key("activate-pane"), label, 3, 6).Label(fmt.Sprintf("切换窗格 %d %s", pane.id, pane.displayName()))
-				if pane == a.activeSessionTab() {
-					button.Border(1, colTextSecondary)
+				titleBtn := ui.ButtonBase(c.Key("activate-pane")).
+					Label(fmt.Sprintf("切换窗格 %d %s", pane.id, pane.displayName())).
+					Padding(2, 4).Radius(5).Cursor(ui.CursorPointer)
+				if titleBtn.Hovered() {
+					titleBtn.Background(colSurfaceBtnHover)
 				}
-				if button.Clicked() {
+				titleBtn.Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(6, 6).Radius(999).Background(statusDotColor(pane.status))
+						textCol := colTextMuted
+						if isFocused {
+							textCol = colTextPrimary
+						}
+						ui.Text(c, label).FontSize(11).TextColor(textCol).SingleLine()
+					})
+				})
+				if titleBtn.Clicked() {
 					a.focusTerminalPane(pane)
 					a.touchActivity()
 				}
-				if subtleButton(c.Key("close-pane"), "×", 3, 6).Label(fmt.Sprintf("关闭窗格 %d", pane.id)).Clicked() {
-					a.closeTabByID(pane.id)
-				}
+
+				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+					if showActions && !atLimit && pane.kind == tabKindSSH {
+						miniSplit := func(key, tip string, icon *ui.SVG, vertical bool) {
+							btn := ui.ButtonBase(c.Key(key)).Label(tip).Tooltip(tip).
+								Size(20, 20).Center().Radius(4).Cursor(ui.CursorPointer)
+							if btn.Hovered() {
+								btn.Background(colSurfaceBtnHover)
+							}
+							btn.Children(func() {
+								ui.Icon(c, icon).Size(12, 12).TextColor(colTextSecondary)
+							})
+							if btn.Clicked() {
+								a.focusTerminalPane(pane)
+								a.splitTerminalPane(pane, pane.host.ID, vertical)
+							}
+						}
+						miniSplit("pane-split-right", "向右分屏", iconSplitRightSVG, false)
+						miniSplit("pane-split-down", "向下分屏", iconSplitDownSVG, true)
+					}
+					closeBtn := ui.ButtonBase(c.Key("close-pane")).
+						Label(fmt.Sprintf("关闭窗格 %d", pane.id)).Tooltip("关闭窗格").
+						Size(20, 20).Center().Radius(4).Cursor(ui.CursorPointer)
+					if closeBtn.Hovered() {
+						closeBtn.Background(colSurfaceBtnHover)
+					}
+					closeBtn.Children(func() {
+						ui.Text(c, "×").FontSize(13).TextColor(colTextMuted).SingleLine()
+					})
+					if closeBtn.Clicked() {
+						a.closeTabByID(pane.id)
+					}
+				})
 			})
 			a.renderTerminalPane(c, pane)
 		})

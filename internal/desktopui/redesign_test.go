@@ -84,15 +84,20 @@ func TestRedesignedUIAndVisualRender(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"SSH-Guard", "NATIVE", "+ 主机",
+		"SSH-Guard", "+ 主机",
 		"192.168.1.203", "root@192.168.1.203",
 		"录像", "审计", "数据目录", "锁定",
-		"未连接 · 请从左侧选择主机",
-		"SSH 与本地 Shell 原生终端",
+		"未连接",
+		"选择主机或打开本地终端",
 		">_ 打开本地终端",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected UI text %q in %q", want, tt.Texts())
+		}
+	}
+	for _, forbidden := range []string{"NATIVE", "Ghostty", "待验证", "信封加密"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("unexpected bloated UI text %q in %q", forbidden, tt.Texts())
 		}
 	}
 

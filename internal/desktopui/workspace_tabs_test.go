@@ -99,17 +99,10 @@ func TestSplitPaneWorkspace(t *testing.T) {
 		}, "panes connected")
 		tester.Frame()
 	}
-	menuSplit := func(direction, host string) {
-		t.Helper()
-		if err := tester.Click("分屏"); err != nil {
-			t.Fatal(err)
-		}
-		if err := tester.ChooseMenuItem(direction, host); err != nil {
-			t.Fatal(err)
-		}
-	}
 	waitConnected(1)
-	menuSplit("左右分屏", "连接当前主机")
+	if err := tester.Click("左右分屏"); err != nil {
+		t.Fatal(err)
+	}
 	waitConnected(2)
 	first, second := app.tabs[0], app.tabs[1]
 	root := first.workspace.root
@@ -131,13 +124,23 @@ func TestSplitPaneWorkspace(t *testing.T) {
 		t.Errorf("drag did not resize the left pane: %v", root.percent)
 	}
 
-	menuSplit("上下分屏", "pane-b · 127.0.0.1")
+	if err := tester.Click("选择主机分屏"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("上下分屏"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("pane-b"); err != nil {
+		t.Fatal(err)
+	}
 	waitConnected(3)
 	third := app.tabs[2]
 	if !root.second.vertical || third.host.ID != secondID {
 		t.Fatal("top-bottom split did not connect the chosen host")
 	}
-	menuSplit("左右分屏", "连接当前主机")
+	if err := tester.Click("左右分屏"); err != nil {
+		t.Fatal(err)
+	}
 	waitConnected(4)
 	sessions := make([]*sshproxy.LiveSession, 0, 4)
 	sessionIDs := make(map[string]bool)

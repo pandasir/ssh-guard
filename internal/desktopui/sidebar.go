@@ -225,6 +225,20 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, active *SessionT
 				a.touchActivity()
 				a.connectHost(h.ID)
 			}
+			if a.canSplitActiveSSH() {
+				if contextMenuItem(c, cm, "在右侧分屏打开").Clicked() {
+					a.hostMenuID = 0
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, h.ID, false)
+					}
+				}
+				if contextMenuItem(c, cm, "在下方分屏打开").Clicked() {
+					a.hostMenuID = 0
+					if cur := a.activeSessionTab(); cur != nil {
+						a.splitTerminalPane(cur, h.ID, true)
+					}
+				}
+			}
 		}
 		if contextMenuItem(c, cm, "编辑").Clicked() {
 			a.hostMenuID = 0
@@ -346,11 +360,11 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, active *SessionT
 				ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
 					switch {
 					case h.RoutePending:
-						ui.Text(c, "路由待配置").FontSize(10).TextColor(colWarn).SingleLine()
+						ui.Icon(c, iconJumpSVG).Size(11, 11).TextColor(colWarn).Tooltip("路由待配置")
 					case h.AuthType == store.AuthPending:
-						ui.Text(c, "待配置凭据").FontSize(10).TextColor(colWarn).SingleLine()
+						ui.Icon(c, iconKeySVG).Size(11, 11).TextColor(colWarn).Tooltip("待配置凭据")
 					case h.KnownHostFP == "":
-						ui.Text(c, "待验证").FontSize(10).TextColor(colTextDim).SingleLine()
+						ui.Icon(c, iconFingerprintSVG).Size(11, 11).TextColor(colTextDim).Opacity(0.4).Tooltip("指纹待验证")
 					default:
 						ui.Icon(c, iconFingerprintSVG).Size(11, 11).TextColor(colTextDim).Tooltip("已绑定指纹")
 					}
@@ -365,21 +379,10 @@ func (a *App) renderSidebar(c *ui.Context) {
 
 	ui.Column(c).Width(288).FillHeight().Background(colSidebarBg).
 		BorderWidth(0, 1, 0, 0).BorderColor(colDivider).Children(func() {
-		// Sidebar header (compact)
-		ui.Row(c).Padding(10, 12).Justify(ui.SpaceBetween).AlignItems(ui.Center).
+		// Sidebar header (aligned with 48px top bar)
+		ui.Row(c).Height(48).Padding(0, 12).Justify(ui.SpaceBetween).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "SSH-Guard").FontSize(15).Bold().TextColor(colTextPrimary)
-					ui.Box(c).Padding(1, 5).Radius(4).
-						Background(ui.RGBA(59, 130, 246, 0.12)).
-						Border(1, ui.RGBA(96, 165, 250, 0.30)).
-						Children(func() {
-							ui.Text(c, "NATIVE").FontSize(9).Bold().LetterSpacing(0.4).TextColor(colAccentText)
-						})
-				})
-				ui.Text(c, "信封加密 · TOFU · 命令守卫").FontSize(10).TextColor(colTextDim)
-			})
+			ui.Text(c, "SSH-Guard").FontSize(15).Bold().TextColor(colTextPrimary).SingleLine()
 			if glowPrimaryButton(c, "+ 主机", 5, 10).Clicked() {
 				a.touchActivity()
 				a.openAddHostModal()

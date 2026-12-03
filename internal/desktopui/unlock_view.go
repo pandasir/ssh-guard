@@ -2,7 +2,6 @@ package desktopui
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -123,15 +122,10 @@ func (a *App) renderUnlockView(c *ui.Context) {
 								ui.Text(c, "SSH-GUARD").FontSize(11).Bold().LetterSpacing(0.4).TextColor(colAccentText)
 							})
 					})
-					ui.Box(c).Padding(3, 9).Radius(999).
-						Background(colSuccessBg).Border(1, colSuccessBorder).
-						Children(func() {
-							ui.Text(c, "NATIVE · "+strings.ToUpper(a.platform)).FontSize(10).Bold().TextColor(colSuccess)
-						})
 				})
 
 				ui.Text(c, title).FontSize(20).Bold().TextColor(colTextPrimary)
-				ui.Text(c, "主密码仅在内存中通过 Argon2id 派生 KEK，绝不写入磁盘。零 WebView 原生渲染，关闭应用或空闲超时后自动清零内存。").
+				ui.Text(c, "主密码仅在内存中用于解密本地凭据，绝不写入磁盘。").
 					FontSize(12).LineHeight(1.55).TextColor(colTextMuted)
 
 				if a.unlockInfo != "" {

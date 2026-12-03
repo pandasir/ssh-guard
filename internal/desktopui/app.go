@@ -129,6 +129,7 @@ type App struct {
 	sidebarHidden bool
 	sftpSplitPct  float32
 	forwardPanel  *forwardPanel
+	splitPicker   splitPickerState
 	aboutOpen     bool
 	update        updateState
 
@@ -288,7 +289,7 @@ func (a *App) Run() error {
 		mygo.App.SetMenu(a.appMenu)
 
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "SSH-Guard · 原生零信任 SSH 桌面端",
+			Title:           "SSH-Guard",
 			Width:           1280,
 			Height:          820,
 			MinWidth:        960,
@@ -527,6 +528,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderGuardRules(c)
 	a.renderSnippetPanel(c)
 	a.renderForwardPanel(c)
+	a.renderSplitPickerModal(c)
 	a.renderAuditModal(c)
 	a.renderAuditExport(c)
 	a.renderRecordingsModal(c)

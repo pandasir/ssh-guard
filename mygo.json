@@ -2,14 +2,15 @@
   "name": "SSH-Guard",
   "slug": "ssh-guard",
   "identifier": "com.pandasir.sshguard",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "copyright": "MIT License",
   "publisher": "SSH-Guard",
   "license": "MIT",
   "out": "dist/mygo",
   "updates": {
     "publicKey": "VCafYB/SEucNH1SrmQwpRvQm9iwAcR+tggBTtLq9zJI=",
-    "github": "pandasir/ssh-guard"
+    "github": "pandasir/ssh-guard",
+    "deltas": 0
   },
   "macos": {
     "minimumSystemVersion": "13.0",

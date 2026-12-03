@@ -41,23 +41,22 @@ if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' bash -euxc '
   test -f "$SSH_GUARD_DATA_DIR/ssh_guard.db"
   kill -0 "$pid"
   xdotool windowfocus --sync "$window"
-  xdotool mousemove --sync --window "$window" 8 8
+  xdotool mousemove --window "$window" 640 405
   xdotool click 1
-  sleep 0.2
-  xdotool key --clearmodifiers Tab
   xdotool type --clearmodifiers --delay 5 linux-smoke-test
-  xdotool key --clearmodifiers Tab
+  xdotool mousemove --window "$window" 640 465
+  xdotool click 1
   xdotool type --clearmodifiers --delay 5 linux-smoke-test
-  xdotool key --clearmodifiers Return
+  xdotool mousemove --window "$window" 640 510
+  xdotool click 1
   sleep 2
-  for attempt in {1..15}; do
+  for attempt in {1..20}; do
+    xdotool mousemove --window "$window" 784 526
+    xdotool click 1
+    sleep 1
     if grep -q "$3" "/proc/$pid/maps"; then
       break
     fi
-    xdotool mousemove --sync --window "$window" 8 8
-    xdotool click 1
-    xdotool key --clearmodifiers ctrl+shift+t
-    sleep 1
   done
   grep -F "$3" "/proc/$pid/maps" >/dev/null
   grep -q libgtk-3 "/proc/$pid/maps"

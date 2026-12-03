@@ -11,7 +11,10 @@ const RecordingStateFailed = "failed"
 const RecordingStateDamaged = "damaged"
 
 func (s *Store) PendingRecordings(ctx context.Context, after string) ([]Recording, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek FROM recordings WHERE format = 'encrypted' AND state IN ('writing','failed') AND id > ? ORDER BY id LIMIT 32`, after)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek FROM recordings WHERE format = 'encrypted' AND state IN ('writing','failed') AND id > ? ORDER BY id LIMIT 32`, after)
 	if err != nil {
 		return nil, err
 	}
@@ -24,7 +27,10 @@ func (s *Store) PendingRecordings(ctx context.Context, after string) ([]Recordin
 		}
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, ctx.Err()
 }
 
 // CompleteRecordingRecovery orders publication and its database update against

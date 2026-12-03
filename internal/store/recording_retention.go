@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"ssh-guard/internal/crypto"
@@ -14,9 +15,22 @@ type RecordingRetention struct {
 }
 
 func (s *Store) GetRecordingRetention(ctx context.Context) (RecordingRetention, error) {
+	return readRecordingRetention(ctx, s.db)
+}
+
+func readRecordingRetention(ctx context.Context, db interface {
+	QueryRow(string, ...any) *sql.Row
+}) (RecordingRetention, error) {
 	var policy RecordingRetention
-	err := s.db.QueryRowContext(ctx, `SELECT enabled,days,max_bytes FROM recording_retention WHERE id=1`).Scan(&policy.Enabled, &policy.Days, &policy.MaxBytes)
-	return policy, err
+	if err := ctx.Err(); err != nil {
+		return policy, err
+	}
+	// Drain bounded recording reads before honoring cancellation. The SQLite
+	// driver can lose track of an open statement when QueryContext is interrupted.
+	if err := db.QueryRow(`SELECT enabled,days,max_bytes FROM recording_retention WHERE id=1`).Scan(&policy.Enabled, &policy.Days, &policy.MaxBytes); err != nil {
+		return policy, err
+	}
+	return policy, ctx.Err()
 }
 
 func (s *Store) SetRecordingRetention(ctx context.Context, policy RecordingRetention) error {
@@ -34,7 +48,10 @@ type RetentionCandidate struct {
 }
 
 func (s *Store) RetentionCandidates(ctx context.Context, afterTime int64, afterID string) ([]RetentionCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek,retention_ended_ns FROM recordings WHERE state IN ('complete','deleting') AND (retention_ended_ns > ? OR (retention_ended_ns = ? AND id > ?)) ORDER BY retention_ended_ns,id LIMIT 32`, afterTime, afterTime, afterID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek,retention_ended_ns FROM recordings WHERE state IN ('complete','deleting') AND (retention_ended_ns > ? OR (retention_ended_ns = ? AND id > ?)) ORDER BY retention_ended_ns,id LIMIT 32`, afterTime, afterTime, afterID)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +64,10 @@ func (s *Store) RetentionCandidates(ctx context.Context, afterTime int64, afterI
 		}
 		result = append(result, rec)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, ctx.Err()
 }
 
 func (s *Store) MarkRecordingDeleting(ctx context.Context, vault *crypto.Vault, revision uint64, policy RecordingRetention, id string) (bool, error) {
@@ -56,8 +76,8 @@ func (s *Store) MarkRecordingDeleting(ctx context.Context, vault *crypto.Vault, 
 		return false, err
 	}
 	defer tx.Rollback()
-	var current RecordingRetention
-	if err := tx.QueryRowContext(ctx, `SELECT enabled,days,max_bytes FROM recording_retention WHERE id=1`).Scan(&current.Enabled, &current.Days, &current.MaxBytes); err != nil {
+	current, err := readRecordingRetention(ctx, tx)
+	if err != nil {
 		return false, err
 	}
 	if current != policy || !current.Enabled {
@@ -86,8 +106,8 @@ func (s *Store) RemoveDeletedRecording(ctx context.Context, vault *crypto.Vault,
 		return false, err
 	}
 	defer tx.Rollback()
-	var current RecordingRetention
-	if err := tx.QueryRowContext(ctx, `SELECT enabled,days,max_bytes FROM recording_retention WHERE id=1`).Scan(&current.Enabled, &current.Days, &current.MaxBytes); err != nil {
+	current, err := readRecordingRetention(ctx, tx)
+	if err != nil {
 		return false, err
 	}
 	if current != policy || !current.Enabled {

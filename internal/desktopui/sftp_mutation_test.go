@@ -1,8 +1,6 @@
 package desktopui
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"ssh-guard/internal/sshproxy"
@@ -12,14 +10,7 @@ import (
 )
 
 func TestSFTPMutationRejectsCancelledAndStaleConfirmation(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	entry, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := fakeFileInfo{name: "file", mode: 0o600}
 	live := new(sshproxy.LiveSession)
 	panel := &remoteFilePanel{live: live, list: sshproxy.RemoteDirectory{Path: "/original"}}
 	tab := &SessionTab{id: 1, status: "connected", conn: &TabConn{live: live}, remoteFiles: panel}
@@ -49,14 +40,7 @@ func TestSFTPMutationRejectsCancelledAndStaleConfirmation(t *testing.T) {
 }
 
 func TestSFTPMutationPreviewClearsErrorAndWarnsOnDelete(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "app.conf")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	entry, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := fakeFileInfo{name: "app.conf", size: 1, mode: 0o600}
 	live := new(sshproxy.LiveSession)
 	panel := &remoteFilePanel{live: live, list: sshproxy.RemoteDirectory{Path: "/etc"}}
 	tab := &SessionTab{id: 1, status: "connected", conn: &TabConn{live: live}, host: store.Host{Name: "web"}, remoteFiles: panel}

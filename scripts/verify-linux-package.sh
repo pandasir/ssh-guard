@@ -21,25 +21,43 @@ export GDK_BACKEND=x11 NO_AT_BRIDGE=1 LANG=C.UTF-8
 export SSH_GUARD_DATA_DIR="$work/vault" XDG_CONFIG_HOME="$work/config"
 export XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data"
 cd "$work"
-if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' bash -euc '
+if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' bash -euxc '
   "$1" >"$2" 2>&1 &
   pid=$!
-  trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
-  window=$(timeout 25s xdotool search --sync --onlyvisible --classname "^ssh-guard$")
+  cleanup() {
+    status=$?
+    if (( status != 0 )); then
+      echo "SMOKE: application process:" >&2
+      ps -o pid=,stat=,cmd= -p "$pid" >&2 || true
+      echo "SMOKE: relevant dynamic library mappings:" >&2
+      grep -E "libgtk-3|libghostty-vt|libwebkit|javascriptcore" "/proc/$pid/maps" >&2 || true
+    fi
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  }
+  trap cleanup EXIT
+  window=$(timeout 25s xdotool search --sync --onlyvisible --classname "^ssh-guard$" | head -n 1)
+  test -n "$window"
   test -f "$SSH_GUARD_DATA_DIR/ssh_guard.db"
   kill -0 "$pid"
   xdotool windowfocus --sync "$window"
-  xdotool key Tab
-  xdotool type linux-smoke-test
-  xdotool key Tab
-  xdotool type linux-smoke-test
-  xdotool key Return
+  xdotool mousemove --sync --window "$window" 8 8
+  xdotool click 1
+  sleep 0.2
+  xdotool key --clearmodifiers Tab
+  xdotool type --clearmodifiers --delay 5 linux-smoke-test
+  xdotool key --clearmodifiers Tab
+  xdotool type --clearmodifiers --delay 5 linux-smoke-test
+  xdotool key --clearmodifiers Return
+  sleep 2
   for attempt in {1..15}; do
-    xdotool key ctrl+shift+t
-    sleep 1
     if grep -q "$3" "/proc/$pid/maps"; then
       break
     fi
+    xdotool mousemove --sync --window "$window" 8 8
+    xdotool click 1
+    xdotool key --clearmodifiers ctrl+shift+t
+    sleep 1
   done
   grep -F "$3" "/proc/$pid/maps" >/dev/null
   grep -q libgtk-3 "/proc/$pid/maps"

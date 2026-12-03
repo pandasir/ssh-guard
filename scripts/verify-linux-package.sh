@@ -38,6 +38,7 @@ if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' bash -euxc '
   trap cleanup EXIT
   window=$(timeout 25s xdotool search --sync --onlyvisible --classname "^ssh-guard$" | head -n 1)
   test -n "$window"
+  xdotool getwindowgeometry --shell "$window" >&2
   test -f "$SSH_GUARD_DATA_DIR/ssh_guard.db"
   kill -0 "$pid"
   xdotool windowfocus --sync "$window"
@@ -49,7 +50,18 @@ if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' bash -euxc '
   xdotool type --clearmodifiers --delay 5 linux-smoke-test
   xdotool mousemove --window "$window" 640 510
   xdotool click 1
-  sleep 2
+  unlocked=false
+  for attempt in {1..10}; do
+    if grep -a -q "VAULT_SETUP" "$SSH_GUARD_DATA_DIR"/ssh_guard.db* 2>/dev/null; then
+      unlocked=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$unlocked" != true ]]; then
+    echo "SMOKE: vault unlock marker not found" >&2
+    exit 1
+  fi
   for attempt in {1..20}; do
     xdotool mousemove --window "$window" 784 526
     xdotool click 1

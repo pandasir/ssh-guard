@@ -229,7 +229,14 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 			})
 			var frac float64
 			if len(b.plan.Items) > 0 {
-				frac = float64(b.processed) / float64(len(b.plan.Items))
+				var fileFrac float64
+				if b.bytes > 0 && b.copied > 0 {
+					fileFrac = float64(b.copied) / float64(b.bytes)
+					if fileFrac > 1 {
+						fileFrac = 1
+					}
+				}
+				frac = (float64(b.processed) + fileFrac) / float64(len(b.plan.Items))
 				if frac > 1 {
 					frac = 1
 				}
@@ -250,11 +257,12 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 			if applyDisabledButton(subtleButton(c, download, 4, 9), !canBrowse || len(panel.batchSelected) == 0).Clicked() {
 				a.openSFTPBatch(tab, panel, false)
 			}
-			if applyDisabledButton(subtleButton(c, "全选", 4, 8), !canBrowse || len(panel.list.Entries) == 0).Clicked() {
+			visible := panel.visibleEntries()
+			if applyDisabledButton(subtleButton(c, "全选", 4, 8), !canBrowse || len(visible) == 0).Clicked() {
 				if panel.batchSelected == nil {
 					panel.batchSelected = make(map[string]bool)
 				}
-				for _, entry := range panel.list.Entries {
+				for _, entry := range visible {
 					if entry.IsDir() || sshproxy.IsRegularTransferFile(entry) {
 						panel.batchSelected[entry.Name()] = true
 					}
@@ -293,12 +301,7 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 		if b.upload {
 			title = "批量上传"
 		}
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title+" · "+tab.host.Name).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				b.open = false
-			}
-		})
+		modalHeader(c, title, func() { b.open = false })
 		ui.Text(c, b.dir).TextColor(colTextMuted)
 		switch {
 		case b.results != nil:
@@ -310,10 +313,16 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 		case b.upload:
 			a.renderSFTPBatchUploadSelection(c, tab, panel, b)
 		}
-		if b.err != "" {
-			ui.Text(c, b.err).TextColor(colDanger)
-		}
+		errorBanner(c, b.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if b.plan != nil && b.upload && !panel.busy && b.results == nil {
+				if subtleButton(c, "返回修改", 5, 12).Clicked() {
+					b.plan = nil
+					b.inspect = nil
+					b.approved = make(map[string]bool)
+					b.err = ""
+				}
+			}
 			if subtleButton(c, "关闭", 5, 12).Clicked() {
 				b.open = false
 			}
@@ -382,7 +391,32 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 		ui.Text(c, b.plan.Notice).TextColor(colWarn)
 	}
 	if hasConflict {
-		ui.Text(c, "覆盖使用暂存文件的权限、所有者和 ACL。").TextColor(colWarn)
+		allApproved := true
+		for _, idx := range b.inspect {
+			entry := b.plan.Items[idx]
+			if entry.Conflict && !b.approved[entry.Target] {
+				allApproved = false
+				break
+			}
+		}
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, "覆盖使用暂存文件的权限、所有者和 ACL。").FontSize(11.5).TextColor(colWarn).Shrink(1)
+			if ui.Checkbox(c.Key("batch-approve-all"), &allApproved, "全部允许覆盖").Changed() {
+				if b.approved == nil {
+					b.approved = make(map[string]bool)
+				}
+				for _, idx := range b.inspect {
+					entry := b.plan.Items[idx]
+					if entry.Conflict {
+						if allApproved {
+							b.approved[entry.Target] = true
+						} else {
+							delete(b.approved, entry.Target)
+						}
+					}
+				}
+			}
+		})
 	}
 	if len(b.inspect) > 0 {
 		ui.List(c.Key("batch-review"), &b.listState, len(b.inspect)).Height(230).Rows(func(row ui.ListRow) {
@@ -413,6 +447,23 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 	}
 }
 
+func batchStateLabelAndColor(state sshproxy.BatchItemState) (string, ui.Color) {
+	switch state {
+	case sshproxy.BatchComplete:
+		return "成功", colSuccess
+	case sshproxy.BatchFailed:
+		return "失败", colDanger
+	case sshproxy.BatchSkipped:
+		return "跳过", colWarn
+	case sshproxy.BatchCanceled:
+		return "已取消", colTextMuted
+	case sshproxy.BatchUnknown:
+		return "状态未知", colWarn
+	default:
+		return string(state), colTextSecondary
+	}
+}
+
 func renderSFTPBatchResults(c *ui.Context, b *sftpBatchDialog) {
 	ui.Text(c, batchResultSummary(b.results))
 	if len(b.results) == 0 {
@@ -420,8 +471,12 @@ func renderSFTPBatchResults(c *ui.Context, b *sftpBatchDialog) {
 	}
 	ui.List(c.Key("batch-results"), &b.listState, len(b.results)).Height(290).Rows(func(row ui.ListRow) {
 		result := b.results[row.Index]
+		stateLabel, stateColor := batchStateLabelAndColor(result.State)
 		ui.Column(row.Context).Height(47).Tooltip(result.Detail).Children(func() {
-			ui.Text(row.Context, string(result.State)+" · "+result.Item.Relative).SingleLine()
+			ui.Row(row.Context).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(row.Context, stateLabel).FontSize(12).Bold().TextColor(stateColor).SingleLine()
+				ui.Text(row.Context, result.Item.Relative).FontSize(12).TextColor(colTextPrimary).Grow(1).SingleLine()
+			})
 			if result.Detail != "" {
 				ui.Text(row.Context, result.Detail).TextColor(colTextMuted).FontSize(11).SingleLine()
 			}

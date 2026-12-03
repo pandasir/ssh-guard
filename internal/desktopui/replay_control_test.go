@@ -139,4 +139,28 @@ func TestNativeEncryptedReplayCompletionCorruptionAndLock(t *testing.T) {
 		t.Fatalf("vault lock retained recording handle: %v", err)
 	}
 	lock.Close()
+
+	// Verify Space toggles pause/resume and finished replay offers "重播" restart button.
+	app.unlockPass = "recording-test-password"
+	app.submitUnlock()
+	app.startReplay(rec)
+	t.Cleanup(app.stopReplay)
+	screen := ui.NewTester(app.View, 1280, 820)
+	select {
+	case <-app.replay.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replay did not finish")
+	}
+	screen.Frame()
+	if !screen.HasText("重播") {
+		t.Fatalf("expected restart button 重播 after replay finished, got %v", screen.Texts())
+	}
+	prevRC := app.replay
+	if err := screen.Click("重播"); err != nil {
+		t.Fatal(err)
+	}
+	screen.Frame()
+	if app.replay == nil || app.replay == prevRC {
+		t.Fatal("clicking 重播 did not start a fresh replay")
+	}
 }

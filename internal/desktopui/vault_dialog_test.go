@@ -221,3 +221,17 @@ func TestVaultRestoreErrorCopyNamesBackupPassword(t *testing.T) {
 		t.Fatalf("invalid restore password error = %q, want backup password error", d.err)
 	}
 }
+
+func TestVaultDialogValidationPreservesInputs(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.openVaultDialog(vaultRotate)
+	d := app.vaultDialog
+	d.current, d.next, d.confirm = "test-master-password", "new-pass-1", "mismatch"
+	app.startVaultAction(d)
+	if d.err == "" {
+		t.Fatal("expected mismatch validation error")
+	}
+	if d.current != "test-master-password" || d.next != "new-pass-1" || d.confirm != "mismatch" {
+		t.Fatalf("local validation wiped vault inputs: current=%q next=%q confirm=%q", d.current, d.next, d.confirm)
+	}
+}

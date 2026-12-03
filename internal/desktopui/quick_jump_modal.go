@@ -190,26 +190,30 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 500)
 
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "通过跳板机临时直连").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 3, 9).Clicked() {
-				a.closeQuickJumpModal()
-			}
-		})
+		modalHeader(c, "通过跳板机临时直连", a.closeQuickJumpModal)
 
-		ui.Text(c, "直连未保存的内网 IP，不写入主机列表；保留临时 TOFU 核对、高危命令守卫与 .cast 录像，关闭标签后自动清零临时密码。").
+		ui.Text(c, "不写入主机列表，关闭标签后自动清除临时凭据。").
 			FontSize(11).TextColor(colTextMuted)
 
 		ui.Field(c, "跳板机 *", func() {
 			if len(bastionChoices) == 0 {
-				ui.Text(c, "暂无已标记为跳板机的主机，请先在主机编辑「路由与网络」中勾选跳板机角色。").FontSize(12).TextColor(colWarn)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "暂无已标记为跳板机的主机").FontSize(12).TextColor(colWarn).Grow(1)
+					if subtleButton(c, "去添加跳板机", 3, 9).Clicked() {
+						a.openAddHostModal()
+						a.hostModal.isBastion = true
+						a.hostModal.activeTab = 1
+					}
+				})
 			} else {
 				labelPicker(c.Key("quick-jump-bastion"), &q.bastionID, nil, bastionChoices)
 			}
 		})
 
 		ui.Field(c, "临时目标 (user@内网IP[:port]) *", func() {
-			ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder("例如：ops@10.20.1.18 或 root@10.20.1.18:2222").AutoFocus()
+			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder("例如：ops@10.20.1.18 或 root@10.20.1.18:2222").AutoFocus().Submitted() {
+				a.submitQuickJump()
+			}
 		})
 
 		ui.Field(c, "认证方式", func() {
@@ -218,7 +222,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 					ui.Radio(c, &q.authType, store.AuthPrivateKey, "复用共享密钥")
 				}
 				ui.Radio(c, &q.authType, store.AuthAgent, "本机 SSH Agent")
-				ui.Radio(c, &q.authType, store.AuthPassword, "临时密码（仅内存）")
+				ui.Radio(c, &q.authType, store.AuthPassword, "临时密码")
 			}).Row().Gap(10)
 		})
 
@@ -228,16 +232,14 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			})
 		}
 		if q.authType == store.AuthPassword {
-			ui.Field(c, "临时密码（关闭标签即销毁）", func() {
-				ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder("输入临时密码")
+			ui.Field(c, "临时密码", func() {
+				if ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder("输入临时密码（关闭标签即销毁）").Submitted() {
+					a.submitQuickJump()
+				}
 			})
 		}
 
-		if q.errMsg != "" {
-			ui.Box(c).Padding(8, 10).Radius(7).Background(colDangerBg).Border(1, colDangerBorder).Children(func() {
-				ui.Text(c, q.errMsg).FontSize(12).TextColor(colDanger)
-			})
-		}
+		errorBanner(c, q.errMsg)
 
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 14).Clicked() {

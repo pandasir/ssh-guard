@@ -173,23 +173,23 @@ The desktop application SHALL keep native menu item enabled and checked states s
 - **THEN** tab-scoped menu actions (close active tab, close all sessions, clear screen, clear scrollback) are enabled only when tabs exist, and reconnect/restart is enabled only when the active tab is disconnected or in an error state
 
 ### Requirement: Menu-driven terminal clear, font zoom, sidebar toggle, and About dialog
-The desktop application SHALL support clearing the active terminal screen and scrollback, adjusting terminal font size across open and newly created tabs, toggling host sidebar visibility, and viewing application metadata in a native About dialog from the menu bar.
+The desktop application SHALL support clearing the active terminal screen and scrollback, adjusting and persisting terminal font size across open and newly created tabs, toggling and persisting host sidebar visibility, exposing workspace navigation actions in the menu bar without duplicating macOS application-menu items in the Help menu, and viewing application metadata in a native About dialog.
 
 #### Scenario: Clearing screen or scrollback acts on the active terminal tab
-- **WHEN** an unlocked user invokes "清屏" or "清除回滚历史" from the Terminal menu with an active terminal tab
+- **WHEN** an unlocked user invokes "清屏" or "清除回滚历史" from the Terminal menu with an active terminal tab and no blocking modal open
 - **THEN** the active terminal clears its screen or scrollback buffer without disconnecting the session or altering other open tabs
 
 #### Scenario: Terminal font size zoom updates open tabs and persists for new tabs
 - **WHEN** an unlocked user invokes zoom in, zoom out, or reset font size from the Terminal menu
-- **THEN** the application updates the terminal font size within bounded limits (`10pt` to `28pt`, default `14pt`), applies the updated font size immediately to all open terminal tabs, and uses the updated size for subsequently opened SSH and local terminal tabs
+- **THEN** the application updates the terminal font size within bounded limits (`10pt` to `28pt`, default `14pt`), applies the updated font size immediately to all open terminal tabs, persists the preference locally, and restores it on subsequent launches
 
 #### Scenario: Toggling host sidebar reclaims workspace width and syncs menu checkmark
 - **WHEN** an unlocked user toggles "显示主机侧边栏" from the View menu
-- **THEN** the left host sidebar hides or reappears immediately so the terminal workspace expands to fill the available width, and the menu item's checked state reflects whether the sidebar is currently visible
+- **THEN** the left host sidebar hides or reappears immediately so the terminal workspace expands to fill the available width, the menu item's checked state stays synchronized, and the visibility preference persists across restarts
 
 #### Scenario: Opening About dialog displays application metadata without unlocking vault
 - **WHEN** the user activates "关于 SSH-Guard" from the application menu (macOS) or Help menu (Windows/Linux) in either locked or unlocked state
-- **THEN** a native About dialog opens displaying the application version, active rendering backend, OS/architecture platform, configured data directory path, and zero-trust architecture summary, and can be dismissed cleanly
+- **THEN** a native About dialog opens displaying the application version, active rendering backend, OS/architecture platform, configured data directory path, and update controls without duplicating About or Check-for-Updates items in the macOS Help menu
 
 ### Requirement: Manual signed in-app update checking and installation
 The desktop application SHALL allow users to manually check for newer releases from the native About dialog and native menu bar, verify downloaded updates cryptographically before replacing writable desktop installations, warn and cleanly shut down active sessions and the vault before relaunching, and degrade gracefully to browser-based downloads on Windows portable builds or non-writable installations. The application SHALL NOT perform automatic or periodic background update network requests.
@@ -223,22 +223,26 @@ The desktop application SHALL allow users to manually check for newer releases f
 - **THEN** the About dialog displays the newer version and release notes, explains why in-place replacement is unavailable, omits in-place install actions, and provides an action that opens the GitHub Releases page in the user's default browser
 
 ### Requirement: Modal focus isolation and ordered vault shutdown
-The desktop application SHALL prevent the active terminal from stealing keyboard focus whenever any modal dialog or interactive authentication prompt is open, and SHALL cancel and await in-flight vault operations, jump-chain diagnostics, jump connection pool teardown, and ProxyCommand subprocess termination before clearing the in-memory master key during lock or shutdown.
+The desktop application SHALL prevent the active terminal from stealing keyboard focus whenever any modal dialog, split-pane picker, or interactive prompt is open, SHALL close sibling non-security modals to avoid stacking, SHALL clear pending toasts on lock, and SHALL cancel and await in-flight vault, diagnostic, and proxy operations before zeroizing the master key.
 
 #### Scenario: Terminal yields focus to newly added dialogs
-- **WHEN** an active terminal tab is open and the user opens the vault dialog, label manager, OpenSSH import preview, SSH key manager, port-forwarding panel, interactive authentication prompt, quick-jump modal, or jump-chain diagnostic modal
+- **WHEN** an active terminal tab is open and the user opens the vault dialog, label manager, OpenSSH import preview, SSH key manager, port-forwarding panel, interactive authentication prompt, quick-jump modal, jump-chain diagnostic modal, or split-pane host picker
 - **THEN** the terminal SHALL NOT auto-focus and keyboard input SHALL remain in the active dialog
 
+#### Scenario: Opening a sibling management modal closes previously open non-security modals
+- **WHEN** the user opens a management dialog (such as host editor, snippets panel, audit viewer, recordings viewer, or vault dialog) while another non-security modal, find bar, or replay modal is open
+- **THEN** the application closes the previously open sibling modal so dialogs do not overlap
+
 #### Scenario: Lock or exit waits for active vault operation before zeroizing KEK
-- **WHEN** a vault export, master-password rotation, jump-chain diagnostic, pooled jump connection, or ProxyCommand session is active and the user locks the vault or exits the application
-- **THEN** the application SHALL cancel and wait for in-flight operations, drain and close all pooled jump connections, terminate all ProxyCommand child processes, and wipe temporary quick-jump credentials before locking and zeroizing the in-memory vault key
+- **WHEN** a vault export, master-password rotation, jump-chain diagnostic, pooled jump connection, ProxyCommand session, or queued toast notification is active and the user locks the vault or exits the application
+- **THEN** the application clears pending toasts so session details do not appear over the lock screen, cancels and waits for in-flight operations, drains pooled jump connections, terminates ProxyCommand child processes, and wipes temporary quick-jump credentials before locking and zeroizing the in-memory vault key
 
 ### Requirement: Safe credential editing, validation order, and async file-picker guards
-The desktop application SHALL validate non-secret form fields before clearing entered secret buffers, SHALL clear any previously stored private-key passphrase when replacing an inline private key with an unencrypted key, and SHALL discard asynchronous private-key picker results if the modal closed, switched hosts, or the vault locked.
+The desktop application SHALL validate all form fields and credential inputs before clearing entered secret buffers in both the host editor and vault management dialogs, SHALL clear any previously stored private-key passphrase when replacing an inline private key with an unencrypted key, and SHALL discard asynchronous private-key picker results if the modal closed, switched hosts, or the vault locked.
 
 #### Scenario: Non-secret validation error preserves pasted secrets
-- **WHEN** the user pastes a password or private key in the host or shared-key dialog and submits with an invalid host address, port, proxy address, or keepalive value
-- **THEN** the dialog SHALL display the validation error without wiping the entered secret inputs
+- **WHEN** the user enters a password, private key, passphrase, or master password in the host editor or vault dialog and submission fails local validation or credential parsing
+- **THEN** the dialog SHALL display the validation error without wiping the entered secret inputs until submission succeeds or the dialog closes
 
 #### Scenario: Replacing inline private key with unencrypted key clears stale passphrase
 - **WHEN** the user edits an existing inline-private-key host, supplies a new private key, and leaves the passphrase empty
@@ -413,11 +417,11 @@ The workspace top bar SHALL indicate the count of active port forwards, the port
 - **THEN** 原标签状态栏提示用户按密钥要求触碰或操作硬件并允许取消。成功、拒绝和取消均结束等待，旧尝试的回调无法覆盖其他标签或新尝试的状态
 
 ### Requirement: Find in the active terminal pane
-应用 SHALL 在已解锁的终端工作区提供原生搜索，范围为活动窗格的当前屏幕及可用回滚历史，支持区分大小写、忽略大小写和正则。搜索 SHALL 使用已有的有界回滚数据，无完整历史副本。
+应用 SHALL 在已解锁的终端工作区右上角提供紧凑浮动原生搜索条，范围为活动窗格的当前屏幕及可用回滚历史，支持忽略大小写、区分大小写和正则。搜索 SHALL 使用已有的有界回滚数据，无完整历史副本，并使用紧凑图标/符号控件避免遮挡分屏输入区。
 
 #### Scenario: Search, navigate and return focus
-- **WHEN** 用户在 SSH 或本地终端使用 macOS 的 Cmd+F、Windows/Linux 的 Ctrl+F 或终端菜单打开搜索
-- **THEN** 输入焦点留在浮动搜索条，命中被高亮并显示当前项与总数，上下跳转可定位匹配结果。无结果或正则无效时界面给出明确状态。Esc 清除搜索并在没有阻塞弹窗时归还终端焦点
+- **WHEN** 用户在 SSH 或本地终端使用 macOS 的 `Cmd+F`、Windows/Linux 的 `Ctrl+F` 或终端菜单打开搜索
+- **THEN** 浮动搜索条在右上角打开并将焦点留在输入框（已打开时再次按快捷键重新聚焦）；命中被高亮并显示当前项与总数，支持 `Enter`/`Cmd+G` 下一处与 `Shift+Enter`/`Cmd+Shift+G` 上一处；无结果时禁用上下跳转，正则无效时以危险色提示；`Esc` 清除搜索并在没有阻塞弹窗时归还终端焦点
 
 #### Scenario: Search is cleared when its terminal scope changes
 - **WHEN** 用户切换标签或活动窗格、关闭或重连源终端，或保险库锁定
@@ -443,15 +447,15 @@ The workspace top bar SHALL indicate the count of active port forwards, the port
 - **THEN** 应用结束对应范围的握手、会话、转发、SFTP 与录像，释放终端实例并丢弃迟到回调。关闭单窗格保留同标签的其他窗格，关闭最后一个窗格移除标签。四窗格长期运行及反复关闭通过内存和竞态回归
 
 ### Requirement: Offline snippet management and insertion
-应用 SHALL 提供快捷键和原生入口来管理、检索和应用离线 Snippets，支持标题、标签及可选主机或分组关联。命令只在已解锁且目标窗格有效的流程中读取。
+应用 SHALL 提供快捷键和原生入口来管理、检索和应用离线 Snippets，支持标题、标签、命令单行预览及可选主机或分组关联，支持键盘方向键选择与确认，并在执行按钮与填入按钮之间提供清晰的视觉区分。
 
 #### Scenario: Insert or execute a snippet in the selected SSH pane
-- **WHEN** 用户在已连接的 SSH 窗格通过面板选择当前上下文可用的片段和操作
-- **THEN** 应用显示目标，并由该会话的命令守卫处理。填入模式等待手动提交，执行模式在守卫许可后提交。取消、切窗格、断连、重连或锁库使尚未提交的操作与确认失效
+- **WHEN** 用户在已连接的 SSH 窗格通过面板浏览片段并选择填入或执行
+- **THEN** 列表项展示命令预览以防盲执行，填入与执行在视觉上可区分；用户可使用上下方向键与回车快速应用；目标窗格由该会话的命令守卫处理，填入模式等待手动提交，执行模式在守卫许可后提交；取消、切窗格、断连、重连或锁库使尚未提交的操作与确认失效
 
 #### Scenario: Snippet inputs remain isolated
 - **WHEN** 用户打开或关闭 Snippets 面板、编辑命令或等待单次确认
-- **THEN** 终端对面板及提示让渡焦点，片段明文和待确认数据在相应流程结束或锁库时清除，旧回调不得重新显示内容或提交命令
+- **THEN** 终端对面板及提示让渡焦点，编辑表单显示明确字段标签并支持回车保存及 `Esc` 返回列表；在本地终端或未连接状态时给出明确不可用提示；片段明文和待确认数据在相应流程结束或锁库时清除
 
 ### Requirement: Focus and cleanup for terminal productivity tools
 应用 SHALL 将搜索、Snippets 和 SFTP 编辑器纳入原生工作区的输入焦点和锁库清理流程。
@@ -459,3 +463,70 @@ The workspace top bar SHALL indicate the count of active port forwards, the port
 #### Scenario: Lock or exit while a new interaction is open
 - **WHEN** 用户在搜索、Snippets、SFTP 编辑器或相关异步操作存在时锁库或退出
 - **THEN** 应用使回调失效，取消并收敛任务，清除查询、命令和文件内容的可控缓冲，然后清零内存中的 KEK
+
+### Requirement: Platform-aware macOS workspace shortcuts and tab navigation
+The desktop application SHALL detect macOS regardless of architecture suffix (e.g., `darwin` or `darwin/arm64`) when binding workspace shortcuts and tooltips, and SHALL provide keyboard shortcuts for switching tabs and distinguishing closing the focused pane from closing an entire split workspace tab.
+
+#### Scenario: macOS shortcuts bind to Command on Apple Silicon and Intel
+- **WHEN** the application runs on macOS with a platform identifier such as `darwin/arm64`
+- **THEN** terminal find (`Cmd+F`), snippets (`Cmd+Shift+P`), horizontal/vertical split (`Cmd+D` / `Cmd+Shift+D`), and pane cycling (`Cmd+Alt+Left/Right`) register with Command modifiers and display macOS symbols in tooltips
+
+#### Scenario: Tab switching and pane-scoped close shortcuts
+- **WHEN** multiple terminal tabs or split panes are open and the user invokes tab-switching shortcuts (`Cmd+1..9` or `Cmd+Shift+[`/`]`) or closes with `Cmd+W` vs `Cmd+Shift+W`
+- **THEN** tab switching focuses the requested workspace tab, `Cmd+W` closes only the focused pane (closing the tab if it is the last pane), and `Cmd+Shift+W` closes the entire workspace tab
+
+### Requirement: Non-blocking reconnect and session teardown with focus restoration
+The desktop application SHALL keep the UI thread responsive when reconnecting or closing a stalled SSH session, and SHALL restore keyboard focus to the terminal pane after reconnecting an SSH tab or restarting a local terminal.
+
+#### Scenario: Closing or reconnecting a hung SSH dial does not freeze the UI
+- **WHEN** an SSH connection attempt is stalled in network dialing or SFTP teardown and the user clicks reconnect or closes the tab
+- **THEN** the UI updates immediately without synchronously blocking on dial or SFTP cleanup completion, and background cleanup releases the old resources safely
+
+#### Scenario: Terminal regains focus after reconnect or local restart
+- **WHEN** the user clicks the top-bar reconnect or restart button on a disconnected tab
+- **THEN** keyboard focus returns automatically to that tab's terminal view once active
+
+### Requirement: Destructive action confirmations and operational modal ergonomics
+The desktop application SHALL confirm destructive session and rule actions, support safe keyboard submission in authentication and connection dialogs, and provide actionable verification and countdown details in security prompts.
+
+#### Scenario: Destructive rule removal and close-all-sessions require confirmation
+- **WHEN** the user clicks remove on a saved port-forwarding rule or invokes "关闭所有会话" while active sessions exist
+- **THEN** the application requires explicit confirmation before deleting the rule or terminating all active sessions
+
+#### Scenario: Multi-question interactive authentication submits only on the final field
+- **WHEN** a server sends a keyboard-interactive challenge containing multiple questions (such as password and OTP) and the user presses Enter in an earlier input
+- **THEN** the dialog does not submit empty values for the remaining questions and submits only on the final input or explicit confirm button
+
+#### Scenario: Command-guard confirmation shows countdown and boxed command preview
+- **WHEN** a command triggers a confirmation prompt with an expiration deadline
+- **THEN** the modal displays a live remaining-seconds countdown and renders the command inside a bordered monospace preview container
+
+#### Scenario: TOFU and MITM modal supports fingerprint copy, key-type hint, and queue visibility
+- **WHEN** a TOFU or MITM host-key verification prompt is displayed
+- **THEN** the user can copy the fingerprint in one click, the suggested `ssh-keygen` verification command matches the presented key algorithm, MITM mismatches use danger border/background styling, and any additional queued prompts are indicated by count
+
+### Requirement: Recordings table layout fit, audit inspection, and replay controls
+The desktop application SHALL size the recordings table and header controls to fit cleanly inside the recordings modal without clipping, make long audit details inspectable, and allow replaying a finished recording without reopening the modal.
+
+#### Scenario: Recordings table columns and header buttons fit inside modal width
+- **WHEN** the user opens the recordings modal
+- **THEN** all columns including the rightmost action buttons remain fully visible without horizontal clipping, and header actions are right-aligned cleanly
+
+#### Scenario: Audit viewer supports full-detail inspection and keyboard filtering
+- **WHEN** the user filters audit logs using any filter input or hovers a truncated detail cell
+- **THEN** pressing Enter in any filter input executes the search, a one-click reset action clears filters, and truncated detail text is readable via tooltip
+
+#### Scenario: Replay modal supports Space toggle and one-click restart
+- **WHEN** a recording replay is playing, paused, or finished
+- **THEN** pressing Space toggles pause/resume while active, and once playback finishes a restart action lets the user replay from the beginning without closing the modal
+
+### Requirement: Anti-bloat workspace chrome and consistent dialog presentation
+The desktop application SHALL avoid repeating host or tab identity across adjacent chrome regions, move secondary technical caveats into progressive-disclosure tooltips, and apply consistent disabled button styling, modal headers, error banners, and byte-size formatting across dialogs.
+
+#### Scenario: Adjacent chrome regions avoid redundant host and tab labels
+- **WHEN** a single local terminal tab or SSH session tab is active
+- **THEN** the tab strip and status bar do not duplicate the same host name or `#1` suffix across adjacent lines, and session-only toolbar actions remain hidden when no active session exists
+
+#### Scenario: Dialogs present consistent chrome and disabled states
+- **WHEN** any management or operational dialog displays disabled buttons, validation errors, or byte counts
+- **THEN** disabled buttons render dimmed with default cursor, errors use consistent styled feedback, and byte counts use human-readable units

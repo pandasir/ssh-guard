@@ -11,16 +11,17 @@ import (
 )
 
 type forwardPanel struct {
-	tab      *SessionTab
-	live     *sshproxy.LiveSession
-	open     bool
-	rules    []store.ForwardRule
-	busy     map[int64]bool
-	err      string
-	kind     store.ForwardKind
-	listen   string
-	target   string
-	remoteOK bool
+	tab          *SessionTab
+	live         *sshproxy.LiveSession
+	open         bool
+	rules        []store.ForwardRule
+	busy         map[int64]bool
+	deleteRuleID int64
+	err          string
+	kind         store.ForwardKind
+	listen       string
+	target       string
+	remoteOK     bool
 }
 
 func (a *App) openForwardPanel(tab *SessionTab) {
@@ -33,6 +34,7 @@ func (a *App) openForwardPanel(tab *SessionTab) {
 	p := &forwardPanel{
 		tab: tab, live: live, open: true, busy: make(map[int64]bool),
 		kind: store.ForwardLocal, listen: "127.0.0.1:0",
+		remoteOK: tab.remoteForwardOK,
 	}
 	a.forwardPanel = p
 	a.refreshForwardPanel(p)
@@ -62,6 +64,7 @@ func (a *App) saveForwardRule(p *forwardPanel) {
 		return
 	}
 	p.target = ""
+	p.listen = "127.0.0.1:0"
 	a.refreshForwardPanel(p)
 }
 
@@ -71,6 +74,7 @@ func (a *App) runForwardAction(p *forwardPanel, rule store.ForwardRule, start bo
 	}
 	a.touchActivity()
 	p.err = ""
+	p.deleteRuleID = 0
 	p.busy[rule.ID] = true
 	go func() {
 		var err error
@@ -110,14 +114,8 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 620)
-		panel.MaxHeight(620)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "端口转发 · "+p.tab.promptTarget(p.tab.host.Name)).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				p.open = false
-			}
-		})
-		ui.Text(c, "本机其他进程也能访问本机回环监听。").TextColor(colTextMuted)
+		panel.MaxHeight(640)
+		modalHeader(c, "端口转发 · "+p.tab.promptTarget(p.tab.host.Name), func() { p.open = false })
 		hasRemote := p.kind == store.ForwardRemote
 		for _, rule := range p.rules {
 			if rule.Kind == store.ForwardRemote {
@@ -126,9 +124,12 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 			}
 		}
 		if hasRemote {
-			ui.Checkbox(c.Key("forward-remote-scope"), &p.remoteOK, "我已确认远端 SSH 服务允许并遵守回环绑定")
+			if ui.Checkbox(c.Key("forward-remote-scope"), &p.remoteOK, "我已确认远端 SSH 服务允许并遵守回环绑定").Changed() {
+				p.tab.remoteForwardOK = p.remoteOK
+			}
 		}
-		ui.Scroll(c.Key("forward-rules")).MaxHeight(310).Gap(8).Children(func() {
+		errorBanner(c, p.err)
+		ui.Scroll(c.Key("forward-rules")).MaxHeight(280).Gap(8).Children(func() {
 			if len(p.rules) == 0 {
 				ui.Box(c).Padding(14, 12).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
 					ui.Text(c, "暂无转发规则，可在下方添加本地、远程或动态转发。").FontSize(12).TextColor(colTextDim)
@@ -177,43 +178,55 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 						if applyDisabledButton(glowPrimaryButton(c, "启动", 4, 9), busy || (rule.Kind == store.ForwardRemote && !p.remoteOK)).Clicked() {
 							a.runForwardAction(p, rule, true)
 						}
-						if applyDisabledButton(dangerActionButton(c, "移除规则", 4, 9), busy).Clicked() {
-							if err := a.store.DeleteForwardRule(rule.HostID, rule.ID); err != nil {
-								p.err = err.Error()
-							} else {
-								a.refreshForwardPanel(p)
+						if p.deleteRuleID == rule.ID {
+							if applyDisabledButton(dangerActionButton(c, "确认移除", 4, 9), busy).Clicked() {
+								p.deleteRuleID = 0
+								if err := a.store.DeleteForwardRule(rule.HostID, rule.ID); err != nil {
+									p.err = err.Error()
+								} else {
+									a.refreshForwardPanel(p)
+								}
 							}
+							if applyDisabledButton(subtleButton(c, "取消", 4, 8), busy).Clicked() {
+								p.deleteRuleID = 0
+							}
+						} else if applyDisabledButton(dangerActionButton(c, "移除规则", 4, 9), busy).Clicked() {
+							p.deleteRuleID = rule.ID
 						}
 					}
 				})
 			}
 		})
+		ui.Divider(c).Background(colDivider)
+		ui.Text(c, "新建规则").FontSize(12).Bold().TextColor(colTextSecondary)
 		ui.RadioGroup(c, func() {
 			ui.Radio(c, &p.kind, store.ForwardLocal, "本地 (-L)")
 			ui.Radio(c, &p.kind, store.ForwardRemote, "远程 (-R)")
 			ui.Radio(c, &p.kind, store.ForwardDynamic, "动态 (-D)")
 		}).Row().Gap(9)
-		ui.Field(c, "回环监听地址", func() {
-			if ui.TextInput(c.Key("forward-listen"), &p.listen).Placeholder("127.0.0.1:0（0 自动分配）").Submitted() {
+		listenLabel := "本机回环监听地址"
+		listenTip := "本机其他进程也能访问本机回环监听"
+		targetLabel := "远端目标主机:端口"
+		if p.kind == store.ForwardRemote {
+			listenLabel = "远端回环监听地址"
+			listenTip = "在 SSH 服务端打开回环监听端口并转发回本机目标"
+			targetLabel = "本机目标主机:端口"
+		}
+		ui.Field(c, listenLabel, func() {
+			if ui.TextInput(c.Key("forward-listen"), &p.listen).Placeholder("127.0.0.1:0（0 自动分配）").Tooltip(listenTip).Submitted() {
 				a.saveForwardRule(p)
 			}
 		})
 		if p.kind != store.ForwardDynamic {
-			ui.Field(c, "目标主机:端口", func() {
+			ui.Field(c, targetLabel, func() {
 				if ui.TextInput(c.Key("forward-target"), &p.target).Placeholder("主机:端口").Submitted() {
 					a.saveForwardRule(p)
 				}
 			})
 		}
-		if p.err != "" {
-			ui.Text(c, p.err).TextColor(colDanger)
-		}
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if glowPrimaryButton(c, "保存规则", 5, 12).Clicked() {
 				a.saveForwardRule(p)
-			}
-			if subtleButton(c, "关闭", 5, 12).Clicked() {
-				p.open = false
 			}
 		})
 	})

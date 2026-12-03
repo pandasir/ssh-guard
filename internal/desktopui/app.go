@@ -2,18 +2,25 @@ package desktopui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/privatefile"
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
@@ -83,6 +90,7 @@ type App struct {
 	theme          *ui.Theme
 	uiMu           sync.Mutex // synchronizes headless ui.NewTester frames with background goroutines when win == nil
 	shutdownOnce   sync.Once
+	teardownWG     sync.WaitGroup
 
 	// Vault / Unlock UI state
 	initialized   bool
@@ -116,6 +124,7 @@ type App struct {
 	jumpPool        *sshproxy.JumpPool
 	deleteAsk       bool
 	deleteTarget    *store.Host
+	closeAllAsk     bool
 
 	// Multi-tab Ghostty terminal workspace
 	tabs          []*SessionTab
@@ -250,13 +259,14 @@ func NewApp(opts Options) (*App, error) {
 	}
 	app.loadTerminalFn = func() error {
 		if err := EnsurePortableRuntime(); err != nil {
-			return fmt.Errorf("准备便携 Ghostty 运行库失败: %w", err)
+			return fmt.Errorf("准备运行库失败: %w", err)
 		}
 		if err := terminal.Load(); err != nil {
-			return fmt.Errorf("load libghostty-vt: %w", err)
+			return fmt.Errorf("加载终端组件失败: %w", err)
 		}
 		return nil
 	}
+	app.loadUIPrefs()
 	return app, nil
 }
 
@@ -319,6 +329,10 @@ func (a *App) runUI(fn func()) {
 	fn()
 }
 
+func (a *App) isDarwin() bool {
+	return a.platform == "darwin" || strings.HasPrefix(a.platform, "darwin/")
+}
+
 func (a *App) pushToast(title, desc, kind string) {
 	a.pendingToasts = append(a.pendingToasts, ui.Toast{
 		Title:       title,
@@ -350,11 +364,14 @@ func (a *App) LockVault(reason string) {
 	a.closeSSHKeyEditor()
 	a.closeGuardRules()
 	a.closeSnippetPanel()
+	a.splitPicker = splitPickerState{}
 	a.closeAllTabs()
+	a.awaitTeardowns(10 * time.Second)
 	if a.jumpPool != nil {
 		a.jumpPool.DrainAll()
 	}
 	a.stopReplay()
+	a.pendingToasts = nil
 	if a.vault != nil {
 		a.vault.Lock()
 	}
@@ -372,6 +389,7 @@ func (a *App) LockVault(reason string) {
 	a.hostModal.clearSecrets()
 	a.deleteAsk = false
 	a.deleteTarget = nil
+	a.closeAllAsk = false
 	a.auditOpen = false
 	a.auditLogs = nil
 	a.recordingsOpen = false
@@ -436,6 +454,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.closeGuardRules()
 		a.closeSnippetPanel()
 		a.closeAllTabs()
+		a.awaitTeardowns(10 * time.Second)
 		if a.jumpPool != nil {
 			a.jumpPool.DrainAll()
 		}
@@ -522,6 +541,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderHostImport(c)
 	a.renderSSHKeyEditor(c)
 	a.renderDeleteHostDialog(c)
+	a.renderCloseAllTabsDialog(c)
 	a.renderTofuModal(c)
 	a.renderSSHAuthPrompt(c)
 	a.renderGuardConfirmation(c)
@@ -540,6 +560,9 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) closeSiblingModals() {
+	a.closeTerminalFind()
+	a.closeSnippetPanel()
+	a.splitPicker = splitPickerState{}
 	a.closeGuardRules()
 	a.hostOpen = false
 	a.hostModal.clearSecrets()
@@ -551,9 +574,16 @@ func (a *App) closeSiblingModals() {
 	a.forwardPanel = nil
 	a.deleteAsk = false
 	a.deleteTarget = nil
+	a.closeAllAsk = false
 	a.auditOpen = false
+	a.auditLogs = nil
+	a.closeAuditExport()
 	a.recordingsOpen = false
+	a.recordings = nil
 	a.recordingCleanup = nil
+	a.closeRecordingExport()
+	a.recordingRetention = nil
+	a.stopReplay()
 	a.aboutOpen = false
 }
 
@@ -563,6 +593,74 @@ func (a *App) toggleSidebar() {
 	}
 	a.touchActivity()
 	a.sidebarHidden = !a.sidebarHidden
+	a.saveUIPrefs()
+}
+
+type uiPrefs struct {
+	TermFontSize  float32 `json:"term_font_size"`
+	SidebarHidden bool    `json:"sidebar_hidden"`
+}
+
+var uiPrefsTmpSeq atomic.Uint64
+
+func (a *App) uiPrefsPath() string {
+	return filepath.Join(a.dataDir, "ui_prefs.json")
+}
+
+func (a *App) loadUIPrefs() {
+	a.termFontSize = DefaultTerminalFontSize
+	a.sidebarHidden = false
+	f, err := privatefile.OpenRegular(a.uiPrefsPath())
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return
+	}
+	var prefs uiPrefs
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return
+	}
+	a.sidebarHidden = prefs.SidebarHidden
+	size := prefs.TermFontSize
+	if size > 0 && !math.IsNaN(float64(size)) && !math.IsInf(float64(size), 0) {
+		if size < MinTerminalFontSize {
+			size = MinTerminalFontSize
+		} else if size > MaxTerminalFontSize {
+			size = MaxTerminalFontSize
+		}
+		a.termFontSize = size
+	}
+}
+
+func (a *App) saveUIPrefs() {
+	if a.dataDir == "" {
+		return
+	}
+	_ = os.MkdirAll(a.dataDir, 0o700)
+	payload, err := json.Marshal(uiPrefs{
+		TermFontSize:  a.terminalFontSize(),
+		SidebarHidden: a.sidebarHidden,
+	})
+	if err != nil {
+		return
+	}
+	tmpPath := filepath.Join(a.dataDir, fmt.Sprintf("ui_prefs.%d.tmp", uiPrefsTmpSeq.Add(1)))
+	f, err := privatefile.Create(tmpPath, false)
+	if err != nil {
+		return
+	}
+	_, writeErr := f.Write(payload)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := privatefile.Publish(tmpPath, a.uiPrefsPath(), true); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func (a *App) loadHosts() error {
@@ -603,20 +701,23 @@ func openPathInOS(dir string) error {
 	}
 }
 
-func (a *App) pickPrivateKeyNative() (string, error) {
-	defaultDir := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		sshDir := filepath.Join(home, ".ssh")
-		if info, err := os.Stat(sshDir); err == nil && info.IsDir() {
-			defaultDir = sshDir
-		} else {
-			defaultDir = home
-		}
+func defaultSSHDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
 	}
+	sshDir := filepath.Join(home, ".ssh")
+	if info, err := os.Stat(sshDir); err == nil && info.IsDir() {
+		return sshDir
+	}
+	return home
+}
+
+func (a *App) pickPrivateKeyNative() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:          a.win,
 		Title:           "选择 SSH 私钥文件 (如 id_ed25519 / id_rsa / *.pem)",
-		DefaultPath:     defaultDir,
+		DefaultPath:     defaultSSHDir(),
 		ShowHiddenFiles: true,
 	})
 	if err != nil {
@@ -629,7 +730,12 @@ func (a *App) pickPrivateKeyNative() (string, error) {
 }
 
 func (a *App) pickCertificateNative() (string, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择 OpenSSH 用户证书文件", ShowHiddenFiles: true})
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:          a.win,
+		Title:           "选择 OpenSSH 用户证书文件",
+		DefaultPath:     defaultSSHDir(),
+		ShowHiddenFiles: true,
+	})
 	if err != nil {
 		return "", err
 	}

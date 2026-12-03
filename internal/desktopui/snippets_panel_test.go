@@ -144,3 +144,68 @@ func TestSnippetWorkspaceAppliesOnlyToItsPane(t *testing.T) {
 		t.Fatal("late confirmation survived the vault lock")
 	}
 }
+
+func TestSnippetPalettePreviewKeyboardAndEmptyStates(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	tester := ui.NewTester(app.View, 1100, 740)
+
+	// Empty library distinguishes empty state from no-match state.
+	app.openSnippetPanel()
+	tester.Frame()
+	if !tester.HasText("暂无命令片段，点击右上角「新建片段」添加") {
+		t.Fatalf("expected empty library message, got %v", tester.Texts())
+	}
+	if !tester.HasText("当前无已连接的 SSH 窗格，仅支持管理片段。") {
+		t.Fatalf("expected disconnected notice, got %v", tester.Texts())
+	}
+
+	// Open new snippet form and Esc returns to list without closing panel.
+	if err := tester.Click("新建片段"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("标题 *") || !tester.HasText("命令 *") {
+		t.Fatalf("expected field labels in snippet form, got %v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if app.snippets == nil || app.snippets.form != nil {
+		t.Fatal("Esc in form should return to snippet list rather than closing panel")
+	}
+
+	// Save two snippets and verify preview + Up/Down selection + search empty state.
+	id1, err := app.store.SaveSnippet(t.Context(), app.vault, store.Snippet{Title: "alpha", Scope: store.SnippetGlobal}, []byte("uname -a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := app.store.SaveSnippet(t.Context(), app.vault, store.Snippet{Title: "beta", Scope: store.SnippetGlobal}, []byte("df -h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.reloadSnippets(app.snippets)
+	tester.Frame()
+	if app.snippets.selectedID != id1 {
+		t.Fatalf("expected first snippet selected, got %d", app.snippets.selectedID)
+	}
+	if err := tester.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("uname -a") {
+		t.Fatalf("expected inline command preview uname -a, got %v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if app.snippets.selectedID != id2 || !tester.HasText("df -h") {
+		t.Fatalf("KeyDown did not advance selection and preview: selected=%d texts=%v", app.snippets.selectedID, tester.Texts())
+	}
+	if err := tester.Click("查找片段"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	tester.Type("no-such-snippet")
+	tester.Frame()
+	if !tester.HasText("没有匹配的片段") {
+		t.Fatalf("expected no-match message, got %v", tester.Texts())
+	}
+}

@@ -1,6 +1,7 @@
 package desktopui
 
 import (
+	"bytes"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -113,13 +114,25 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	doubleClick("readme.txt")
 	waitFor("text editor loaded", func() bool { return panel.editor != nil && panel.editor.revision != nil })
 	editor := panel.editor
-	if !tester.Focused("文件内容") || app.terminalShouldAutoFocus(pane) || !tester.HasText("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。") {
-		t.Fatal("editor focus or permission acknowledgement missing")
+	if !tester.Focused("文件内容") || app.terminalShouldAutoFocus(pane) || !tester.HasText("保存并替换") {
+		t.Fatal("editor focus or save button missing")
 	}
 	app.uiMu.Lock()
 	editor.content.Set("new fixture content")
 	app.uiMu.Unlock()
 	tester.Frame()
+	if !tester.HasText("● 未保存") {
+		t.Fatalf("expected dirty indicator after edit: %v", tester.Texts())
+	}
+	// Explicit close when dirty prompts for confirmation instead of silently discarding.
+	click("关闭编辑器")
+	if panel.editor == nil || !tester.HasText("有未保存修改，确认放弃吗？") {
+		t.Fatalf("expected discard confirmation bar on dirty close: %v", tester.Texts())
+	}
+	click("继续编辑")
+	if panel.editor == nil || editor.confirmDiscard {
+		t.Fatal("继续编辑 should retain editor and clear discard prompt")
+	}
 	click("保存并替换")
 	waitFor("editor saved and released", func() bool { return panel.editor == nil && !panel.busy })
 	if data, err := os.ReadFile(target); err != nil || string(data) != "new fixture content" || editor.content.Len() != 0 {
@@ -127,6 +140,27 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	}
 	doubleClick("readme.txt")
 	waitFor("editor reopened", func() bool { return panel.editor != nil && panel.editor.revision != nil })
+	editor = panel.editor
+	// Conflict triggers needsReopen and offers inline "重新加载".
+	if err := os.WriteFile(target, []byte("externally modified"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.uiMu.Lock()
+	editor.content.Set("local conflicting edit")
+	app.uiMu.Unlock()
+	tester.Frame()
+	click("保存并替换")
+	waitFor("remote conflict surfaced", func() bool { return panel.editor != nil && panel.editor.needsReopen })
+	if !tester.HasText("重新加载") {
+		t.Fatalf("expected 重新加载 button on remote conflict: %v", tester.Texts())
+	}
+	click("重新加载")
+	waitFor("reloaded remote content", func() bool { return panel.editor != nil && panel.editor.revision != nil && !panel.editor.loading })
+	var buf bytes.Buffer
+	_, _ = panel.editor.content.WriteTo(&buf)
+	if buf.String() != "externally modified" {
+		t.Fatalf("reloaded content = %q, want externally modified", buf.String())
+	}
 	editor = panel.editor
 	app.uiMu.Lock()
 	app.addWorkspaceTab(&SessionTab{id: 300, kind: tabKindLocal, title: "local"})

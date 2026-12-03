@@ -165,12 +165,7 @@ func (a *App) renderHostLabels(c *ui.Context) {
 	ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 440)
 		panel.MaxHeight(560)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "分组和标签").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				d.open = false
-			}
-		})
+		modalHeader(c, "分组和标签", func() { d.open = false })
 		previous := d.kind
 		ui.RadioGroup(c, func() {
 			ui.Radio(c, &d.kind, store.GroupLabel, "分组")
@@ -231,9 +226,7 @@ func (a *App) renderHostLabels(c *ui.Context) {
 				a.saveHostLabel()
 			}
 		})
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			label := "新增"
 			if d.editing != 0 {

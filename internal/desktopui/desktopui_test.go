@@ -360,8 +360,8 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 	if tab.kind != tabKindLocal || tab.host.ID != 0 || tab.conn != nil || tab.term == nil {
 		t.Fatalf("unexpected local tab shape: kind=%v host=%+v conn=%v term=%v", tab.kind, tab.host, tab.conn, tab.term != nil)
 	}
-	if tab.displayName() != "本地终端 #1" || tab.status != "connected" || tab.localGen != 1 {
-		t.Fatalf("unexpected local tab state: name=%q status=%q gen=%d", tab.displayName(), tab.status, tab.localGen)
+	if tab.displayName() != "本地终端" || tab.status != "connected" || tab.localGen != 1 || tab.statusText != "已就绪" {
+		t.Fatalf("unexpected local tab state: name=%q status=%q statusText=%q gen=%d", tab.displayName(), tab.status, tab.statusText, tab.localGen)
 	}
 	if !tt.HasText("+ 终端") {
 		t.Fatalf("expected tab-bar + 终端 action, got %q", tt.Texts())
@@ -388,11 +388,11 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 		t.Fatalf("local terminal created recordings: before=%d after=%d", len(recordingsBefore), len(recordingsAfter))
 	}
 
-	// Dynamic OSC title updates status bar and strips control characters.
+	// Dynamic OSC title updates status bar and strips control characters without duplicating tab label.
 	app.uiMu.Lock()
 	app.localTerminalTitleChanged(tab.id, tab.localGen, sanitizeTerminalTitle("~/www/ssh-guard\n\x07"))
 	app.uiMu.Unlock()
-	if tab.statusText != "本地终端 #1 · ~/www/ssh-guard" {
+	if tab.statusText != "~/www/ssh-guard" {
 		t.Fatalf("unexpected title statusText: %q", tab.statusText)
 	}
 
@@ -408,7 +408,7 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 	app.uiMu.Lock()
 	app.localTerminalExited(tab.id, tab.localGen, 7)
 	app.uiMu.Unlock()
-	if tab.status != "idle" || !strings.Contains(tab.statusText, "本地终端 #1") || !strings.Contains(tab.statusText, "退出码 7") {
+	if tab.status != "idle" || tab.statusText != "本地会话已结束 (退出码 7)" {
 		t.Fatalf("unexpected exited tab state: status=%q text=%q", tab.status, tab.statusText)
 	}
 	app.uiMu.Lock()
@@ -424,7 +424,7 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 		t.Fatalf("click restart local terminal: %v", err)
 	}
 	tt.Frame()
-	if tab.status != "connected" || tab.localGen != 2 || tab.term == nil || tab.term == oldTerm || tab.statusText != "本地终端 #1" {
+	if tab.status != "connected" || tab.localGen != 2 || tab.term == nil || tab.term == oldTerm || tab.statusText != "已就绪" {
 		t.Fatalf("restart did not replace local shell cleanly: status=%q gen=%d statusText=%q", tab.status, tab.localGen, tab.statusText)
 	}
 	select {
@@ -445,7 +445,7 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 	if len(app.tabs) != 3 {
 		t.Fatalf("expected three local tabs, got %d", len(app.tabs))
 	}
-	if app.tabs[0].displayName() != "本地终端 #1" || app.tabs[1].displayName() != "本地终端 #2" || app.tabs[2].displayName() != "本地终端 #3" {
+	if app.tabs[0].displayName() != "本地终端" || app.tabs[1].displayName() != "本地终端 #2" || app.tabs[2].displayName() != "本地终端 #3" {
 		t.Fatalf("unexpected local tab labels: %q, %q, %q", app.tabs[0].displayName(), app.tabs[1].displayName(), app.tabs[2].displayName())
 	}
 
@@ -472,12 +472,12 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 		t.Fatalf("expected all local tabs closed, got %d", len(app.tabs))
 	}
 
-	// Opening again after closing all local tabs resets numbering back to #1.
+	// Opening again after closing all local tabs resets naming back to "本地终端".
 	app.uiMu.Lock()
 	app.openLocalTerminal()
 	app.uiMu.Unlock()
-	if len(app.tabs) != 1 || app.tabs[0].displayName() != "本地终端 #1" {
-		t.Fatalf("expected reset to 本地终端 #1 after closing all, got count=%d name=%q", len(app.tabs), app.tabs[0].displayName())
+	if len(app.tabs) != 1 || app.tabs[0].displayName() != "本地终端" {
+		t.Fatalf("expected reset to 本地终端 after closing all, got count=%d name=%q", len(app.tabs), app.tabs[0].displayName())
 	}
 	lockedTerm := app.tabs[0].term
 	app.uiMu.Lock()
@@ -611,7 +611,7 @@ func TestLocalAndSSHTabsCoexistAcrossResizeAndVaultLock(t *testing.T) {
 	if len(app.tabs) != 2 {
 		t.Fatalf("expected two local tabs, got %d", len(app.tabs))
 	}
-	if !tt.HasText("本地终端 #1") || !tt.HasText("本地终端 #2") {
+	if !tt.HasText("本地终端") || !tt.HasText("本地终端 #2") {
 		t.Fatalf("expected two local tab labels, got %q", tt.Texts())
 	}
 
@@ -1549,7 +1549,7 @@ func TestBuildAppMenu(t *testing.T) {
 	// 1. macOS menu layout
 	macMenu := app.buildAppMenu("darwin")
 	macTop := macMenu.Items()
-	wantMacTop := []string{"SSH-Guard", "会话", "编辑", "终端", "视图", "安全", "窗口", "帮助"}
+	wantMacTop := []string{"SSH-Guard", "会话", "编辑", "终端", "视图", "安全", "窗口"}
 	if len(macTop) != len(wantMacTop) {
 		t.Fatalf("expected %d macOS top menus, got %d", len(wantMacTop), len(macTop))
 	}
@@ -1558,17 +1558,17 @@ func TestBuildAppMenu(t *testing.T) {
 			t.Fatalf("macOS top menu[%d]: expected %q, got %q", i, want, macTop[i].Label)
 		}
 	}
-	if macMenu.ItemByID(menuIDAppAbout) == nil || macMenu.ItemByID(menuIDHelpAbout) == nil {
-		t.Fatal("expected About items on macOS menu")
+	if macMenu.ItemByID(menuIDAppAbout) == nil || macMenu.ItemByID(menuIDHelpAbout) != nil {
+		t.Fatal("expected About only in macOS app menu, not duplicate Help menu")
 	}
-	if macMenu.ItemByID(menuIDAppCheckUpdates) == nil || macMenu.ItemByID(menuIDHelpCheckUpdates) == nil {
-		t.Fatal("expected Check for Updates items on macOS menu")
+	if macMenu.ItemByID(menuIDAppCheckUpdates) == nil || macMenu.ItemByID(menuIDHelpCheckUpdates) != nil {
+		t.Fatal("expected Check for Updates only in macOS app menu, not duplicate Help menu")
 	}
-	if got := macMenu.ItemByID(menuIDAppCheckUpdates).Label; got != "检查更新..." {
-		t.Fatalf("expected macOS app menu check updates label 检查更新..., got %q", got)
+	if got := macMenu.ItemByID(menuIDAppCheckUpdates).Label; got != "检查更新…" {
+		t.Fatalf("expected macOS app menu check updates label 检查更新…, got %q", got)
 	}
-	if macMenu.ItemByID(menuIDAppCheckUpdates).Accelerator != "" || macMenu.ItemByID(menuIDHelpCheckUpdates).Accelerator != "" {
-		t.Fatal("expected Check for Updates items to have no keyboard accelerator")
+	if macMenu.ItemByID(menuIDAppCheckUpdates).Accelerator != "" {
+		t.Fatal("expected Check for Updates item to have no keyboard accelerator")
 	}
 	// Verify Check for Updates appears immediately below About in macOS app menu.
 	if len(macTop[0].Submenu) < 2 || macTop[0].Submenu[0].ID != menuIDAppAbout || macTop[0].Submenu[1].ID != menuIDAppCheckUpdates {
@@ -1580,13 +1580,22 @@ func TestBuildAppMenu(t *testing.T) {
 	if got := macMenu.ItemByID(menuIDNewLocal).Accelerator; got != "Cmd+T" {
 		t.Fatalf("expected macOS new local accelerator Cmd+T, got %q", got)
 	}
+	for _, wantID := range []string{
+		menuIDQuickJump, menuIDCloseTab, menuIDCloseWorkspaceTab,
+		menuIDSplitRight, menuIDSplitDown, menuIDPrevPane, menuIDNextPane,
+		menuIDForwardPanel, menuIDSFTPDrawer, menuIDPrevTab, menuIDNextTab,
+	} {
+		if macMenu.ItemByID(wantID) == nil {
+			t.Fatalf("expected macOS menu item %q", wantID)
+		}
+	}
 
 	// 2. Windows menu layout & conflict-free accelerators
 	winMenu := app.buildAppMenu("windows")
 	winTop := winMenu.Items()
 	wantWinTop := []string{"会话", "编辑", "终端", "视图", "安全", "帮助"}
 	if len(winTop) != len(wantWinTop) {
-		t.Fatalf("expected %d Windows top menus, got %d", len(wantWinTop), len(winTop))
+		t.Fatalf("expected %d Windows top menus, got %d", len(wantWinTop), len(macTop))
 	}
 	for i, want := range wantWinTop {
 		if winTop[i].Label != want {
@@ -1603,8 +1612,8 @@ func TestBuildAppMenu(t *testing.T) {
 		t.Fatal("did not expect macOS app menu Check for Updates item on Windows")
 	}
 	winHelp := winTop[len(winTop)-1].Submenu
-	if len(winHelp) < 2 || winHelp[0].ID != menuIDHelpAbout || winHelp[1].ID != menuIDHelpCheckUpdates || winHelp[1].Label != "检查更新..." {
-		t.Fatalf("expected %s (检查更新...) immediately below %s in Windows Help menu", menuIDHelpCheckUpdates, menuIDHelpAbout)
+	if len(winHelp) < 2 || winHelp[0].ID != menuIDHelpAbout || winHelp[1].ID != menuIDHelpCheckUpdates || winHelp[1].Label != "检查更新…" {
+		t.Fatalf("expected %s (检查更新…) immediately below %s in Windows Help menu", menuIDHelpCheckUpdates, menuIDHelpAbout)
 	}
 	if winHelp[1].Accelerator != "" {
 		t.Fatalf("expected Windows Check for Updates item to have no accelerator, got %q", winHelp[1].Accelerator)
@@ -1697,17 +1706,35 @@ func TestAppMenuStateSync(t *testing.T) {
 		t.Fatal("expected sidebar menu item checked by default")
 	}
 
-	// 3. Connected tab: tab close & clear enabled, reconnect still disabled.
-	app.tabs = append(app.tabs, &SessionTab{id: 1, kind: tabKindSSH, status: "connected"})
-	app.activeTab = 0
+	// 3. Connected tab: tab close & clear & operational actions enabled, reconnect disabled.
+	sshHost := store.Host{ID: 1, Name: "prod-web", Address: "10.0.0.10", Port: 22, Username: "ops"}
+	app.addWorkspaceTab(&SessionTab{id: 1, kind: tabKindSSH, host: sshHost, status: "connected"})
 	if !app.syncAppMenu() {
 		t.Fatal("expected syncAppMenu to update after adding connected tab")
 	}
 	assertEnabled("connected-tab", menuIDCloseTab, true)
+	assertEnabled("connected-tab", menuIDCloseWorkspaceTab, true)
 	assertEnabled("connected-tab", menuIDCloseAllTabs, true)
 	assertEnabled("connected-tab", menuIDClearScreen, true)
 	assertEnabled("connected-tab", menuIDClearScrollback, true)
+	assertEnabled("connected-tab", menuIDSplitRight, true)
+	assertEnabled("connected-tab", menuIDSplitDown, true)
+	assertEnabled("connected-tab", menuIDForwardPanel, true)
+	assertEnabled("connected-tab", menuIDSFTPDrawer, true)
 	assertEnabled("connected-tab", menuIDReconnect, false)
+
+	// 3b. Blocking modal disables terminal-mutating menu items.
+	app.aboutOpen = true
+	if !app.syncAppMenu() {
+		t.Fatal("expected syncAppMenu to update when blocking modal opens")
+	}
+	assertEnabled("blocking-modal", menuIDClearScreen, false)
+	assertEnabled("blocking-modal", menuIDClearScrollback, false)
+	assertEnabled("blocking-modal", menuIDSplitRight, false)
+	assertEnabled("blocking-modal", menuIDForwardPanel, false)
+	assertEnabled("blocking-modal", menuIDSFTPDrawer, false)
+	app.aboutOpen = false
+	app.syncAppMenu()
 
 	// 4. Disconnected / error tab: reconnect enabled.
 	app.tabs[0].status = "error"
@@ -1766,4 +1793,124 @@ func TestAppMenuStateSync(t *testing.T) {
 	waitForCondition(t, 2*time.Second, "menu-triggered check completion", func() bool {
 		return backend.checkCalls.Load() == 1
 	})
+}
+
+func TestUIPrefsPersistenceAndFallback(t *testing.T) {
+	dataDir := t.TempDir()
+	app, err := NewApp(Options{DataDir: dataDir, SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if app.terminalFontSize() != DefaultTerminalFontSize || app.sidebarHidden {
+		t.Fatalf("expected default prefs on missing file, got font=%v sidebarHidden=%v", app.terminalFontSize(), app.sidebarHidden)
+	}
+	app.unlockPass = "MasterPass!2026"
+	app.unlockConfirm = "MasterPass!2026"
+	app.submitUnlock()
+	app.zoomTerminalFont(4) // 18pt
+	app.toggleSidebar()
+	app.Shutdown()
+
+	app2, err := NewApp(Options{DataDir: dataDir, SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp reload: %v", err)
+	}
+	defer app2.Shutdown()
+	if app2.terminalFontSize() != 18 || !app2.sidebarHidden {
+		t.Fatalf("expected persisted prefs (18, true), got (%v, %v)", app2.terminalFontSize(), app2.sidebarHidden)
+	}
+
+	// Corrupted JSON falls back safely to defaults.
+	if err := os.WriteFile(filepath.Join(dataDir, "ui_prefs.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("write corrupt prefs: %v", err)
+	}
+	app3, err := NewApp(Options{DataDir: dataDir, SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp corrupt fallback: %v", err)
+	}
+	defer app3.Shutdown()
+	if app3.terminalFontSize() != DefaultTerminalFontSize || app3.sidebarHidden {
+		t.Fatalf("expected default fallback on corrupt prefs, got (%v, %v)", app3.terminalFontSize(), app3.sidebarHidden)
+	}
+}
+
+func TestCloseAllTabsRequiresConfirmation(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.tabs = []*SessionTab{
+		{id: 1, kind: tabKindSSH, status: "connected"},
+		{id: 2, kind: tabKindLocal, status: "connected"},
+	}
+	menu := app.buildAppMenu("darwin")
+	it := menu.ItemByID(menuIDCloseAllTabs)
+	if it == nil || it.Click == nil {
+		t.Fatal("missing close-all-tabs menu item")
+	}
+	it.Click(it, nil)
+	if !app.closeAllAsk || len(app.tabs) != 2 {
+		t.Fatalf("expected confirmation prompt before closing tabs: ask=%v tabs=%d", app.closeAllAsk, len(app.tabs))
+	}
+	tester := ui.NewTester(app.View, 1000, 700)
+	tester.Frame()
+	if !tester.HasText("关闭所有会话？") {
+		t.Fatalf("expected confirmation dialog text, got %v", tester.Texts())
+	}
+	if err := tester.Click("确认关闭"); err != nil {
+		t.Fatalf("click confirm close all: %v", err)
+	}
+	tester.Frame()
+	if app.closeAllAsk || len(app.tabs) != 0 {
+		t.Fatalf("expected all tabs closed after confirmation: ask=%v tabs=%d", app.closeAllAsk, len(app.tabs))
+	}
+}
+
+func TestAntiBloatWorkspaceAndFilterReset(t *testing.T) {
+	app, err := NewApp(Options{DataDir: t.TempDir(), SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer app.Shutdown()
+
+	app.unlockPass = "MasterPass!2026"
+	app.unlockConfirm = "MasterPass!2026"
+	app.submitUnlock()
+	if !app.unlocked {
+		t.Fatalf("unlock failed: %s", app.unlockErr)
+	}
+	app.LockVault("")
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	tt.Frame()
+	if !tt.HasText("主密码") || tt.HasText("主密码 (Master Password)") || tt.HasText("主密码仅在内存中用于解密本地凭据，绝不写入磁盘。") {
+		t.Fatalf("expected initialized unlock screen to trim redundant copy, got %q", tt.Texts())
+	}
+
+	app.unlockPass = "MasterPass!2026"
+	app.submitUnlock()
+	if !app.unlocked {
+		t.Fatalf("re-unlock failed: %s", app.unlockErr)
+	}
+	tt.Frame()
+	if tt.HasText("命令片段") {
+		t.Fatalf("expected workspace-snippets button hidden when active tab is nil, got %q", tt.Texts())
+	}
+
+	app.hostQuery = "nonexistent-host"
+	app.bastionFilter = 1
+	tt.Frame()
+	if !tt.HasText("未找到匹配的主机") || !tt.HasText("重置筛选") {
+		t.Fatalf("expected empty-filter state with 重置筛选 action, got %q", tt.Texts())
+	}
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatalf("click 重置筛选: %v", err)
+	}
+	tt.Frame()
+	if app.hostQuery != "" || app.bastionFilter != 0 {
+		t.Fatalf("expected 重置筛选 to clear filters, got query=%q bastion=%d", app.hostQuery, app.bastionFilter)
+	}
+
+	app.openAddHostModal()
+	tt.Frame()
+	if !tt.HasText("保存") || tt.HasText("加密并保存") {
+		t.Fatalf("expected host modal primary button label 保存, got %q", tt.Texts())
+	}
 }

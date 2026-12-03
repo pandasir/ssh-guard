@@ -42,19 +42,19 @@ func (a *App) renderWorkspace(c *ui.Context) {
 	}
 	if a.canFindTerminal(active) {
 		mod := ui.Ctrl
-		if a.platform == "darwin" {
+		if a.isDarwin() {
 			mod = ui.Super
 		}
 		c.OnWindowShortcut(mod, ui.KeyF, a.openTerminalFind)
 	}
 	if a.unlocked && !a.hasOtherBlockingModal(active) {
 		mod := ui.Ctrl | ui.Shift
-		if a.platform == "darwin" {
+		if a.isDarwin() {
 			mod = ui.Super | ui.Shift
 		}
 		c.OnWindowShortcut(mod, ui.KeyP, a.openSnippetPanel)
 		if a.canSplitActiveSSH() {
-			if a.platform == "darwin" {
+			if a.isDarwin() {
 				c.OnWindowShortcut(ui.Super, ui.KeyD, func() {
 					if cur := a.activeSessionTab(); cur != nil {
 						a.splitTerminalPane(cur, cur.host.ID, false)
@@ -80,11 +80,32 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		}
 		if active != nil && active.workspace != nil && active.workspace.root.count() >= 2 {
 			cycleMod := ui.Ctrl | ui.Alt
-			if a.platform == "darwin" {
+			if a.isDarwin() {
 				cycleMod = ui.Super | ui.Alt
 			}
 			c.OnWindowShortcut(cycleMod, ui.KeyLeft, func() { a.cycleWorkspacePane(-1) })
 			c.OnWindowShortcut(cycleMod, ui.KeyRight, func() { a.cycleWorkspacePane(1) })
+		}
+		if len(a.tabs) > 0 {
+			if a.isDarwin() {
+				c.OnWindowShortcut(ui.Super, ui.KeyW, a.closeActivePane)
+				c.OnWindowShortcut(ui.Super|ui.Shift, ui.KeyW, a.closeActiveTab)
+				for idx, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9} {
+					targetIdx := idx
+					c.OnWindowShortcut(ui.Super, key, func() { a.switchWorkspaceTabByIndex(targetIdx) })
+				}
+				c.OnWindowShortcut(ui.Super|ui.Shift, ui.KeyBracketLeft, func() { a.cycleWorkspaceTab(-1) })
+				c.OnWindowShortcut(ui.Super|ui.Shift, ui.KeyBracketRight, func() { a.cycleWorkspaceTab(1) })
+			} else {
+				c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyW, a.closeActivePane)
+				c.OnWindowShortcut(ui.Ctrl|ui.Alt|ui.Shift, ui.KeyW, a.closeActiveTab)
+				for idx, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9} {
+					targetIdx := idx
+					c.OnWindowShortcut(ui.Ctrl|ui.Alt, key, func() { a.switchWorkspaceTabByIndex(targetIdx) })
+				}
+				c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyPageUp, func() { a.cycleWorkspaceTab(-1) })
+				c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyPageDown, func() { a.cycleWorkspaceTab(1) })
+			}
 		}
 	}
 
@@ -109,8 +130,10 @@ func (a *App) renderWorkspace(c *ui.Context) {
 
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					a.renderSplitMenu(c, active)
-					if subtleButton(c.Key("workspace-snippets"), "命令片段", 5, 8).Clicked() {
-						a.openSnippetPanel()
+					if active != nil {
+						if subtleButton(c.Key("workspace-snippets"), "命令片段", 5, 8).Clicked() {
+							a.openSnippetPanel()
+						}
 					}
 					if active != nil && active.hardwareWaiting && active.status == "connecting" {
 						if subtleButton(c, "取消硬件签名", 5, 10).Clicked() {
@@ -311,10 +334,10 @@ func (a *App) hasBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
-	if a.hostOpen || a.quickJump.open || a.routeDiag != nil || a.deleteAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
-	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil {
+	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil {
 		return true
 	}
 	if active != nil && active.authPrompt != nil {

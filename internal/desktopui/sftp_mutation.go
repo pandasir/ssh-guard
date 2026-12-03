@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"ssh-guard/internal/sshproxy"
 
@@ -127,20 +128,34 @@ func (a *App) renderRemoteMutation(c *ui.Context, tab *SessionTab, panel *remote
 	}
 	dialog := ui.DialogBase(c, &m.open, func(backdrop, body ui.Element) {
 		styleModalPanel(backdrop, body, 520)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				panel.mutation = nil
-			}
+		modalHeader(c, title, func() { panel.mutation = nil })
+		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(colInputBg).Border(1, colBorder).
+			Tooltip("SFTP v3 无法保证远程路径在两次请求之间保持不变。").Children(func() {
+			ui.Text(c, tab.host.Name+":"+m.path).FontSize(12).TextColor(colAccentText)
 		})
-		ui.Text(c, tab.host.Name+" · "+formatHostEndpoint(tab.host)).TextColor(colTextMuted)
-		ui.Text(c, m.path).TextColor(colTextPrimary)
 		if m.chmod {
-			ui.Text(c, "当前权限 "+formatSFTPMode(m.entry.Mode())).TextColor(colTextMuted)
-			ui.Field(c, "新权限（八进制）", func() {
-				if ui.TextInput(c.Key("sftp-mode"), &m.mode).Placeholder("640").AutoFocus().Submitted() {
-					a.confirmRemoteMutation(tab, panel, m)
+			ui.Text(c, "当前权限 "+formatSFTPMode(m.entry.Mode())).FontSize(12).TextColor(colTextMuted)
+			ui.Row(c).Gap(10).AlignItems(ui.End).Children(func() {
+				ui.Box(c).Grow(1).Children(func() {
+					ui.Field(c, "新权限（八进制）", func() {
+						inp := ui.TextInput(c.Key("sftp-mode"), &m.mode).Placeholder("640").AutoFocus()
+						if inp.Changed() {
+							m.err = ""
+						}
+						if inp.Submitted() {
+							a.confirmRemoteMutation(tab, panel, m)
+						}
+					})
+				})
+				previewText := "无效权限"
+				previewColor := colTextDim
+				if parsed, err := sshproxy.ParseSFTPMode(m.mode); err == nil {
+					previewText = strings.TrimPrefix(parsed.Perm().String(), "-")
+					previewColor = colAccentText
 				}
+				ui.Box(c).Padding(7, 10).Radius(6).Background(colInputBg).Border(1, colBorder).Children(func() {
+					ui.Text(c, previewText).FontSize(12).Bold().TextColor(previewColor).SingleLine()
+				})
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "常用预设：").FontSize(11.5).TextColor(colTextDim)
@@ -152,27 +167,27 @@ func (a *App) renderRemoteMutation(c *ui.Context, tab *SessionTab, panel *remote
 					}
 					if btn.Clicked() {
 						m.mode = p
+						m.err = ""
 					}
 				}
 			})
 			if m.entry.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
-				ui.Text(c, "提交后会清除现有的特殊权限位。").TextColor(colWarn)
+				ui.Text(c, "提交后会清除现有的特殊权限位。").FontSize(12).TextColor(colWarn)
 			}
+		} else {
+			ui.Text(c, "此操作将永久删除远程文件，不可撤销。").FontSize(12).TextColor(colWarn)
 		}
-		ui.Text(c, "SFTP v3 无法保证远程路径在两次请求之间保持不变。").FontSize(11).TextColor(colTextMuted)
-		if m.err != "" {
-			ui.Text(c, m.err).TextColor(colDanger)
-		}
+		errorBanner(c, m.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 12).Clicked() {
 				panel.mutation = nil
 			}
 			if m.chmod {
-				if glowPrimaryButton(c, confirm, 6, 15).Clicked() {
+				if glowPrimaryButton(c, confirm, 6, 15).Tooltip("SFTP v3 无法保证远程路径在两次请求之间保持不变。").Clicked() {
 					a.confirmRemoteMutation(tab, panel, m)
 				}
 			} else {
-				if dangerActionButton(c, confirm, 6, 15).Clicked() {
+				if dangerActionButton(c, confirm, 6, 15).Tooltip("SFTP v3 无法保证远程路径在两次请求之间保持不变。").Clicked() {
 					a.confirmRemoteMutation(tab, panel, m)
 				}
 			}

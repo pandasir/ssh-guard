@@ -343,7 +343,6 @@ func (a *App) saveHostForm() {
 	phrase := f.passphrase
 	ptySecret := f.ptySecret
 	ptyTOTP := f.ptyTOTP
-	f.clearSecrets()
 
 	if err := a.saveHostCredentials(h, f, secret, phrase); err != nil {
 		f.activeTab = 0
@@ -394,7 +393,7 @@ func (a *App) saveHostForm() {
 	}
 	a.closeHostModal()
 	_ = a.loadHosts()
-	a.pushToast("主机已加密保存", name, "info")
+	a.pushToast("主机已保存", name, "info")
 }
 
 func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, phrase string) error {
@@ -504,12 +503,7 @@ func (a *App) renderHostModal(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 560)
 		panel.MaxHeight(660)
 
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 3, 9).Clicked() {
-				a.closeHostModal()
-			}
-		})
+		modalHeader(c, title, a.closeHostModal)
 
 		// 3-tab segmented bar with configuration badges.
 		routeBadge := ""
@@ -566,7 +560,7 @@ func (a *App) renderHostModal(c *ui.Context) {
 			}
 		})
 
-		ui.Scroll(c.Key("host-form-scroll")).Shrink(1).Gap(10).Children(func() {
+		ui.Scroll(c.Key(fmt.Sprintf("host-form-scroll-%d", f.activeTab))).Shrink(1).Gap(10).Children(func() {
 			switch f.activeTab {
 			case 0:
 				a.renderHostModalConnectionTab(c, f, secretHint)
@@ -577,19 +571,13 @@ func (a *App) renderHostModal(c *ui.Context) {
 			}
 		})
 
-		if f.errMsg != "" {
-			ui.Box(c).Padding(8, 10).Radius(7).
-				Background(colDangerBg).Border(1, colDangerBorder).
-				Children(func() {
-					ui.Text(c, f.errMsg).FontSize(12).TextColor(colDanger)
-				})
-		}
+		errorBanner(c, f.errMsg)
 
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if subtleButton(c, "取消", 6, 14).Clicked() {
 				a.closeHostModal()
 			}
-			if glowPrimaryButton(c, "加密并保存", 6, 16).Clicked() {
+			if glowPrimaryButton(c, "保存", 6, 16).Clicked() {
 				a.saveHostForm()
 			}
 		})
@@ -606,22 +594,30 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 	// Card 1: Basic connection (2 clean rows: Name, then Address + Port + Username)
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(8).Children(func() {
 		ui.Field(c, "主机名称 *", func() {
-			ui.TextInput(c.Key("host-name"), &f.name).Placeholder("例如：生产-Web-01").AutoFocus()
+			if ui.TextInput(c.Key("host-name"), &f.name).Placeholder("例如：生产-Web-01").AutoFocus().Submitted() {
+				a.saveHostForm()
+			}
 		})
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Column(c).Grow(3).Children(func() {
 				ui.Field(c, "主机地址 *", func() {
-					ui.TextInput(c.Key("host-addr"), &f.address).Placeholder("10.0.0.12 或域名")
+					if ui.TextInput(c.Key("host-addr"), &f.address).Placeholder("10.0.0.12 或域名").Submitted() {
+						a.saveHostForm()
+					}
 				})
 			})
 			ui.Column(c).Width(78).Children(func() {
 				ui.Field(c, "端口", func() {
-					ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22")
+					if ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22").Submitted() {
+						a.saveHostForm()
+					}
 				})
 			})
 			ui.Column(c).Grow(2).Children(func() {
 				ui.Field(c, "用户名 *", func() {
-					ui.TextInput(c.Key("host-user"), &f.username).Placeholder("root")
+					if ui.TextInput(c.Key("host-user"), &f.username).Placeholder("root").Submitted() {
+						a.saveHostForm()
+					}
 				})
 			})
 		})
@@ -666,8 +662,10 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			ui.Text(c, "连接时按服务端提示动态输入口令或一次性验证码。").FontSize(12).TextColor(colTextMuted)
 		case store.AuthPassword:
 			ui.Field(c, "SSH 密码"+secretHint, func() {
-				ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
-					Password().Placeholder("输入登录密码（本机加密存储）")
+				if ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
+					Password().Placeholder("输入登录密码").Submitted() {
+					a.saveHostForm()
+				}
 			})
 		case store.AuthPrivateKey:
 			if len(a.sshKeys) > 0 {
@@ -700,8 +698,10 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 					ui.TextArea(c.Key(fmt.Sprintf("host-key-%d", f.secretGen)), &f.privateKey).
 						Height(84).Placeholder("粘贴 PEM / OpenSSH 私钥，或点击右上角从文件导入")
 				})
-				ui.TextInput(c.Key(fmt.Sprintf("host-pass-%d", f.secretGen)), &f.passphrase).
-					Password().Placeholder("私钥口令 Passphrase（未加密可留空）")
+				if ui.TextInput(c.Key(fmt.Sprintf("host-pass-%d", f.secretGen)), &f.passphrase).
+					Password().Placeholder("私钥口令 Passphrase（未加密可留空）").Submitted() {
+					a.saveHostForm()
+				}
 			}
 		}
 	})
@@ -758,18 +758,21 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 		})
 		if f.forwardAgent {
 			ui.Box(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-				ui.Text(c, "安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并记录 AGENT_FWD 审计日志。").
+				ui.Text(c, "安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并写入安全审计日志。").
 					FontSize(11).TextColor(colWarn)
 			})
 		}
 
 		if f.routeMode == store.RouteProxyCommand {
 			ui.Field(c, "ProxyCommand 可执行程序路径 *", func() {
-				ui.TextInput(c.Key("host-proxy-cmd-bin"), &f.proxyCmdBin).Placeholder("例如：aws、cloudflared 或 tsh")
+				if ui.TextInput(c.Key("host-proxy-cmd-bin"), &f.proxyCmdBin).Placeholder("例如：aws、cloudflared 或 tsh").Submitted() {
+					a.saveHostForm()
+				}
 			})
-			ui.Field(c, "参数数组（每行一个参数，仅允许 %h / %p / %r，禁止 sh -c）", func() {
+			ui.Field(c, "参数数组", func() {
 				ui.TextArea(c.Key("host-proxy-cmd-args"), &f.proxyCmdArgsText).Height(72).
-					Placeholder("access\nssh\n--hostname\n%h")
+					Placeholder("每行一个参数，仅允许 %h / %p / %r，禁止 sh -c\n例如：\naccess\nssh\n--hostname\n%h").
+					Tooltip("每行一个参数，仅支持 %h / %p / %r 占位符，禁止 shell 包装")
 			})
 		} else {
 			a.renderJumpChain(c, f)
@@ -788,7 +791,11 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 				}
 				ui.Row(c).Wrap().Gap(6).Children(func() {
 					for _, tmpl := range templates {
-						if subtleButton(c.Key("pty-tmpl-"+tmpl.id), tmpl.label, 4, 9).Clicked() {
+						btn := subtleButton(c.Key("pty-tmpl-"+tmpl.id), tmpl.label, 4, 9)
+						if f.ptyTemplate == tmpl.id {
+							btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
+						}
+						if btn.Clicked() {
 							f.applyPTYTemplate(tmpl.id)
 						}
 					}
@@ -797,31 +804,40 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Column(c).Grow(2).Children(func() {
 					ui.Field(c, "目标 Shell 提示符正则", func() {
-						ui.TextInput(c.Key("pty-prompt-re"), &f.ptyPromptRegex).Placeholder(`[$#>]\s*$`)
+						if ui.TextInput(c.Key("pty-prompt-re"), &f.ptyPromptRegex).Placeholder(`[$#>]\s*$`).Submitted() {
+							a.saveHostForm()
+						}
 					})
 				})
 				ui.Column(c).Width(100).Children(func() {
 					ui.Field(c, "步骤超时(秒)", func() {
-						ui.TextInput(c.Key("pty-timeout"), &f.ptyTimeoutSec).Placeholder("15")
+						if ui.TextInput(c.Key("pty-timeout"), &f.ptyTimeoutSec).Placeholder("15").Submitted() {
+							a.saveHostForm()
+						}
 					})
 				})
 			})
-			ui.Field(c, "声明式 Expect/Send 步骤 (JSON，自动登录期间暂停 .cast 录像)", func() {
-				ui.TextArea(c.Key("pty-steps-json"), &f.ptyStepsJSON).Height(78)
+			ui.Field(c, "Expect/Send 步骤 (JSON)", func() {
+				ui.TextArea(c.Key("pty-steps-json"), &f.ptyStepsJSON).Height(78).
+					Tooltip("自动登录阶段将暂停录像以保护二次凭据")
 			})
-			secHint := "（可选，加密存储）"
+			secHint := "（可选）"
 			if f.hasPTYSecret {
-				secHint = "（已加密保存，留空保留原值）"
+				secHint = "（已保存，留空保留原值）"
 			}
-			totpHint := "（可选 Base32，加密存储）"
+			totpHint := "（可选 Base32）"
 			if f.hasPTYTOTP {
-				totpHint = "（已加密保存，留空保留原值）"
+				totpHint = "（已保存，留空保留原值）"
 			}
 			ui.Field(c, "PTY 二级密码"+secHint, func() {
-				ui.TextInput(c.Key(fmt.Sprintf("pty-sec-%d", f.secretGen)), &f.ptySecret).Password().Placeholder("留空不修改")
+				if ui.TextInput(c.Key(fmt.Sprintf("pty-sec-%d", f.secretGen)), &f.ptySecret).Password().Placeholder("留空不修改").Submitted() {
+					a.saveHostForm()
+				}
 			})
 			ui.Field(c, "PTY TOTP 密钥"+totpHint, func() {
-				ui.TextInput(c.Key(fmt.Sprintf("pty-totp-%d", f.secretGen)), &f.ptyTOTP).Password().Placeholder("Base32 密钥，如 JBSWY3DPEHPK3PXP")
+				if ui.TextInput(c.Key(fmt.Sprintf("pty-totp-%d", f.secretGen)), &f.ptyTOTP).Password().Placeholder("Base32 密钥，如 JBSWY3DPEHPK3PXP").Submitted() {
+					a.saveHostForm()
+				}
 			})
 		}
 
@@ -833,13 +849,17 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 					ui.Radio(c, &f.proxyKind, store.ProxySOCKS5, "SOCKS5")
 				}).Row().Gap(10)
 				if f.proxyKind != store.ProxyDirect {
-					ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口")
+					if ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口").Submitted() {
+						a.saveHostForm()
+					}
 				}
 			})
 		}
 
 		ui.Field(c, "SSH 心跳间隔（秒）", func() {
-			ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder("0 表示关闭")
+			if ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder("0 表示关闭").Submitted() {
+				a.saveHostForm()
+			}
 		})
 		if f.routePending && len(f.jumpIDs) == 0 && f.routeMode != store.RouteProxyCommand {
 			ui.Checkbox(c.Key("host-confirm-direct"), &f.confirmDirect, "导入的路由待配置，我已确认改为直连")
@@ -852,7 +872,9 @@ func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
 		a.renderHostFormLabels(c, f)
 		ui.Field(c, "备注", func() {
-			ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息")
+			if ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息").Submitted() {
+				a.saveHostForm()
+			}
 		})
 	})
 }
@@ -870,7 +892,9 @@ func (a *App) renderAgentFields(c *ui.Context, f *hostFormState) {
 	})
 	if f.agentProvider == store.AgentPageant {
 		ui.Field(c, "Pageant 本机命名管道", func() {
-			ui.TextInput(c.Key("host-pageant-pipe"), &f.agentPipe).Placeholder("粘贴 Pageant 导出的 IdentityAgent 路径")
+			if ui.TextInput(c.Key("host-pageant-pipe"), &f.agentPipe).Placeholder("粘贴 Pageant 导出的 IdentityAgent 路径").Submitted() {
+				a.saveHostForm()
+			}
 		})
 	}
 }

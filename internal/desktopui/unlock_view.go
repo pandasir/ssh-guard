@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -125,24 +126,36 @@ func (a *App) renderUnlockView(c *ui.Context) {
 				})
 
 				ui.Text(c, title).FontSize(20).Bold().TextColor(colTextPrimary)
-				ui.Text(c, "主密码仅在内存中用于解密本地凭据，绝不写入磁盘。").
-					FontSize(12).LineHeight(1.55).TextColor(colTextMuted)
+				if !a.initialized {
+					ui.Text(c, "主密码仅在内存中用于解密本地凭据，绝不写入磁盘。").
+						FontSize(12).LineHeight(1.55).TextColor(colTextMuted)
+				}
 
 				if a.unlockInfo != "" {
+					bg, border, fg := colWarnBg, colWarnBorder, colWarn
+					if strings.HasPrefix(a.unlockInfo, "已") {
+						bg = ui.RGBA(59, 130, 246, 0.14)
+						border = ui.RGBA(96, 165, 250, 0.36)
+						fg = colAccentText
+					}
 					ui.Box(c).Padding(8, 10).Radius(7).
-						Background(colWarnBg).Border(1, colWarnBorder).
+						Background(bg).Border(1, border).
 						Children(func() {
-							ui.Text(c, a.unlockInfo).FontSize(12).TextColor(colWarn)
+							ui.Text(c, a.unlockInfo).FontSize(12).TextColor(fg)
 						})
 				}
 
 				ui.Column(c).Gap(10).Children(func() {
-					ui.Field(c, "主密码 (Master Password)", func() {
+					ui.Field(c, "主密码", func() {
 						// Intentionally omit AutoFocus so the lock screen does not start a 30s
 						// 530 ms caret-blink redraw loop on launch that blocks 2s idle framebuffer
 						// / Metal drawable trimming (+85 MiB on macOS Retina, +4-9 MiB on Windows).
+						placeholder := "输入主密码"
+						if !a.initialized {
+							placeholder = "请输入至少 8 位主密码"
+						}
 						in := ui.TextInput(c.Key(fmt.Sprintf("unlock-pw-%d", a.unlockGen)), &a.unlockPass).
-							Password().Placeholder("请输入至少 8 位主密码")
+							Password().Placeholder(placeholder)
 						if in.Submitted() && a.initialized {
 							a.submitUnlock()
 						}

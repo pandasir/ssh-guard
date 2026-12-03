@@ -111,7 +111,7 @@ func (a *App) renderAuditExport(c *ui.Context) {
 	}
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 540)
-		ui.Text(c, "导出审计记录").FontSize(16).Bold().TextColor(colTextPrimary)
+		modalHeader(c, "导出审计记录", a.closeAuditExport)
 		ui.Text(c, "导出包含当前筛选条件下的全部记录和远端路径，凭据与历史详情不会导出。").TextColor(colTextMuted)
 		old := d.format
 		ui.RadioGroup(c, func() { ui.Radio(c, &d.format, "csv", "CSV"); ui.Radio(c, &d.format, "ndjson", "NDJSON") }).Row().Gap(12)
@@ -119,7 +119,7 @@ func (a *App) renderAuditExport(c *ui.Context) {
 			d.path = ""
 			d.overwrite = false
 		}
-		if subtleButton(c, "选择保存位置", 4, 10).Disabled(d.picking || d.done != nil).Clicked() {
+		if applyDisabledButton(subtleButton(c, "选择保存位置", 4, 10), d.picking || d.done != nil).Clicked() {
 			a.chooseAuditExport(d)
 		}
 		if d.path != "" {
@@ -128,14 +128,12 @@ func (a *App) renderAuditExport(c *ui.Context) {
 		if d.overwrite {
 			ui.Text(c, "确认后将替换已有文件。").TextColor(colWarn)
 		}
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 12).Clicked() {
 				a.closeAuditExport()
 			}
-			if glowPrimaryButton(c, "确认导出", 6, 15).Disabled(d.path == "" || d.picking || d.done != nil).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, "确认导出", 6, 15), d.path == "" || d.picking || d.done != nil).Clicked() {
 				a.startAuditExport(d)
 			}
 		})

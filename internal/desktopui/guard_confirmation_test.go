@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"ssh-guard/internal/sshproxy"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestGuardConfirmationFocusSwitchExpiryAndLock(t *testing.T) {
@@ -57,4 +59,29 @@ func TestGuardConfirmationRejectsStaleAttempt(t *testing.T) {
 	connection.mu.Lock()
 	connection.live = nil
 	connection.mu.Unlock()
+}
+
+func TestGuardConfirmationRendersCountdownAndCommandBox(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	connection := newTabConn(nil)
+	connection.live = &sshproxy.LiveSession{}
+	defer func() {
+		connection.mu.Lock()
+		connection.live = nil
+		connection.mu.Unlock()
+	}()
+	tab := &SessionTab{id: 1, dialAttempt: 1, conn: connection}
+	tab.host.Name = "prod-db"
+	app.tabs = []*SessionTab{tab}
+	app.presentGuardConfirmation(tab.id, 1, connection, sshproxy.GuardConfirmation{
+		ID:       "req-countdown",
+		Deadline: time.Now().Add(15 * time.Second),
+		Command:  "rm -rf /tmp/demo",
+		RuleName: "危险删除",
+	})
+	tester := ui.NewTester(app.View, 1000, 700)
+	tester.Frame()
+	if !tester.HasText("rm -rf /tmp/demo") || !tester.HasText("剩余 ") {
+		t.Fatalf("expected command preview and countdown badge, got %v", tester.Texts())
+	}
 }

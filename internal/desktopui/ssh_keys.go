@@ -212,12 +212,7 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 	dialog := ui.DialogBase(c, &e.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 515)
 		panel.MaxHeight(640)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "SSH 密钥库").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				a.closeSSHKeyEditor()
-			}
-		})
+		modalHeader(c, "SSH 密钥库", a.closeSSHKeyEditor)
 		ui.Scroll(c.Key("key-list")).MaxHeight(130).Gap(4).Children(func() {
 			if len(a.sshKeys) == 0 {
 				ui.Box(c).Padding(12, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
@@ -286,9 +281,7 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 				ui.Text(c, sshcert.Status(cert, time.Now())).TextColor(colTextMuted)
 			}
 		}
-		if e.err != "" {
-			ui.Text(c, e.err).TextColor(colDanger)
-		}
+		errorBanner(c, e.err)
 		ui.Row(c).Justify(ui.End).Gap(7).Children(func() {
 			if e.key.ID != 0 {
 				if subtleButton(c, "新增密钥", 4, 10).Clicked() {

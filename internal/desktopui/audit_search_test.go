@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"ssh-guard/internal/store"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestAuditSearchPagesAndExportsAppliedFilter(t *testing.T) {
@@ -52,5 +56,58 @@ func TestLockWaitsForAuditExport(t *testing.T) {
 	app.LockVault("test")
 	if !wasUnlocked || app.vault.IsUnlocked() || app.auditExport != nil {
 		t.Fatal("lock did not wait for audit export")
+	}
+}
+
+func TestRecordingsModalTableFitsAndAuditResetWorks(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.store.AddAuditLog(1, "prod-host", "HOST_CONNECT", "INFO", "127.0.0.1", "ok")
+	if err := app.store.CreateRecording(&store.Recording{
+		ID:        "rec-fit-001",
+		HostID:    1,
+		HostName:  "prod-host",
+		Format:    "encrypted",
+		State:     "complete",
+		StartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.FinishRecording("rec-fit-001", time.Now(), 2048); err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTester(app.View, 1280, 820)
+	app.openRecordingsModal()
+	tester.Frame()
+	if !tester.HasText("2.0 KB") {
+		t.Fatalf("expected human-readable size in recordings table, got %v", tester.Texts())
+	}
+	replayBox, ok := tester.Find("回放")
+	if !ok {
+		t.Fatal("missing 回放 button in recordings table")
+	}
+	exportBox, ok := tester.Find("导出")
+	if !ok {
+		t.Fatal("missing 导出 button in recordings table")
+	}
+	if exportBox.X+exportBox.W > 1280 {
+		t.Fatalf("export button clipped outside viewport: %+v", exportBox)
+	}
+	if replayBox.W <= 0 || exportBox.W <= 0 {
+		t.Fatalf("invalid action button bounds: replay=%+v export=%+v", replayBox, exportBox)
+	}
+
+	app.openAuditModal()
+	app.auditSearch.event = "NO_SUCH_EVENT"
+	app.applyAuditSearch()
+	tester.Frame()
+	if !tester.HasText("第 1 页") || !tester.HasText("重置") {
+		t.Fatalf("expected page indicator and reset button, got %v", tester.Texts())
+	}
+	if err := tester.Click("重置"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(app.auditLogs) == 0 {
+		t.Fatal("reset did not restore unfiltered audit logs")
 	}
 }

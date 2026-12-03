@@ -81,7 +81,7 @@ func (a *App) renderRecordingRetention(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 510)
-		ui.Text(c, "录像保留策略").FontSize(16).Bold().TextColor(colTextPrimary)
+		modalHeader(c, "录像保留策略", func() { a.recordingRetention = nil })
 		ui.Checkbox(c.Key("recording-retention-enabled"), &d.enabled, "自动清理受管录像")
 		ui.Text(c, "启用后也会清理符合条件的旧版明文录像。0 表示该项不限。").TextColor(colWarn)
 		ui.Text(c, "容量上限适用于已完成和正在录制的录像。").TextColor(colTextMuted)
@@ -90,9 +90,7 @@ func (a *App) renderRecordingRetention(c *ui.Context) {
 		if a.recordingSweepPending {
 			ui.Text(c, "部分受管录像尚未清理，容量仍超过上限。").TextColor(colWarn)
 		}
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 12).Clicked() {
 				a.recordingRetention = nil

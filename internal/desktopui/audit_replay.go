@@ -45,10 +45,11 @@ func (c *blockedReplayConn) Close() error {
 }
 
 type replayController struct {
-	recID    string
-	hostName string
-	width    int
-	height   int
+	recording store.Recording
+	recID     string
+	hostName  string
+	width     int
+	height    int
 
 	reader *sshproxy.CastReader
 	term   *terminal.Terminal
@@ -133,6 +134,10 @@ func (rc *replayController) close() {
 }
 
 func (a *App) openAuditModal() {
+	if !a.unlocked || a.hasSecurityPromptOpen(a.activeSessionTab()) {
+		return
+	}
+	a.closeSiblingModals()
 	a.auditSearch = auditSearchState{}
 	if !a.loadAuditPage(nil) {
 		return
@@ -141,6 +146,10 @@ func (a *App) openAuditModal() {
 }
 
 func (a *App) openRecordingsModal() {
+	if !a.unlocked || a.hasSecurityPromptOpen(a.activeSessionTab()) {
+		return
+	}
+	a.closeSiblingModals()
 	recs, err := a.store.ListRecordings(100)
 	if err != nil {
 		a.pushToast("读取录像列表失败", err.Error(), "error")
@@ -187,8 +196,9 @@ func (a *App) startReplay(rec store.Recording) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	rc := &replayController{
-		recID:    rec.ID,
-		hostName: rec.HostName,
+		recording: rec,
+		recID:     rec.ID,
+		hostName:  rec.HostName,
 		width:    hdr.Width,
 		height:   hdr.Height,
 		reader:   cr,
@@ -314,7 +324,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("安全审计日志 (%d 条)", len(a.auditLogs))).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "关闭", 5, 12).Clicked() {
+			if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
 				a.auditOpen = false
 				a.auditLogs = nil
 				debug.FreeOSMemory()
@@ -325,12 +335,26 @@ func (a *App) renderAuditModal(c *ui.Context) {
 			for _, host := range a.hosts {
 				hosts = append(hosts, store.HostLabel{ID: host.ID, Name: host.Name})
 			}
-			ui.Box(c).Width(160).Children(func() {
-				labelPicker(c.Key("audit-host"), &a.auditSearch.hostID, []store.HostLabel{{Name: "所有主机"}}, hosts)
+			ui.Box(c).Width(155).Children(func() {
+				if labelPicker(c.Key("audit-host"), &a.auditSearch.hostID, []store.HostLabel{{Name: "所有主机"}}, hosts) {
+					a.applyAuditSearch()
+				}
 			})
-			ui.Box(c).Width(145).Children(func() { ui.TextInput(c.Key("audit-event"), &a.auditSearch.event).Placeholder("事件类型") })
-			ui.Box(c).Width(140).Children(func() { ui.TextInput(c.Key("audit-from"), &a.auditSearch.from).Placeholder("起始 YYYY-MM-DD") })
-			ui.Box(c).Width(140).Children(func() { ui.TextInput(c.Key("audit-until"), &a.auditSearch.until).Placeholder("结束 YYYY-MM-DD") })
+			ui.Box(c).Width(135).Children(func() {
+				if ui.TextInput(c.Key("audit-event"), &a.auditSearch.event).Placeholder("事件类型").Submitted() {
+					a.applyAuditSearch()
+				}
+			})
+			ui.Box(c).Width(130).Children(func() {
+				if ui.TextInput(c.Key("audit-from"), &a.auditSearch.from).Placeholder("起始 YYYY-MM-DD").Submitted() {
+					a.applyAuditSearch()
+				}
+			})
+			ui.Box(c).Width(130).Children(func() {
+				if ui.TextInput(c.Key("audit-until"), &a.auditSearch.until).Placeholder("结束 YYYY-MM-DD").Submitted() {
+					a.applyAuditSearch()
+				}
+			})
 			ui.Box(c).Grow(1).Children(func() {
 				if ui.TextInput(c.Key("audit-keyword"), &a.auditSearch.keyword).Placeholder("关键词").Submitted() {
 					a.applyAuditSearch()
@@ -339,10 +363,17 @@ func (a *App) renderAuditModal(c *ui.Context) {
 			if glowPrimaryButton(c, "筛选", 4, 10).Clicked() {
 				a.applyAuditSearch()
 			}
+			hasFilter := a.auditSearch.hostID != 0 || a.auditSearch.event != "" ||
+				a.auditSearch.from != "" || a.auditSearch.until != "" || a.auditSearch.keyword != "" ||
+				a.auditSearch.applied != (store.AuditFilter{})
+			if hasFilter {
+				if subtleButton(c, "重置", 4, 9).Clicked() {
+					a.auditSearch = auditSearchState{}
+					a.loadAuditPage(nil)
+				}
+			}
 		})
-		if a.auditSearch.err != "" {
-			ui.Text(c, a.auditSearch.err).TextColor(colDanger)
-		}
+		errorBanner(c, a.auditSearch.err)
 
 		if len(a.auditLogs) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
@@ -372,7 +403,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				case 5:
 					detail := l.Detail
 					if l.RemotePath != "" {
-						detail = fmt.Sprintf("%s · %s · %d bytes", l.RemotePath, l.Result, l.BytesTransferred)
+						detail = fmt.Sprintf("%s · %s · %s", l.RemotePath, l.Result, formatByteSize(l.BytesTransferred))
 						if l.TargetPath != "" {
 							detail += " → " + l.TargetPath
 						}
@@ -383,20 +414,23 @@ func (a *App) renderAuditModal(c *ui.Context) {
 							detail += " · " + l.Reason
 						}
 					}
-					ui.Text(c, detail).FontSize(12).SingleLine()
+					ui.Text(c, detail).FontSize(12).SingleLine().Tooltip(detail)
 				}
 			}).Grow(1)
 		}
-		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if subtleButton(c, "上一页", 4, 10).Disabled(len(a.auditSearch.previous) == 0).Clicked() {
-				a.previousAuditPage()
-			}
-			if subtleButton(c, "下一页", 4, 10).Disabled(a.auditSearch.next == nil).Clicked() {
-				a.nextAuditPage()
-			}
-			if glowPrimaryButton(c, "导出", 4, 10).Clicked() {
-				a.beginAuditExport()
-			}
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf("第 %d 页", len(a.auditSearch.previous)+1)).FontSize(12).TextColor(colTextMuted)
+			ui.Row(c).Gap(8).Children(func() {
+				if applyDisabledButton(subtleButton(c, "上一页", 4, 10), len(a.auditSearch.previous) == 0).Clicked() {
+					a.previousAuditPage()
+				}
+				if applyDisabledButton(subtleButton(c, "下一页", 4, 10), a.auditSearch.next == nil).Clicked() {
+					a.nextAuditPage()
+				}
+				if glowPrimaryButton(c, "导出", 4, 10).Clicked() {
+					a.beginAuditExport()
+				}
+			})
 		})
 	})
 
@@ -411,12 +445,12 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		return
 	}
 	cols := []ui.TableColumn{
-		{Title: "会话 ID", Width: 240},
-		{Title: "主机", Width: 150},
-		{Title: "开始时间", Width: 165},
-		{Title: "大小", Width: 90, Align: ui.End},
-		{Title: "状态", Width: 110},
-		{Title: "操作", Width: 170},
+		{Title: "会话 ID", Width: 135},
+		{Title: "主机", Width: 135},
+		{Title: "开始时间", Width: 155},
+		{Title: "大小", Width: 85, Align: ui.End},
+		{Title: "状态", Width: 125},
+		{Title: "操作", Width: 165},
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
@@ -425,15 +459,17 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("终端会话录像 (%d 条)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "保留策略", 5, 12).Clicked() {
-				a.openRecordingRetention()
-			}
-			if subtleButton(c, "关闭", 5, 12).Clicked() {
-				a.recordingsOpen = false
-				a.recordings = nil
-				a.recordingCleanup = nil
-				debug.FreeOSMemory()
-			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if subtleButton(c, "保留策略", 4, 10).Clicked() {
+					a.openRecordingRetention()
+				}
+				if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+					a.recordingsOpen = false
+					a.recordings = nil
+					a.recordingCleanup = nil
+					debug.FreeOSMemory()
+				}
+			})
 		})
 
 		if len(a.recordings) == 0 {
@@ -446,13 +482,13 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 				r := a.recordings[row]
 				switch col {
 				case 0:
-					ui.Text(c, r.ID).FontSize(12).SingleLine()
+					ui.Text(c, r.ID).FontSize(12).SingleLine().Tooltip(r.ID)
 				case 1:
 					ui.Text(c, r.HostName).FontSize(12).SingleLine()
 				case 2:
 					ui.Text(c, r.StartedAt.Local().Format("2006-01-02 15:04:05")).FontSize(12).SingleLine()
 				case 3:
-					ui.Text(c, fmt.Sprintf("%.1f KB", float64(r.SizeBytes)/1024)).FontSize(12).SingleLine()
+					ui.Text(c, formatByteSize(r.SizeBytes)).FontSize(12).SingleLine()
 				case 4:
 					status := "已完成"
 					switch r.State {
@@ -504,22 +540,30 @@ func (a *App) renderReplayModal(c *ui.Context) {
 	m := ui.DialogBase(c, &a.replayOpen, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 940)
 		panel.Height(600)
-
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("会话回放 · %s (%s · %dx%d)", rc.hostName, rc.recID, rc.width, rc.height)).
-				FontSize(15).Bold().TextColor(colTextPrimary).SingleLine()
-			if subtleButton(c, "关闭", 5, 12).Clicked() {
-				a.stopReplay()
+		panel.OnShortcut(0, ui.KeySpace, func() {
+			if !finished && replayErr == nil {
+				rc.togglePaused()
 			}
 		})
+
+		title := "会话回放"
+		if rc.hostName != "" {
+			title += " · " + rc.hostName
+		}
+		modalHeader(c, title, a.stopReplay)
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			toggleLabel := "暂停"
 			if paused {
 				toggleLabel = "继续"
 			}
-			if glowPrimaryButton(c, toggleLabel, 5, 13).Disabled(finished || replayErr != nil).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, toggleLabel, 5, 13), finished || replayErr != nil).Tooltip("空格键暂停/继续").Clicked() {
 				rc.togglePaused()
+			}
+			if finished || replayErr != nil {
+				if subtleButton(c, "重播", 5, 12).Clicked() {
+					a.startReplay(rc.recording)
+				}
 			}
 			curSpeed := speedStr
 			if ui.Select(c.Key("replay-speed"), &curSpeed, []string{"1x", "2x", "4x"}).Label("回放倍速").Changed() {
@@ -532,13 +576,16 @@ func (a *App) renderReplayModal(c *ui.Context) {
 			ui.Text(c, progText).FontSize(12).TextColor(colTextMuted)
 		})
 		if replayErr != nil {
-			ui.Text(c, fmt.Sprintf("录像回放失败：%v", replayErr)).FontSize(12).TextColor(colDanger)
+			errorBanner(c, fmt.Sprintf("录像回放失败：%v", replayErr))
 		}
 
-		ui.Box(c).Grow(1).FillWidth().Padding(6).Radius(8).
-			Background(colCanvasBg).Border(1, colBorder).Children(func() {
-			terminal.View(c.Key("replay-term"), rc.term).Fill()
-		})
+		current := a.replay
+		if current != nil && current.term != nil {
+			ui.Box(c).Grow(1).FillWidth().Padding(6).Radius(8).
+				Background(colCanvasBg).Border(1, colBorder).Children(func() {
+				terminal.View(c.Key(current), current.term).Fill()
+			})
+		}
 	})
 
 	if m.Dismissed() {

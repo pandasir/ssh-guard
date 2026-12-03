@@ -1,7 +1,9 @@
 package desktopui
 
 import (
+	"context"
 	"encoding/base64"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +227,282 @@ func TestSplitPaneWorkspace(t *testing.T) {
 		if !sessionIDs[recording.ID] {
 			t.Errorf("recording did not identify a pane session: %q", recording.ID)
 		}
+	}
+}
+
+func TestDarwinArm64WorkspaceShortcutsAndTooltips(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.platform = "darwin/arm64"
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestSSHServer(t, "test-password")
+	app.dialConnFn = server.dial
+	app.openAddHostModal()
+	app.hostModal.name = "mac-host"
+	app.hostModal.address = "127.0.0.1"
+	app.hostModal.port = "22"
+	app.hostModal.username = "ops"
+	app.hostModal.authType = store.AuthPassword
+	app.hostModal.password = "test-password"
+	app.saveHostForm()
+	if app.hostOpen {
+		t.Fatal(app.hostModal.errMsg)
+	}
+	host := app.hosts[0]
+	if err := app.store.UpsertKnownHost(&store.KnownHost{
+		HostID: host.ID, KeyType: server.pubKey.Type(), Fingerprint: ssh.FingerprintSHA256(server.pubKey),
+		PublicKeyBase64: base64.StdEncoding.EncodeToString(server.pubKey.Marshal()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.connectHost(host.ID)
+	tester := ui.NewTester(app.View, 1280, 820)
+	waitCond(t, 3*time.Second, func() bool {
+		app.uiMu.Lock()
+		defer app.uiMu.Unlock()
+		return len(app.tabs) == 1 && app.tabs[0].status == "connected"
+	}, "initial pane connected")
+	tester.Frame()
+
+	// Verify macOS tooltip on split button.
+	box, ok := tester.Find("左右分屏")
+	if !ok {
+		t.Fatal("missing 左右分屏 button")
+	}
+	tester.Move(box.X+box.W/2, box.Y+box.H/2)
+	tester.Advance(700 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("左右分屏 (⌘D)") {
+		t.Fatalf("expected macOS tooltip 左右分屏 (⌘D), got %v", tester.Texts())
+	}
+
+	// Cmd+D splits right
+	tester.Key(ui.Super, ui.KeyD)
+	tester.Frame()
+	if len(app.tabs) != 2 || app.tabs[0].workspace.root.vertical {
+		t.Fatalf("Cmd+D failed to split right on darwin/arm64: tabs=%d", len(app.tabs))
+	}
+	// Cmd+Shift+D splits down
+	tester.Key(ui.Super|ui.Shift, ui.KeyD)
+	tester.Frame()
+	if len(app.tabs) != 3 {
+		t.Fatalf("Cmd+Shift+D failed to split down on darwin/arm64: tabs=%d", len(app.tabs))
+	}
+	// Cmd+Alt+Left cycles pane focus
+	prev := app.activeSessionTab()
+	tester.Key(ui.Super|ui.Alt, ui.KeyLeft)
+	tester.Frame()
+	if app.activeSessionTab() == prev {
+		t.Fatal("Cmd+Alt+Left did not cycle active pane on darwin/arm64")
+	}
+	// Cmd+Alt+Right cycles back
+	tester.Key(ui.Super|ui.Alt, ui.KeyRight)
+	tester.Frame()
+	if app.activeSessionTab() != prev {
+		t.Fatal("Cmd+Alt+Right did not cycle active pane back on darwin/arm64")
+	}
+	// Cmd+F opens terminal find
+	tester.Key(ui.Super, ui.KeyF)
+	tester.Frame()
+	if app.terminalFind == nil {
+		t.Fatal("Cmd+F did not open terminal find on darwin/arm64")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	// Cmd+Shift+P opens snippets panel
+	tester.Key(ui.Super|ui.Shift, ui.KeyP)
+	tester.Frame()
+	if app.snippets == nil {
+		t.Fatal("Cmd+Shift+P did not open snippets panel on darwin/arm64")
+	}
+	app.closeSnippetPanel()
+}
+
+func TestModalFocusIsolationSiblingExclusivityAndLockClearsToasts(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	tab := &SessionTab{id: 1, kind: tabKindSSH, status: "connected"}
+	app.addWorkspaceTab(tab)
+
+	// 1. splitPicker blocks terminal auto-focus
+	app.splitPicker = splitPickerState{open: true}
+	if !app.hasOtherBlockingModal(tab) || app.terminalShouldAutoFocus(tab) {
+		t.Fatal("splitPicker.open should block terminal auto-focus")
+	}
+
+	// 2. Opening snippets closes sibling modals (hostOpen, splitPicker, terminalFind)
+	app.openAddHostModal()
+	if !app.hostOpen {
+		t.Fatal("expected hostOpen")
+	}
+	app.openSnippetPanel()
+	if app.snippets == nil || app.hostOpen || app.splitPicker.open {
+		t.Fatalf("openSnippetPanel should close sibling modals: snippets=%v hostOpen=%v splitPicker=%v",
+			app.snippets != nil, app.hostOpen, app.splitPicker.open)
+	}
+
+	// 3. Opening audit modal closes snippets
+	app.openAuditModal()
+	if !app.auditOpen || app.snippets != nil {
+		t.Fatalf("openAuditModal should close snippets: audit=%v snippets=%v", app.auditOpen, app.snippets != nil)
+	}
+
+	// 4. LockVault clears pendingToasts
+	app.pushToast("session alert", "host secret", "info")
+	if len(app.pendingToasts) != 1 {
+		t.Fatalf("expected 1 pending toast, got %d", len(app.pendingToasts))
+	}
+	app.LockVault("")
+	if len(app.pendingToasts) != 0 {
+		t.Fatalf("expected LockVault to clear pendingToasts, got %d", len(app.pendingToasts))
+	}
+}
+
+func TestNonBlockingCloseAndReconnectWithFocusRestore(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	host := store.Host{Name: "stalled-host", Address: "127.0.0.1", Port: 22, Username: "ops", AuthType: store.AuthPassword}
+	var err error
+	host.ID, err = app.store.CreateHost(&host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := app.vault.EncryptSecret([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.EncSecretDEK, host.EncSecretData = env.EncDEK, env.EncSecret
+	if err := app.store.UpdateHost(&host); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Closing a tab with a stalled dialDone must not block the UI thread.
+	stalledDone := make(chan struct{})
+	pane1, err := app.newSSHPane(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane1.dialDone = stalledDone
+	app.addWorkspaceTab(pane1)
+
+	start := time.Now()
+	app.closeTabByID(pane1.id)
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("closeTabByID blocked on stalled dial for %v", elapsed)
+	}
+	if len(app.tabs) != 0 {
+		t.Fatalf("expected pane removed immediately, got %d tabs", len(app.tabs))
+	}
+	close(stalledDone)
+	app.awaitTeardowns(2 * time.Second)
+
+	// 2. Reconnecting a tab with a stalled dialDone must not block and must restore terminalFocus.
+	stalledReconnect := make(chan struct{})
+	pane2, err := app.newSSHPane(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane2.dialDone = stalledReconnect
+	pane2.status = "idle"
+	app.addWorkspaceTab(pane2)
+	app.terminalFocus = nil
+	app.dialConnFn = func(ctx context.Context, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	start = time.Now()
+	app.reconnectTab(pane2)
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("reconnectTab blocked on stalled dial for %v", elapsed)
+	}
+	if app.terminalFocus != pane2.term {
+		t.Fatal("reconnectTab did not restore terminalFocus")
+	}
+	close(stalledReconnect)
+
+	// 3. Restarting a local terminal restores terminalFocus to the new terminal.
+	app.openLocalTerminal()
+	local := app.activeSessionTab()
+	local.status = "idle"
+	app.terminalFocus = nil
+	app.restartLocalTerminal(local)
+	if app.terminalFocus != local.term || local.term == nil {
+		t.Fatal("restartLocalTerminal did not restore terminalFocus")
+	}
+}
+
+func TestWorkspaceTabShortcutsAndClosePaneVsTab(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.platform = "darwin/arm64"
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	newTerm := func() *terminal.Terminal {
+		t.Helper()
+		tm, err := terminal.New(terminal.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	pane1 := &SessionTab{id: 1, kind: tabKindSSH, host: store.Host{ID: 1, Name: "h1"}, term: newTerm(), status: "connected"}
+	pane2 := &SessionTab{id: 2, kind: tabKindSSH, host: store.Host{ID: 2, Name: "h2"}, term: newTerm(), status: "connected"}
+	tab2 := &SessionTab{id: 3, kind: tabKindSSH, host: store.Host{ID: 3, Name: "h3"}, term: newTerm(), status: "connected"}
+	tab3 := &SessionTab{id: 4, kind: tabKindSSH, host: store.Host{ID: 4, Name: "h4"}, term: newTerm(), status: "connected"}
+	app.addWorkspaceTab(pane1)
+	grp := pane1.workspace
+	pane2.workspace = grp
+	grp.root = &terminalPaneLayout{first: grp.root, second: &terminalPaneLayout{pane: pane2}}
+	app.tabs = append(app.tabs, pane2)
+	app.addWorkspaceTab(tab2)
+	app.addWorkspaceTab(tab3)
+	app.activatePane(pane2)
+
+	tester := ui.NewTester(app.View, 1280, 820)
+	tester.Frame()
+
+	// Cmd+2 switches to second workspace tab (tab2).
+	tester.Key(ui.Super, ui.Key2)
+	if app.activeSessionTab() != tab2 {
+		t.Fatalf("expected Cmd+2 to switch to tab2, got %v", app.activeSessionTab())
+	}
+	// Cmd+Shift+] cycles to tab3.
+	tester.Key(ui.Super|ui.Shift, ui.KeyBracketRight)
+	if app.activeSessionTab() != tab3 {
+		t.Fatalf("expected Cmd+Shift+] to cycle to tab3, got %v", app.activeSessionTab())
+	}
+	// Cmd+Shift+[ cycles back to tab2.
+	tester.Key(ui.Super|ui.Shift, ui.KeyBracketLeft)
+	if app.activeSessionTab() != tab2 {
+		t.Fatalf("expected Cmd+Shift+[ to cycle back to tab2, got %v", app.activeSessionTab())
+	}
+	// Cmd+1 returns to split workspace tab (pane2 was active inside grp).
+	tester.Key(ui.Super, ui.Key1)
+	if app.activeSessionTab() != pane2 {
+		t.Fatalf("expected Cmd+1 to switch back to grp/pane2, got %v", app.activeSessionTab())
+	}
+	// Cmd+W closes only the focused pane (pane2), keeping pane1 open.
+	tester.Key(ui.Super, ui.KeyW)
+	if app.findTabByID(pane2.id) != nil || app.findTabByID(pane1.id) == nil || app.activeSessionTab() != pane1 {
+		t.Fatalf("expected Cmd+W to close only pane2 and focus pane1")
+	}
+	// Re-split grp and press Cmd+Shift+W to close the whole workspace tab at once.
+	pane4 := &SessionTab{id: 5, kind: tabKindSSH, host: store.Host{ID: 5, Name: "h5"}, term: newTerm(), status: "connected", workspace: grp}
+	grp.root = &terminalPaneLayout{first: grp.root, second: &terminalPaneLayout{pane: pane4}}
+	app.tabs = append(app.tabs, pane4)
+	app.activatePane(pane4)
+	tester.Frame()
+	tester.Key(ui.Super|ui.Shift, ui.KeyW)
+	if app.findTabByID(pane1.id) != nil || app.findTabByID(pane4.id) != nil {
+		t.Fatal("expected Cmd+Shift+W to close all panes in the active workspace tab")
+	}
+	if app.activeSessionTab() != tab2 && app.activeSessionTab() != tab3 {
+		t.Fatalf("expected remaining workspace tab to become active, got %v", app.activeSessionTab())
+	}
+	if len(app.workspaceTabs()) != 2 {
+		t.Fatalf("expected 2 remaining workspace tabs, got %d", len(app.workspaceTabs()))
 	}
 }

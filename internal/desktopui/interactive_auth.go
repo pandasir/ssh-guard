@@ -90,12 +90,15 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 	modal := ui.DialogBase(c.Key(d), &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 520)
 		panel.MaxHeight(620)
-		ui.Text(c, "SSH 交互认证").FontSize(16).Bold().TextColor(colTextPrimary)
+		modalHeader(c, "SSH 交互认证", func() { a.finishSSHAuthPrompt(tab, d, false) })
 		ui.Text(c, tab.promptTarget(challenge.HostName+" · "+challenge.Endpoint)).TextColor(colTextMuted)
 		ui.Scroll(c.Key("ssh-auth-fields")).MaxHeight(410).Gap(8).Children(func() {
 			if challenge.Instruction != "" {
-				ui.Text(c, sshPromptText(challenge.Instruction)).TextColor(colTextMuted)
+				ui.Box(c).Padding(8, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
+					ui.Text(c, sshPromptText(challenge.Instruction)).FontSize(12).TextColor(colTextSecondary)
+				})
 			}
+			lastIdx := len(challenge.Questions) - 1
 			for i, question := range challenge.Questions {
 				ui.Field(c.Key(i), sshPromptText(question), func() {
 					input := ui.TextInput(c.Key(i), &d.answers[i])
@@ -105,17 +108,21 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 					if i == 0 {
 						input.AutoFocus()
 					}
-					if input.Submitted() {
+					if input.Submitted() && i == lastIdx {
 						a.finishSSHAuthPrompt(tab, d, true)
 					}
 				})
 			}
 		})
+		submitLabel := "提交应答"
+		if len(challenge.Questions) == 0 {
+			submitLabel = "继续"
+		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消连接", 6, 12).Clicked() {
 				a.finishSSHAuthPrompt(tab, d, false)
 			}
-			if glowPrimaryButton(c, "提交应答", 6, 12).Clicked() {
+			if glowPrimaryButton(c, submitLabel, 6, 12).Clicked() {
 				a.finishSSHAuthPrompt(tab, d, true)
 			}
 		})

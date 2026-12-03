@@ -279,17 +279,12 @@ func (a *App) renderHostImport(c *ui.Context) {
 	m := ui.DialogBase(c, &state.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 620)
 		panel.MaxHeight(680)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "导入 OpenSSH 配置").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Clicked() {
-				a.closeHostImport()
-			}
-		})
+		modalHeader(c, "导入 OpenSSH 配置", a.closeHostImport)
 		switch {
 		case state.busy:
 			ui.Text(c, "正在处理配置…").TextColor(colTextMuted)
 		case state.err != "":
-			ui.Text(c, state.err).TextColor(colDanger)
+			errorBanner(c, state.err)
 		}
 		ready := false
 		if !state.busy && len(state.rows) > 0 {

@@ -59,8 +59,11 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 	app := &App{unlocked: true, tabs: []*SessionTab{sshTab, localTab}}
 	tester := ui.NewTester(app.renderWorkspace, 1180, 760)
 	tester.Frame()
-	if !tester.HasText("example") || !tester.HasText("上传") || !tester.HasText("SFTP · prod-web") {
+	if !tester.HasText("example") || !tester.HasText("上传") || !tester.HasText("SFTP") {
 		t.Fatalf("missing connected file drawer: %v", tester.Texts())
+	}
+	if tester.HasText("SFTP · prod-web") {
+		t.Fatalf("drawer header duplicated host name: %v", tester.Texts())
 	}
 	if app.sftpSplitPct != defaultSFTPSplitPct {
 		t.Fatalf("sftpSplitPct = %v, want %v", app.sftpSplitPct, defaultSFTPSplitPct)
@@ -76,7 +79,7 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 
 	app.activeTab = 1
 	tester.Frame()
-	if tester.HasText("example") || tester.HasText("SFTP · prod-web") || tester.HasText("远程文件") {
+	if tester.HasText("example") || tester.HasText("SFTP") || tester.HasText("远程文件") {
 		t.Fatalf("local tab exposed SSH file actions: %v", tester.Texts())
 	}
 }
@@ -190,10 +193,13 @@ func TestSFTPPathBreadcrumbsAndDirectEdit(t *testing.T) {
 	app := &App{unlocked: true, tabs: []*SessionTab{tab}}
 	tester := ui.NewTester(app.renderWorkspace, 1180, 760)
 	tester.Frame()
-	for _, want := range []string{"/", "log", "nginx", "编辑路径", "回到初始目录 (~)", "输入路径直达", "拖入单文件上传"} {
+	for _, want := range []string{"/", "log", "nginx", "编辑路径", "回到初始目录 (~)", "输入路径直达", "跟随终端目录"} {
 		if !tester.HasText(want) {
 			t.Fatalf("expected %q in path bar, got %v", want, tester.Texts())
 		}
+	}
+	if tester.HasText("拖入单文件上传") {
+		t.Fatalf("unexpected static footer bloat in %v", tester.Texts())
 	}
 
 	// Switching to edit mode renders the direct path input and disables terminal auto-focus.
@@ -479,5 +485,50 @@ func TestSFTPNewFolderAndRenameModals(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("重命名远程条目") || !tester.HasText("原名称：old.conf") {
 		t.Fatalf("rename modal missing expected text: %v", tester.Texts())
+	}
+}
+
+func TestSFTPInitialLoadErrorShowsRetryAndKeyboardNavigates(t *testing.T) {
+	live := new(sshproxy.LiveSession)
+	panel := &remoteFilePanel{
+		live:   live,
+		failed: true,
+		status: "SFTP 子系统不可用",
+	}
+	tab := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", conn: &TabConn{live: live}, host: store.Host{Name: "app"}, remoteFiles: panel}
+	app := &App{unlocked: true, tabs: []*SessionTab{tab}}
+	tester := ui.NewTester(app.renderWorkspace, 1180, 760)
+	tester.Frame()
+	if tester.HasText("正在加载远程目录…") {
+		t.Fatalf("failed initial load should not stay on loading spinner: %v", tester.Texts())
+	}
+	if !tester.HasText("SFTP 子系统不可用") || !tester.HasText("重试") {
+		t.Fatalf("expected error message and 重试 button, got %v", tester.Texts())
+	}
+
+	// Keyboard Up/Down moves selection across visible rows.
+	panel.failed = false
+	panel.status = ""
+	panel.list = sshproxy.RemoteDirectory{
+		Path: "/opt/app",
+		Entries: []fs.FileInfo{
+			fakeFileInfo{name: "alpha.txt", size: 10, mode: 0o644},
+			fakeFileInfo{name: "beta.txt", size: 20, mode: 0o644},
+		},
+	}
+	tester.Frame()
+	if err := tester.Click("alpha.txt"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if panel.selectedName != "beta.txt" {
+		t.Fatalf("KeyDown selected %q, want beta.txt", panel.selectedName)
+	}
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	if panel.selectedName != "alpha.txt" {
+		t.Fatalf("KeyUp selected %q, want alpha.txt", panel.selectedName)
 	}
 }

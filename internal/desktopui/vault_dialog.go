@@ -41,11 +41,9 @@ func (a *App) openVaultDialog(action vaultAction) {
 	}
 	a.touchActivity()
 	a.clearUnlockInputs()
-	a.closeHostImport()
-	a.closeSSHKeyEditor()
-	a.closeGuardRules()
-	a.hostOpen = false
-	a.hostModal.clearSecrets()
+	if a.unlocked {
+		a.closeSiblingModals()
+	}
 	a.vaultDialog = &vaultDialog{action: action, open: true}
 }
 
@@ -102,7 +100,6 @@ func (a *App) startVaultAction(d *vaultDialog) {
 	}
 	a.touchActivity()
 	current, next, confirm := d.current, d.next, d.confirm
-	d.clearInputs()
 	d.err = ""
 	if d.action != vaultExport && current == "" {
 		if d.action == vaultRestore {
@@ -116,6 +113,7 @@ func (a *App) startVaultAction(d *vaultDialog) {
 		d.err = "新密码至少需要 8 位，两次输入必须一致。"
 		return
 	}
+	d.clearInputs()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	d.cancel, d.done = cancel, done
@@ -231,18 +229,17 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 		} else if d.action == vaultRotate {
 			title, nextLabel = "更换主密码", "新的主密码"
 		}
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Disabled(d.cancelled).Clicked() {
-				a.cancelVaultAction(d)
-			}
-		})
+		modalHeader(c, title, func() { a.cancelVaultAction(d) }, d.cancelled)
 		if d.action == vaultExport {
 			ui.Text(c, "请为备份设置独立密码，并选择一个新文件名。").TextColor(colTextMuted)
 		} else if d.action == vaultRestore {
 			ui.Text(c, "选择离线加密备份文件，并输入备份密码与新的主密码。").TextColor(colTextMuted)
 		} else if d.action == vaultRotate {
-			ui.Text(c, "更换成功后会关闭当前会话并锁定保险库。").TextColor(colTextMuted)
+			noteColor := colTextMuted
+			if len(a.tabs) > 0 {
+				noteColor = colWarn
+			}
+			ui.Text(c, "更换成功后会关闭当前会话并锁定保险库。").TextColor(noteColor)
 		}
 		busy := d.done != nil || d.picking
 		if d.action != vaultRotate {
@@ -264,7 +261,7 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 				}
 			})
 		}
-		if !busy && (d.path != "" || d.action == vaultRotate) {
+		if d.path != "" || d.action == vaultRotate {
 			if d.action != vaultRotate {
 				step2Title := "步骤 2 · 设置独立备份密码"
 				if d.action == vaultRestore {
@@ -279,24 +276,22 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 					currentLabel = "备份密码"
 				}
 				ui.Field(fields, currentLabel, func() {
-					ui.TextInput(fields.Key("current"), &d.current).Password().AutoFocus()
+					ui.TextInput(fields.Key("current"), &d.current).Password().Disabled(busy).AutoFocus()
 				})
 			}
 			ui.Field(fields, nextLabel, func() {
-				inp := ui.TextInput(fields.Key("next"), &d.next).Password()
+				inp := ui.TextInput(fields.Key("next"), &d.next).Password().Disabled(busy)
 				if d.action == vaultExport {
 					inp.AutoFocus()
 				}
 			})
 			ui.Field(fields, "确认"+nextLabel, func() {
-				if ui.TextInput(fields.Key("confirm"), &d.confirm).Password().Submitted() {
+				if ui.TextInput(fields.Key("confirm"), &d.confirm).Password().Disabled(busy).Submitted() {
 					a.startVaultAction(d)
 				}
 			})
 		}
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 		if d.done != nil {
 			label := "正在处理…"
 			if d.cancelled {

@@ -18,6 +18,9 @@ func appDisplayVersion() string {
 }
 
 func (a *App) openAboutModal() {
+	if a.unlocked {
+		a.closeSiblingModals()
+	}
 	a.aboutOpen = true
 }
 
@@ -169,7 +172,7 @@ func (a *App) renderAboutFooter(c *ui.Context) {
 					a.startUpdateCheck()
 				}
 			case updateChecking:
-				subtleButton(c, "检查中...", 5, 12).Disabled(true)
+				applyDisabledButton(subtleButton(c, "检查中...", 5, 12), true)
 			case updateUpToDate:
 				if subtleButton(c, "重新检查", 5, 12).Clicked() {
 					a.startUpdateCheck()

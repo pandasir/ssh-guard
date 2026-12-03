@@ -83,12 +83,7 @@ func (a *App) renderGuardRules(c *ui.Context) {
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 760)
 		panel.MaxHeight(620)
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "命令守卫规则").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "关闭", 4, 10).Clicked() {
-				a.closeGuardRules()
-			}
-		})
+		modalHeader(c, "命令守卫规则", a.closeGuardRules)
 		ui.Text(c, "策略修改在下次连接生效。硬阻断优先于确认放行。").FontSize(12).TextColor(colTextMuted)
 		ui.Scroll(c.Key("guard-rules-scroll")).MaxHeight(410).Gap(7).Children(func() {
 			ui.Text(c, "内置规则").Bold().TextColor(colTextPrimary)
@@ -151,9 +146,7 @@ func (a *App) renderGuardRules(c *ui.Context) {
 				}
 			}
 		})
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 	})
 	if modal.Dismissed() && a.guardRules == d {
 		a.closeGuardRules()

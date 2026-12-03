@@ -63,13 +63,19 @@ func TestTerminalFindWorkspace(t *testing.T) {
 		t.Fatal("Ctrl+F did not focus the SSH search field")
 	}
 	typeQuery("needle")
+	checkText("1 / 3")
+	click("区分大小写")
 	checkText("1 / 2")
 	click("下一处")
 	checkText("2 / 2")
 	click("上一处")
 	checkText("1 / 2")
-	click("忽略大小写")
-	checkText("1 / 3")
+	tester.Key(ui.Ctrl, ui.KeyG)
+	tester.Frame()
+	checkText("2 / 2")
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyG)
+	tester.Frame()
+	checkText("1 / 2")
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
 	checkCleared(ssh)
@@ -80,11 +86,11 @@ func TestTerminalFindWorkspace(t *testing.T) {
 	app.buildAppMenu("windows").ItemByID(menuIDTerminalFind).Click(nil, nil)
 	tester.Frame()
 	typeQuery("needle")
-	checkText("1 / 2")
+	checkText("1 / 3")
 	click("切换会话 本地终端 #1")
 	checkCleared(ssh)
 
-	app.platform = "darwin"
+	app.platform = "darwin/arm64"
 	tester.Frame()
 	tester.Key(ui.Super, ui.KeyF)
 	tester.Frame()
@@ -92,6 +98,12 @@ func TestTerminalFindWorkspace(t *testing.T) {
 		t.Fatal("Cmd+F did not focus the local terminal search field")
 	}
 	click("正则")
+	// Repeated Cmd+F re-focuses the query input.
+	tester.Key(ui.Super, ui.KeyF)
+	tester.Frame()
+	if !tester.Focused("查找终端内容") {
+		t.Fatal("repeated Cmd+F did not re-focus search input")
+	}
 	typeQuery("[")
 	checkText("无效正则")
 	if status := local.term.SearchStatus(); status.Total != 0 {

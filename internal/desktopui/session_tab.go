@@ -19,6 +19,7 @@ import (
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -261,9 +262,10 @@ type SessionTab struct {
 	dialAttempt    uint64
 	authPrompt     *authChallengeDialog
 	guardPrompt    *guardConfirmationDialog
-	closing        bool
-	remoteFiles    *remoteFilePanel
-	snippet        *paneSnippetOperation
+	closing         bool
+	remoteFiles     *remoteFilePanel
+	remoteForwardOK bool
+	snippet         *paneSnippetOperation
 	snippetDone    <-chan struct{}
 	ephemeral      bool
 	ephemeralPass  []byte
@@ -448,14 +450,17 @@ func (a *App) openLocalTerminal() {
 
 	a.nextTabSeq = tabID
 	a.nextLocalSeq = localSeq
-	title := fmt.Sprintf("本地终端 #%d", localSeq)
+	title := "本地终端"
+	if localSeq > 1 {
+		title = fmt.Sprintf("本地终端 #%d", localSeq)
+	}
 	tab := &SessionTab{
 		id:          tabID,
 		kind:        tabKindLocal,
 		title:       title,
 		term:        term,
 		status:      "connected",
-		statusText:  title,
+		statusText:  "已就绪",
 		localGen:    gen,
 		localClosed: closed,
 	}
@@ -495,7 +500,10 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	tab.term = newTerm
 	tab.shellTitle = ""
 	tab.status = "connected"
-	tab.statusText = tab.displayName()
+	tab.statusText = "已就绪"
+	if a.activeSessionTab() == tab {
+		a.terminalFocus = newTerm
+	}
 	debug.FreeOSMemory()
 }
 
@@ -510,11 +518,10 @@ func (a *App) localTerminalTitleChanged(tabID int, gen uint64, title string) {
 	if tab.status != "connected" {
 		return
 	}
-	base := tab.displayName()
-	if title != "" && title != base {
-		tab.statusText = fmt.Sprintf("%s · %s", base, title)
+	if title != "" {
+		tab.statusText = title
 	} else {
-		tab.statusText = base
+		tab.statusText = "已就绪"
 	}
 }
 
@@ -526,14 +533,13 @@ func (a *App) localTerminalExited(tabID int, gen uint64, code int) {
 		return
 	}
 	tab.status = "idle"
-	base := tab.displayName()
 	switch {
 	case code < 0:
-		tab.statusText = fmt.Sprintf("%s · 启动失败", base)
+		tab.statusText = "启动失败"
 	case code == 0:
-		tab.statusText = fmt.Sprintf("%s · 本地会话已结束", base)
+		tab.statusText = "本地会话已结束"
 	default:
-		tab.statusText = fmt.Sprintf("%s · 本地会话已结束 (退出码 %d)", base, code)
+		tab.statusText = fmt.Sprintf("本地会话已结束 (退出码 %d)", code)
 	}
 	debug.FreeOSMemory()
 }
@@ -566,12 +572,18 @@ func (a *App) reconnectTab(tab *SessionTab) {
 	tab.remoteFiles = nil
 	tab.conn.Detach()
 	if tab.dialDone != nil {
-		<-tab.dialDone
+		oldDone := tab.dialDone
 		tab.dialDone = nil
+		a.trackTeardown(func() {
+			<-oldDone
+		})
 	}
 	tab.status = "connecting"
 	tab.statusText = fmt.Sprintf("正在重连 %s", formatHostEndpoint(tab.host))
 	tab.conn.WriteLocal("\r\n")
+	if a.activeSessionTab() == tab {
+		a.terminalFocus = tab.term
+	}
 	a.startTabDial(tab)
 }
 
@@ -643,9 +655,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 					cur.hardwareWaiting = waiting
 					if waiting {
-						cur.statusText = "等待硬件签名，请按设备要求操作 · " + host
+						cur.statusText = "等待硬件签名，请按设备要求操作"
 					} else {
-						cur.statusText = "正在验证 SSH 认证 · " + host
+						cur.statusText = "正在验证 SSH 认证"
 					}
 				})
 			},
@@ -736,13 +748,17 @@ func (a *App) startTabDial(tab *SessionTab) {
 				}
 				cur.hardwareWaiting = false
 				cur.status = "error"
-				cur.statusText = fmt.Sprintf("连接失败 · %s", hostCopy.Name)
+				cur.statusText = "连接失败"
 			})
 			return
 		}
 
 		tc.Attach(ctx, live, func() {
-			tc.WriteLocal("\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n")
+			reconnectKey := "Ctrl+Shift+R"
+			if a.isDarwin() {
+				reconnectKey = "⌘R"
+			}
+			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n\x1b[90m提示：按 %s 或点击顶部「重连」重新连接\x1b[0m\r\n", reconnectKey))
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
 				if cur == nil || cur.closing || ctx.Err() != nil {
@@ -754,7 +770,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				a.cancelSFTPFollow(cur.remoteFiles)
 				if cur.status != "error" {
 					cur.status = "idle"
-					cur.statusText = fmt.Sprintf("会话已断开 · %s", hostCopy.Name)
+					cur.statusText = "会话已断开"
 				}
 			})
 			debug.FreeOSMemory()
@@ -869,25 +885,80 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.nextLocalSeq = 0
 	}
 
-	awaitSFTPCleanup(panes)
+	pendingSFTP := startSFTPCleanup(panes)
+	var asyncPanes []*SessionTab
 	for _, pane := range panes {
 		if pane.conn != nil {
 			_ = pane.conn.Close()
 		}
-		if pane.snippetDone != nil {
-			<-pane.snippetDone
-			pane.snippetDone = nil
+		if pane.snippetDone != nil && !chanReady(pane.snippetDone) ||
+			pane.dialDone != nil && !chanReady(pane.dialDone) ||
+			len(pendingSFTP) > 0 {
+			asyncPanes = append(asyncPanes, pane)
+			continue
 		}
-		if pane.dialDone != nil {
-			<-pane.dialDone
-			pane.dialDone = nil
-		}
+		pane.snippetDone = nil
+		pane.dialDone = nil
 		if pane.term != nil {
 			_ = pane.term.Close()
 			pane.term = nil
 		}
 	}
+	if len(asyncPanes) > 0 || len(pendingSFTP) > 0 {
+		a.trackTeardown(func() {
+			waitSFTPCleanup(pendingSFTP)
+			for _, pane := range asyncPanes {
+				if pane.snippetDone != nil {
+					<-pane.snippetDone
+					pane.snippetDone = nil
+				}
+				if pane.dialDone != nil {
+					<-pane.dialDone
+					pane.dialDone = nil
+				}
+				if pane.term != nil {
+					_ = pane.term.Close()
+					pane.term = nil
+				}
+			}
+			debug.FreeOSMemory()
+		})
+		return
+	}
 	debug.FreeOSMemory()
+}
+
+func (a *App) trackTeardown(fn func()) {
+	a.teardownWG.Add(1)
+	go func() {
+		defer a.teardownWG.Done()
+		fn()
+	}()
+}
+
+func (a *App) awaitTeardowns(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		a.teardownWG.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+func chanReady(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *App) closeTabsForHost(hostID int64) {
@@ -905,6 +976,32 @@ func (a *App) closeTabsForHost(hostID int64) {
 		}
 	}
 	a.closePanes(affected)
+}
+
+func (a *App) requestCloseAllTabs() {
+	if !a.unlocked || len(a.tabs) == 0 {
+		return
+	}
+	a.touchActivity()
+	a.closeSiblingModals()
+	a.closeAllAsk = true
+}
+
+func (a *App) renderCloseAllTabsDialog(c *ui.Context) {
+	if !a.closeAllAsk {
+		return
+	}
+	res := ui.AlertDialog(c, &a.closeAllAsk,
+		"关闭所有会话？",
+		fmt.Sprintf("当前共有 %d 个活跃窗格，关闭后将断开所有 SSH 与本地终端会话。", len(a.tabs)),
+		"取消", "确认关闭")
+	if res == 1 {
+		a.touchActivity()
+		a.closeAllTabs()
+		a.closeAllAsk = false
+	} else if res == 0 || res == ui.AlertDismissed {
+		a.closeAllAsk = false
+	}
 }
 
 func (a *App) closeAllTabs() {
@@ -948,6 +1045,7 @@ func (a *App) zoomTerminalFont(delta float32) {
 	a.touchActivity()
 	a.termFontSize = next
 	a.applyTerminalFontSize()
+	a.saveUIPrefs()
 }
 
 func (a *App) resetTerminalFont() {
@@ -960,6 +1058,7 @@ func (a *App) resetTerminalFont() {
 	a.touchActivity()
 	a.termFontSize = DefaultTerminalFontSize
 	a.applyTerminalFontSize()
+	a.saveUIPrefs()
 }
 
 func (a *App) clearActiveTerminalScreen() {
@@ -999,6 +1098,18 @@ func (a *App) reconnectOrRestartActiveTab() {
 		return
 	}
 	a.reconnectTab(active)
+}
+
+func (a *App) closeActivePane() {
+	if !a.unlocked {
+		return
+	}
+	active := a.activeSessionTab()
+	if active == nil {
+		return
+	}
+	a.touchActivity()
+	a.closeTabByID(active.id)
 }
 
 func (a *App) closeActiveTab() {

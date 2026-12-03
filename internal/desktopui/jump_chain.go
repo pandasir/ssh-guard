@@ -40,10 +40,10 @@ func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 				idx := i
 				ui.Row(c.Key(id)).Gap(5).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, names[id]).Grow(1).SingleLine()
-					if subtleButton(c, "上移", 3, 8).Disabled(idx == 0).Clicked() {
+					if applyDisabledButton(subtleButton(c, "上移", 3, 8), idx == 0).Clicked() {
 						swapA, swapB = idx, idx-1
 					}
-					if subtleButton(c, "下移", 3, 8).Disabled(idx == len(form.jumpIDs)-1).Clicked() {
+					if applyDisabledButton(subtleButton(c, "下移", 3, 8), idx == len(form.jumpIDs)-1).Clicked() {
 						swapA, swapB = idx, idx+1
 					}
 					if subtleButton(c, "移除", 3, 8).Clicked() {

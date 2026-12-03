@@ -188,3 +188,24 @@ func TestBastionQuickJumpParsingFocusIsolationAndLockCleanup(t *testing.T) {
 		t.Fatalf("LockVault did not drain jumpPool, active=%d", app.jumpPool.ActiveCount())
 	}
 }
+
+func TestHostModalCredentialErrorPreservesSecrets(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.platform = "windows/amd64"
+	app.openAddHostModal()
+	app.hostModal.name = "bad-agent"
+	app.hostModal.address = "10.0.0.5"
+	app.hostModal.username = "ops"
+	app.hostModal.authType = store.AuthAgent
+	app.hostModal.agentProvider = store.AgentPageant
+	app.hostModal.agentPipe = "invalid-pipe-path"
+	app.hostModal.ptySecret = "keep-pty-secret"
+	app.hostModal.ptyTOTP = "JBSWY3DPEHPK3PXP"
+	app.saveHostForm()
+	if !app.hostOpen || app.hostModal.errMsg == "" {
+		t.Fatal("expected invalid Pageant pipe validation failure")
+	}
+	if app.hostModal.ptySecret != "keep-pty-secret" || app.hostModal.ptyTOTP != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("credential error wiped PTY secrets: ptySecret=%q ptyTOTP=%q", app.hostModal.ptySecret, app.hostModal.ptyTOTP)
+	}
+}

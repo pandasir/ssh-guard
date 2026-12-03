@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"sync"
@@ -16,17 +15,22 @@ import (
 )
 
 type remoteTextEditor struct {
-	open, loading, saving, needsReopen bool
-	ctx                                context.Context
-	cancel                             context.CancelFunc
-	path, message                      string
-	revision                           *sshproxy.RemoteTextRevision
-	content                            *codeeditor.Buffer
-	view                               codeeditor.State
-	sizeVersion                        uint64
-	bytes                              int
-	mu                                 sync.Mutex
-	pending                            []byte
+	open, loading, saving, needsReopen, confirmDiscard bool
+	ctx                                                context.Context
+	cancel                                             context.CancelFunc
+	path, message                                      string
+	revision                                           *sshproxy.RemoteTextRevision
+	content                                            *codeeditor.Buffer
+	view                                               codeeditor.State
+	initialVersion                                     uint64
+	sizeVersion                                        uint64
+	bytes                                              int
+	mu                                                 sync.Mutex
+	pending                                            []byte
+}
+
+func (e *remoteTextEditor) dirty() bool {
+	return e != nil && e.content != nil && e.content.Version() != e.initialVersion
 }
 
 func (a *App) openRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, entry fs.FileInfo) {
@@ -40,6 +44,17 @@ func (a *App) openRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, entr
 	}
 	target, err := sshproxy.RemoteFilePath(panel.list.Path, entry.Name())
 	if err != nil {
+		return
+	}
+	a.openRemoteTextEditorPath(tab, panel, target)
+}
+
+func (a *App) openRemoteTextEditorPath(tab *SessionTab, panel *remoteFilePanel, target string) {
+	if tab != a.activeSessionTab() || !a.remotePanelConnected(tab, panel) || panel.busy || panel.pending != nil || panel.editor != nil {
+		return
+	}
+	if panel.live.IsPTYJump() {
+		panel.status, panel.failed = "交互式 PTY 跳板的 SFTP 通道连接跳板主机。请从实际端点的 SSH 会话编辑文件。", true
 		return
 	}
 	a.touchActivity()
@@ -78,6 +93,7 @@ func (a *App) openRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, entr
 			editor.view.SoftWrap = false
 			editor.view.Label = "文件内容"
 			editor.bytes, editor.sizeVersion = len(content), editor.content.Version()
+			editor.initialVersion = editor.sizeVersion
 			editor.revision = revision
 		})
 	}()
@@ -156,23 +172,60 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 		a.closeRemoteTextEditor(panel)
 		return
 	}
+	saveMod := ui.Ctrl
+	if a.isDarwin() {
+		saveMod = ui.Super
+	}
+	discardRequested := false
 	dialog := ui.DialogBase(c.Key(editor), &editor.open, func(backdrop, body ui.Element) {
 		styleModalPanel(backdrop, body, 790)
 		body.MaxHeight(660)
-		ui.Text(c, "编辑远程文本").FontSize(16).Bold().TextColor(colTextPrimary)
-		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+editor.path).TextColor(colTextSecondary)
+		body.OnShortcut(saveMod, ui.KeyS, func() {
+			a.saveRemoteTextEditor(tab, panel, editor)
+		})
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).Children(func() {
+				ui.Text(c, "编辑远程文本").FontSize(16).Bold().TextColor(colTextPrimary)
+				if editor.dirty() {
+					ui.Box(c).Padding(2, 7).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+						ui.Text(c, "● 未保存").FontSize(11).TextColor(colWarn).SingleLine()
+					})
+				}
+			})
+			if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+				discardRequested = true
+			}
+		})
+		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+editor.path).FontSize(12).TextColor(colTextSecondary)
 		if editor.loading {
 			ui.Text(c, "正在读取文件…").TextColor(colTextMuted)
 		}
-		if editor.message != "" {
-			ui.Text(c, editor.message).TextColor(colDanger)
-		}
+		errorBanner(c, editor.message)
 		if editor.revision != nil {
 			editor.view.ReadOnly = editor.saving
 			codeeditor.View(c.Key("sftp-editor-content"), &editor.view).FillWidth().Height(325).AutoFocus().
 				OnUnmount(func() { editor.view = codeeditor.State{} })
-			ui.Text(c, fmt.Sprintf("%d / %d 字节", editor.size(), sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(colTextSecondary)
-			ui.Text(c, "保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。").TextColor(colWarn)
+			curSize := editor.size()
+			sizeCol := colTextSecondary
+			if curSize > sshproxy.MaxRemoteTextBytes {
+				sizeCol = colDanger
+			}
+			ui.Text(c, formatByteSize(int64(curSize))+" / "+formatByteSize(sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(sizeCol)
+		}
+		if editor.confirmDiscard && editor.dirty() {
+			ui.Row(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).
+				Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "有未保存修改，确认放弃吗？").FontSize(12).TextColor(colWarn)
+				ui.Row(c).Gap(6).Children(func() {
+					if subtleButton(c, "继续编辑", 4, 9).Clicked() {
+						editor.confirmDiscard = false
+					}
+					if dangerActionButton(c, "放弃并关闭", 4, 9).Clicked() {
+						a.closeRemoteTextEditor(panel)
+						a.terminalFocus = tab.term
+					}
+				})
+			})
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			label := "关闭编辑器"
@@ -180,7 +233,15 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 				label = "取消并关闭"
 			}
 			if subtleButton(c, label, 5, 9).Clicked() {
-				editor.open = false
+				discardRequested = true
+			}
+			if editor.needsReopen && !editor.loading {
+				if subtleButton(c, "重新加载", 5, 9).Clicked() {
+					targetPath := editor.path
+					a.closeRemoteTextEditor(panel)
+					a.openRemoteTextEditorPath(tab, panel, targetPath)
+					return
+				}
 			}
 			if editor.revision == nil && !editor.loading {
 				if subtleButton(c, "下载文件", 5, 9).Clicked() {
@@ -194,15 +255,20 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 				}
 			}
 			if editor.revision != nil &&
-				glowPrimaryButton(c, "保存并替换", 5, 10).
-					Disabled(editor.saving || editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes).Clicked() {
+				applyDisabledButton(glowPrimaryButton(c, "保存并替换", 5, 10), editor.saving || editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes).
+					Tooltip("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。").Clicked() {
 				a.saveRemoteTextEditor(tab, panel, editor)
 			}
 		})
 	})
-	if dialog.Dismissed() || !editor.open {
-		a.closeRemoteTextEditor(panel)
-		a.terminalFocus = tab.term
+	if panel.editor == editor && (discardRequested || dialog.Dismissed() || !editor.open) {
+		if editor.dirty() && !editor.confirmDiscard {
+			editor.open = true
+			editor.confirmDiscard = true
+		} else {
+			a.closeRemoteTextEditor(panel)
+			a.terminalFocus = tab.term
+		}
 	}
 }
 

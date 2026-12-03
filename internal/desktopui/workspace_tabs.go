@@ -26,6 +26,7 @@ func (a *App) openSplitPicker(vertical bool) {
 		return
 	}
 	a.touchActivity()
+	a.closeSiblingModals()
 	a.splitPicker = splitPickerState{
 		open:     true,
 		vertical: vertical,
@@ -156,6 +157,58 @@ func (a *App) focusTerminalPane(pane *SessionTab) {
 	}
 }
 
+func (a *App) workspaceTabs() []*SessionTab {
+	var out []*SessionTab
+	for _, tab := range a.tabs {
+		if group := tab.workspace; group != nil {
+			if tab != group.root.firstPane() {
+				continue
+			}
+			if group.active != nil {
+				out = append(out, group.active)
+			} else {
+				out = append(out, tab)
+			}
+			continue
+		}
+		out = append(out, tab)
+	}
+	return out
+}
+
+func (a *App) switchWorkspaceTabByIndex(index int) {
+	tabs := a.workspaceTabs()
+	if index < 0 || index >= len(tabs) {
+		return
+	}
+	a.touchActivity()
+	a.focusTerminalPane(tabs[index])
+}
+
+func (a *App) cycleWorkspaceTab(delta int) {
+	tabs := a.workspaceTabs()
+	if len(tabs) < 2 {
+		return
+	}
+	active := a.activeSessionTab()
+	cur := -1
+	for i, t := range tabs {
+		if t == active || (active != nil && t.workspace != nil && t.workspace == active.workspace) {
+			cur = i
+			break
+		}
+	}
+	if cur < 0 {
+		cur = 0
+	}
+	next := (cur + delta) % len(tabs)
+	if next < 0 {
+		next += len(tabs)
+	}
+	a.touchActivity()
+	a.focusTerminalPane(tabs[next])
+}
+
 func (a *App) closeWorkspaceTab(pane *SessionTab) {
 	group := pane.workspace
 	if group == nil {
@@ -177,7 +230,7 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 	}
 	atLimit := pane.workspace.root.count() >= maxWorkspacePanes
 	rightTip, downTip, pickTip := "左右分屏 (⌘D)", "上下分屏 (⌘⇧D)", "选择主机分屏"
-	if a.platform != "darwin" {
+	if !a.isDarwin() {
 		rightTip, downTip = "左右分屏 (Ctrl+Shift+D)", "上下分屏 (Ctrl+Alt+D)"
 	}
 	if atLimit {
@@ -190,7 +243,7 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 			btn := ui.ButtonBase(c.Key(key)).Label(label).Tooltip(tip).
 				Size(w, 26).Center().Radius(5).Cursor(ui.CursorPointer)
 			if atLimit {
-				btn.Disabled(true).Opacity(0.38)
+				applyDisabledButton(btn, true)
 			} else if btn.Hovered() {
 				btn.Background(colSurfaceBtnHover)
 			}

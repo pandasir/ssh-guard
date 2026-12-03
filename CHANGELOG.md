@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.2
+
+- 桌面端交互与键盘流打磨：修复 `darwin/arm64` 下工作区与菜单快捷键识别、补充标签切换（`Cmd+1..9` / `Cmd+Shift+[`/`]`）及窗格/标签分离关闭快捷键（`Cmd+W` / `Cmd+Shift+W`），重构终端搜索浮动条，支持片段列表与 SFTP 文件列表键盘导航及预览/确认保护。
+- 表单安全、弹窗与界面一致性：校验失败前保留输入凭据、多问题交互认证按最终字段提交、增加“关闭所有会话”及转发规则删除二次确认、TOFU/命令守卫弹窗增强，并持久化终端字号与侧边栏显隐状态。
+- SFTP 抽屉与工作区去冗余：修复首次加载失败重试状态、可见项范围批量全选、远程编辑器未保存关闭确认与 `Cmd+S`/`Ctrl+S` 保存，精简状态栏/抽屉重复主机标识并将辅助说明收进 Hover Tooltip。
+
 ## 1.3.1
 
 - 分屏工作区重设计与交互优化：精简顶部工具栏并支持按需弹出分屏目标选择器，侧边栏右键菜单新增「在右侧分屏打开」与「在下方分屏打开」，并新增分屏及窗格焦点切换快捷键。

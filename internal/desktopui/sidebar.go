@@ -319,7 +319,7 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, active *SessionT
 					playBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-connect-%d", h.ID))).
 						Label("连接").Tooltip("连接").Size(20, 20).Center().Radius(5).Cursor(ui.CursorPointer)
 					if !canConnect {
-						playBtn.Disabled(true).Opacity(0.4)
+						playBtn.Disabled(true).Opacity(0.45).Cursor(ui.CursorDefault)
 					} else if playBtn.Hovered() {
 						playBtn.Background(colAccent)
 					} else {
@@ -399,7 +399,12 @@ func (a *App) renderSidebar(c *ui.Context) {
 					a.touchActivity()
 				}
 			})
-			if subtleButton(c.Key("manage-labels"), "⚙", 5, 8).Label("管理分组和标签").Tooltip("管理分组和标签").Clicked() {
+			settingsBtn := iconToolButton(c.Key("manage-labels"), iconSettingsSVG, "管理分组和标签", a.hostLabels.open).
+				Size(28, 28).Border(1, colBorder)
+			if !a.hostLabels.open && !settingsBtn.Hovered() && !settingsBtn.Pressed() {
+				settingsBtn.Background(colSurfaceBtn)
+			}
+			if settingsBtn.Clicked() {
 				a.touchActivity()
 				a.closeSiblingModals()
 				a.hostLabels = hostLabelDialog{open: true}
@@ -440,7 +445,14 @@ func (a *App) renderSidebar(c *ui.Context) {
 				}
 				ui.Column(c).Padding(28, 12).Gap(10).Center().Children(func() {
 					ui.Text(c, msg).FontSize(12).TextColor(colTextDim).TextAlign(ui.Center)
-					if !isFiltered {
+					if isFiltered {
+						if subtleButton(c, "重置筛选", 5, 12).Clicked() {
+							a.hostQuery = ""
+							a.groupFilter = 0
+							a.tagFilter = 0
+							a.bastionFilter = 0
+						}
+					} else {
 						if subtleButton(c, "导入 OpenSSH 配置", 5, 12).Clicked() {
 							a.openHostImport()
 						}

@@ -105,6 +105,10 @@ var (
 
 	iconSplitDownSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>`))
 
+	iconSettingsSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`))
+
+	iconFollowSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4"/><path d="M12 18v4"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>`))
+
 	// Luminous vector ">_" prompt emblem rendered inside the hero glass tile.
 	iconHeroPromptSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none">
 		<defs>
@@ -219,6 +223,31 @@ func styleModalPanel(backdrop, panel ui.Element, w float32) {
 	panel.Width(w).Padding(22).Gap(12).Radius(12).
 		Background(colModalBg).Border(1, colBorderStrong).
 		Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.65))
+}
+
+// modalHeader renders a consistent modal title row with a compact close button.
+func modalHeader(c *ui.Context, title string, onClose func(), closeDisabled ...bool) {
+	disabled := len(closeDisabled) > 0 && closeDisabled[0]
+	ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary).SingleLine().Shrink(1)
+		if onClose != nil {
+			if applyDisabledButton(subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭"), disabled).Clicked() {
+				onClose()
+			}
+		}
+	})
+}
+
+// errorBanner renders a consistent styled inline danger message box.
+func errorBanner(c *ui.Context, msg string) {
+	if msg == "" {
+		return
+	}
+	ui.Box(c).Padding(8, 10).Radius(7).
+		Background(colDangerBg).Border(1, colDangerBorder).
+		Children(func() {
+			ui.Text(c, msg).FontSize(12).TextColor(colDanger)
+		})
 }
 
 // iconToolButton renders a compact square icon-only button for toolbars and row hover actions.

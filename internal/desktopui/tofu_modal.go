@@ -2,6 +2,8 @@ package desktopui
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
@@ -169,11 +171,27 @@ func (a *App) renderTofuModal(c *ui.Context) {
 		if item.isMismatch {
 			titleColor = colDanger
 		}
-		ui.Text(c, title).FontSize(16).Bold().TextColor(titleColor)
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, title).FontSize(16).Bold().TextColor(titleColor).SingleLine().Shrink(1)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if len(a.tofuQueue) > 0 {
+					ui.Box(c).Padding(2, 8).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+						ui.Text(c, fmt.Sprintf("另有 %d 项待验证", len(a.tofuQueue))).FontSize(11).TextColor(colWarn).SingleLine()
+					})
+				}
+				if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+					a.dismissActiveTofu()
+				}
+			})
+		})
 		ui.Text(c, item.message).FontSize(13).LineHeight(1.5).TextColor(colTextSecondary)
 
+		cardBg, cardBorder := colInputBg, colBorder
+		if item.isMismatch {
+			cardBg, cardBorder = colDangerBg, colDangerBorder
+		}
 		ui.Column(c).Padding(12).Gap(6).Radius(8).
-			Background(colInputBg).Border(1, colBorder).Children(func() {
+			Background(cardBg).Border(1, cardBorder).Children(func() {
 			label := "目标主机"
 			if tab := a.findTabByID(item.tabID); tab != nil {
 				if tab.host.ID != item.endpoint.ID {
@@ -186,30 +204,30 @@ func (a *App) renderTofuModal(c *ui.Context) {
 			if item.isMismatch {
 				ui.Text(c, "历史已信任指纹: "+item.expectedFP).FontSize(12).TextColor(colWarn)
 			}
-			ui.Text(c, "当前收到指纹: "+item.fingerprint).FontSize(12).TextColor(colAccentText)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "当前收到指纹: "+item.fingerprint).FontSize(12).TextColor(colAccentText).Grow(1).Shrink(1)
+				if iconToolButton(c.Key("copy-tofu-fp"), iconCopySVG, "复制指纹", false).Clicked() {
+					c.Services().WriteClipboard(item.fingerprint)
+					a.pushToast("已复制公钥指纹", item.fingerprint, "info")
+				}
+			})
 		})
 
-		ui.Text(c, "可在目标服务器执行 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 核对指纹是否一致。").
+		ui.Text(c, "可在目标服务器执行 "+tofuVerifyCommand(item.keyType)+" 核对指纹是否一致。").
 			FontSize(11).TextColor(colTextDim)
 
-		if a.tofuErr != "" {
-			ui.Box(c).Padding(8, 10).Radius(7).
-				Background(colDangerBg).Border(1, colDangerBorder).
-				Children(func() {
-					ui.Text(c, a.tofuErr).FontSize(12).TextColor(colDanger)
-				})
-		}
+		errorBanner(c, a.tofuErr)
 
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if subtleButton(c, "取消连接", 6, 14).Clicked() {
 				a.dismissActiveTofu()
 			}
 			if item.isMismatch {
-				if dangerActionButton(c, trustLabel, 6, 14).Disabled(a.tofuBusy).Clicked() {
+				if applyDisabledButton(dangerActionButton(c, trustLabel, 6, 14), a.tofuBusy).Clicked() {
 					a.confirmActiveTofu()
 				}
 			} else {
-				if glowPrimaryButton(c, trustLabel, 6, 16).Disabled(a.tofuBusy).Clicked() {
+				if applyDisabledButton(glowPrimaryButton(c, trustLabel, 6, 16), a.tofuBusy).Clicked() {
 					a.confirmActiveTofu()
 				}
 			}
@@ -218,5 +236,19 @@ func (a *App) renderTofuModal(c *ui.Context) {
 
 	if m.Dismissed() {
 		a.dismissActiveTofu()
+	}
+}
+
+func tofuVerifyCommand(keyType string) string {
+	lower := strings.ToLower(keyType)
+	switch {
+	case strings.Contains(lower, "ed25519"):
+		return "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+	case strings.Contains(lower, "ecdsa"):
+		return "ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub"
+	case strings.Contains(lower, "rsa"):
+		return "ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub"
+	default:
+		return "ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub"
 	}
 }

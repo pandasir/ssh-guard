@@ -111,7 +111,7 @@ func (a *App) renderRecordingExport(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 520)
-		ui.Text(c, "导出明文录像").FontSize(16).Bold().TextColor(colTextPrimary)
+		modalHeader(c, "导出明文录像", a.closeRecordingExport)
 		if d.picking {
 			ui.Text(c, "正在选择保存位置…").TextColor(colTextMuted)
 			return
@@ -121,14 +121,12 @@ func (a *App) renderRecordingExport(c *ui.Context) {
 		if d.overwrite {
 			ui.Text(c, "确认后将替换已有文件。").TextColor(colWarn)
 		}
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(colDanger)
-		}
+		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 12).Clicked() {
 				a.closeRecordingExport()
 			}
-			if glowPrimaryButton(c, "确认导出", 6, 15).Disabled(d.done != nil).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, "确认导出", 6, 15), d.done != nil).Clicked() {
 				a.startRecordingExport(d)
 			}
 		})

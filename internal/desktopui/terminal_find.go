@@ -22,6 +22,7 @@ type terminalFind struct {
 	sentQuery string
 	sentMode  string
 	err       string
+	refocus   bool
 }
 
 func (a *App) canFindTerminal(tab *SessionTab) bool {
@@ -41,12 +42,14 @@ func (a *App) openTerminalFind() {
 		return
 	}
 	if a.terminalFind != nil && a.terminalFind.tab == tab && a.terminalFind.term == tab.term {
+		a.terminalFind.refocus = true
+		a.touchActivity()
 		return
 	}
 	a.closeTerminalFind()
 	a.touchActivity()
 	a.terminalFind = &terminalFind{
-		tab: tab, term: tab.term, searcher: any(tab.term).(terminalModeSearcher), mode: "literal",
+		tab: tab, term: tab.term, searcher: any(tab.term).(terminalModeSearcher), mode: "ignore-case",
 	}
 }
 
@@ -75,67 +78,93 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 	if !a.canFindTerminal(f.tab) {
 		return
 	}
-	ui.Row(c.Key("terminal-find")).Absolute().ZIndex(1).Top(9).Right(12).Left(12).
-		Height(40).Padding(4, 8).Gap(5).AlignItems(ui.Center).
-		Background(colSurfaceBtnHover).Border(1, colBorderStrong).Radius(7).
-		OnShortcut(0, ui.KeyEscape, a.dismissTerminalFind).
-		Children(func() {
-			input := ui.TextInput(c.Key("terminal-find-input"), &f.query).
-				Label("查找终端内容").Placeholder("搜索终端输出").Height(30).Grow(1).AutoFocus()
-			for _, mode := range []struct{ name, label string }{
-				{"literal", "区分大小写"},
-				{"ignore-case", "忽略大小写"},
-				{"regex", "正则"},
-			} {
-				button := subtleButton(c.Key(mode.name), mode.label, 4, 6)
-				if f.mode == mode.name {
-					button.Border(1, colTextSecondary)
-				}
-				if button.Clicked() {
-					f.mode = mode.name
-					input.Focus()
-				}
-			}
-			if f.query != f.sentQuery || f.mode != f.sentMode {
-				a.touchActivity()
-				f.sentQuery, f.sentMode, f.err = f.query, f.mode, ""
-				if err := f.searcher.SearchWithMode(f.query, f.mode); err != nil {
-					f.err = "无效正则"
-				}
-				c.After(time.Millisecond)
-			}
+	navMod := ui.Ctrl
+	navTipSuffix := " (Ctrl+G)"
+	prevTipSuffix := " (Ctrl+Shift+G)"
+	if a.isDarwin() {
+		navMod = ui.Super
+		navTipSuffix = " (⌘G)"
+		prevTipSuffix = " (⌘⇧G)"
+	}
 
-			status := f.term.SearchStatus()
-			result := ""
-			switch {
-			case f.err != "":
-				result = f.err
-			case f.query == "":
-			case status.Searching:
-				result = "搜索中…"
-				c.After(time.Millisecond)
-			case status.Total == 0:
-				result = "无匹配"
-			default:
-				result = fmt.Sprintf("%d / %d", status.Selected, status.Total)
+	bar := ui.Row(c.Key("terminal-find")).Absolute().ZIndex(1).Top(8).Right(12).MaxWidth(440).
+		Height(38).Padding(4, 8).Gap(4).AlignItems(ui.Center).
+		Background(colModalBg).Border(1, colBorderStrong).Radius(8).
+		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.45)).
+		OnShortcut(0, ui.KeyEscape, a.dismissTerminalFind)
+	bar.Children(func() {
+		input := ui.TextInput(c.Key("terminal-find-input"), &f.query).
+			Label("查找终端内容").Placeholder("查找…").Height(28).MinWidth(130).Grow(1).AutoFocus()
+		if f.refocus {
+			f.refocus = false
+			input.Focus()
+		}
+
+		toggleMode := func(key, text, label, tip, targetMode string) {
+			active := f.mode == targetMode
+			btn := subtleButton(c.Key(key), text, 3, 6).Label(label).Tooltip(tip)
+			if active {
+				btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
 			}
-			if result != "" {
-				ui.Text(c, result).FontSize(12).TextColor(colTextSecondary).SingleLine()
-			}
-			if subtleButton(c.Key("terminal-find-previous"), "上一处", 4, 6).Clicked() || input.Shortcut(ui.Shift, ui.KeyEnter) {
-				f.term.SearchPrevious()
+			if btn.Clicked() {
+				if active {
+					f.mode = "ignore-case"
+				} else {
+					f.mode = targetMode
+				}
 				input.Focus()
-				a.touchActivity()
-				c.After(time.Millisecond)
 			}
-			if subtleButton(c.Key("terminal-find-next"), "下一处", 4, 6).Clicked() || input.Submitted() {
-				f.term.SearchNext()
-				input.Focus()
-				a.touchActivity()
-				c.After(time.Millisecond)
+		}
+		toggleMode("literal", "Aa", "区分大小写", "区分大小写", "literal")
+		toggleMode("regex", ".*", "正则", "正则表达式", "regex")
+
+		if f.query != f.sentQuery || f.mode != f.sentMode {
+			a.touchActivity()
+			f.sentQuery, f.sentMode, f.err = f.query, f.mode, ""
+			if err := f.searcher.SearchWithMode(f.query, f.mode); err != nil {
+				f.err = "无效正则"
 			}
-			if subtleButton(c.Key("terminal-find-close"), "关闭搜索", 4, 6).Clicked() {
-				a.dismissTerminalFind()
-			}
-		})
+			c.After(20 * time.Millisecond)
+		}
+
+		status := f.term.SearchStatus()
+		result := ""
+		resultColor := colTextSecondary
+		switch {
+		case f.err != "":
+			result = f.err
+			resultColor = colDanger
+		case f.query == "":
+		case status.Searching:
+			result = "搜索中…"
+			c.After(20 * time.Millisecond)
+		case status.Total == 0:
+			result = "无匹配"
+			resultColor = colTextMuted
+		default:
+			result = fmt.Sprintf("%d / %d", status.Selected, status.Total)
+		}
+		if result != "" {
+			ui.Text(c, result).FontSize(11.5).TextColor(resultColor).SingleLine()
+		}
+
+		noMatches := f.query == "" || f.err != "" || status.Total == 0
+		prevBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-previous"), "↑", 3, 6).Label("上一处").Tooltip("上一处"+prevTipSuffix), noMatches)
+		if (prevBtn.Clicked() || input.Shortcut(ui.Shift, ui.KeyEnter) || bar.Shortcut(navMod|ui.Shift, ui.KeyG)) && !noMatches {
+			f.term.SearchPrevious()
+			input.Focus()
+			a.touchActivity()
+			c.After(20 * time.Millisecond)
+		}
+		nextBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-next"), "↓", 3, 6).Label("下一处").Tooltip("下一处"+navTipSuffix), noMatches)
+		if (nextBtn.Clicked() || input.Submitted() || bar.Shortcut(navMod, ui.KeyG)) && !noMatches {
+			f.term.SearchNext()
+			input.Focus()
+			a.touchActivity()
+			c.After(20 * time.Millisecond)
+		}
+		if subtleButton(c.Key("terminal-find-close"), "×", 3, 6).Label("关闭搜索").Tooltip("关闭搜索 (Esc)").Clicked() {
+			a.dismissTerminalFind()
+		}
+	})
 }

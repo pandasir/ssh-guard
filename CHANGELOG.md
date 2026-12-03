@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.1
+
+- 分屏工作区重设计与交互优化：精简顶部工具栏并支持按需弹出分屏目标选择器，侧边栏右键菜单新增「在右侧分屏打开」与「在下方分屏打开」，并新增分屏及窗格焦点切换快捷键。
+- 界面文案与信息密度精简：移除主窗口标题、解锁页、顶部状态栏与空状态中的宣传语及开发态技术徽章，统一精简连接状态展示。
+- 构建与更新流程调整：禁用应用内增量更新包生成（`deltas: 0`），并同步移除发布工作流中的 `.delta` 产物收集。
+
 ## 1.3.0
 
 - SSH 工作区支持最多四个独立窗格，可横向或纵向分屏，并为各窗格分别管理 SSH 会话、录像和 SFTP 抽屉。

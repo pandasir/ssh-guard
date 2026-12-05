@@ -23,6 +23,7 @@ import (
 	"ssh-guard/internal/privatefile"
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
+	"ssh-guard/internal/termhighlight"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -134,9 +135,13 @@ type App struct {
 	nextTabSeq    int
 	nextLocalSeq  int
 	termFontSize   float32
-	termPrefs      terminalPreferences
-	termPrefsModal *terminalPrefsDialog
-	pastePreview   *pastePreviewDialog
+	termPrefs       terminalPreferences
+	termPrefsModal  *terminalPrefsDialog
+	highlightRules  []termhighlight.CustomRule
+	tagHighlightMap map[string]string
+	highlightVer    atomic.Uint64
+	highlightModal  *highlightRulesDialog
+	pastePreview    *pastePreviewDialog
 	openURLModal   *openURLDialog
 	terminalFind   *terminalFind
 	terminalFocus *terminal.Terminal
@@ -447,6 +452,9 @@ func (a *App) LockVault(reason string) {
 	a.bastionFilter = 0
 	a.hostLabels = hostLabelDialog{}
 	a.termPrefsModal = nil
+	a.highlightModal = nil
+	a.highlightRules = nil
+	a.tagHighlightMap = nil
 	a.clearPastePreview()
 	a.openURLModal = nil
 
@@ -606,6 +614,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderRecordingRetention(c)
 	a.renderReplayModal(c)
 	a.renderTerminalPrefsModal(c)
+	a.renderHighlightRulesModal(c)
 	a.renderPastePreviewModal(c)
 	a.renderOpenURLModal(c)
 	a.renderAboutModal(c)
@@ -637,6 +646,7 @@ func (a *App) closeSiblingModals() {
 	a.recordingRetention = nil
 	a.stopReplay()
 	a.termPrefsModal = nil
+	a.highlightModal = nil
 	a.clearPastePreview()
 	a.openURLModal = nil
 	a.aboutOpen = false
@@ -660,8 +670,10 @@ type uiPrefs struct {
 	TermFontFamily   string  `json:"term_font_family,omitempty"`
 	TermLineHeight   float32 `json:"term_line_height,omitempty"`
 	TermCursorStyle  string  `json:"term_cursor_style,omitempty"`
-	TermScrollbackKB int     `json:"term_scrollback_kb,omitempty"`
-	TermNotifyLong   *bool   `json:"term_notify_long_cmd,omitempty"`
+	TermScrollbackKB       int     `json:"term_scrollback_kb,omitempty"`
+	TermNotifyLong         *bool   `json:"term_notify_long_cmd,omitempty"`
+	TermHighlightScheme    string  `json:"term_highlight_scheme,omitempty"`
+	TermHighlightAltScreen bool    `json:"term_highlight_alt_screen,omitempty"`
 }
 
 var uiPrefsTmpSeq atomic.Uint64
@@ -702,14 +714,16 @@ func (a *App) loadUIPrefs() {
 		notifyLong = *prefs.TermNotifyLong
 	}
 	a.termPrefs = normalizeTerminalPreferences(terminalPreferences{
-		CopyOnSelect:  prefs.TermCopyOnSelect,
-		RightClick:    prefs.TermRightClick,
-		ColorScheme:   prefs.TermColorScheme,
-		FontFamily:    prefs.TermFontFamily,
-		LineHeight:    prefs.TermLineHeight,
-		CursorStyle:   prefs.TermCursorStyle,
-		ScrollbackKB:  prefs.TermScrollbackKB,
-		NotifyLongCmd: notifyLong,
+		CopyOnSelect:       prefs.TermCopyOnSelect,
+		RightClick:         prefs.TermRightClick,
+		ColorScheme:        prefs.TermColorScheme,
+		FontFamily:         prefs.TermFontFamily,
+		LineHeight:         prefs.TermLineHeight,
+		CursorStyle:        prefs.TermCursorStyle,
+		ScrollbackKB:       prefs.TermScrollbackKB,
+		NotifyLongCmd:      notifyLong,
+		HighlightScheme:    prefs.TermHighlightScheme,
+		HighlightAltScreen: prefs.TermHighlightAltScreen,
 	})
 }
 
@@ -729,8 +743,10 @@ func (a *App) saveUIPrefs() {
 		TermFontFamily:   tp.FontFamily,
 		TermLineHeight:   tp.LineHeight,
 		TermCursorStyle:  tp.CursorStyle,
-		TermScrollbackKB: tp.ScrollbackKB,
-		TermNotifyLong:   &notifyLong,
+		TermScrollbackKB:       tp.ScrollbackKB,
+		TermNotifyLong:         &notifyLong,
+		TermHighlightScheme:    tp.HighlightScheme,
+		TermHighlightAltScreen: tp.HighlightAltScreen,
 	})
 	if err != nil {
 		return
@@ -772,6 +788,7 @@ func (a *App) loadHosts() error {
 	a.hostGroups = groups
 	a.hostTags = tags
 	a.sshKeys = keys
+	a.reloadHighlightConfig()
 	return nil
 }
 

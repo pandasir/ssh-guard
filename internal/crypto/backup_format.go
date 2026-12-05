@@ -35,7 +35,7 @@ func NewBackupCipher(password string) (*BackupCipher, error) {
 
 func (b *BackupCipher) Version() byte { return b.header[len(backupMagic)-1] }
 
-func supportedBackupVersion(version byte) bool { return version >= 1 && version <= 3 }
+func supportedBackupVersion(version byte) bool { return version >= 1 && version <= 4 }
 
 func NewBackupCipherVersion(password string, version byte) (*BackupCipher, error) {
 	if !supportedBackupVersion(version) {

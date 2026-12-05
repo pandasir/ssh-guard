@@ -92,6 +92,11 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			c.OnWindowShortcut(zoomMod, ui.KeyEnter, a.toggleWorkspacePaneZoom)
 		}
 		if len(a.tabs) > 0 {
+			hlMod := ui.Ctrl | ui.Shift
+			if a.isDarwin() {
+				hlMod = ui.Super | ui.Shift
+			}
+			c.OnWindowShortcut(hlMod, ui.KeyH, a.toggleActiveTabHighlight)
 			if a.isDarwin() {
 				c.OnWindowShortcut(ui.Super, ui.KeyW, a.closeActivePane)
 				c.OnWindowShortcut(ui.Super|ui.Shift, ui.KeyW, a.closeActiveTab)
@@ -361,7 +366,7 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
-	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil || a.termPrefsModal != nil || a.pastePreview != nil || a.openURLModal != nil {
+	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil || a.termPrefsModal != nil || a.highlightModal != nil || a.pastePreview != nil || a.openURLModal != nil {
 		return true
 	}
 	if active != nil && active.authPrompt != nil {

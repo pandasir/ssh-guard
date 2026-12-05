@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -244,6 +244,31 @@ CREATE UNIQUE INDEX vault_quick_unlock_active ON vault_quick_unlock(local_scope)
 `
 
 const removeQuickUnlockSchema = `DROP TABLE IF EXISTS vault_quick_unlock;`
+
+const highlightSchema = `
+ALTER TABLE hosts ADD COLUMN highlight_scheme TEXT NOT NULL DEFAULT '' CHECK (highlight_scheme IN ('', 'linux', 'logs', 'network', 'off'));
+
+CREATE TABLE tag_highlight_schemes (
+	tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,
+	scheme_id TEXT NOT NULL CHECK (scheme_id IN ('linux', 'logs', 'network', 'off'))
+);
+
+CREATE TABLE highlight_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+	pattern TEXT NOT NULL CHECK (length(trim(pattern)) > 0),
+	match_mode TEXT NOT NULL DEFAULT 'literal' CHECK (match_mode IN ('literal', 'regex')),
+	ignore_case INTEGER NOT NULL DEFAULT 0 CHECK (ignore_case IN (0, 1)),
+	scheme_scope TEXT NOT NULL DEFAULT 'all' CHECK (scheme_scope IN ('all', 'linux', 'logs', 'network')),
+	color_slot TEXT NOT NULL DEFAULT 'warning',
+	bold INTEGER NOT NULL DEFAULT 0 CHECK (bold IN (0, 1)),
+	italic INTEGER NOT NULL DEFAULT 0 CHECK (italic IN (0, 1)),
+	underline INTEGER NOT NULL DEFAULT 0 CHECK (underline IN (0, 1)),
+	override_fg INTEGER NOT NULL DEFAULT 0 CHECK (override_fg IN (0, 1)),
+	priority INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+);
+`
 
 func backfillRecordingRetentionTimes(ctx context.Context, conn *sql.Conn) error {
 	var after string

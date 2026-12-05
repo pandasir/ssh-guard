@@ -10,6 +10,7 @@ import (
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
+	"ssh-guard/internal/termhighlight"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -50,6 +51,7 @@ type hostFormState struct {
 	hasPTYTOTP          bool
 	proxyCmdBin         string
 	proxyCmdArgsText    string
+	highlightScheme     string
 	routePending        bool
 	confirmDirect       bool
 	activeTab           int // 0=连接与认证, 1=路由与网络, 2=分组与备注
@@ -148,6 +150,7 @@ func (a *App) openAddHostModal() {
 	a.hostModal.hasPTYTOTP = false
 	a.hostModal.proxyCmdBin = ""
 	a.hostModal.proxyCmdArgsText = ""
+	a.hostModal.highlightScheme = ""
 	a.hostModal.routePending = false
 	a.hostModal.confirmDirect = false
 	a.hostModal.activeTab = 0
@@ -203,6 +206,7 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.hasPTYTOTP = h.HasPTYTOTP
 	a.hostModal.proxyCmdBin = h.ProxyCmdBin
 	a.hostModal.proxyCmdArgsText = strings.Join(h.ProxyCmdArgs, "\n")
+	a.hostModal.highlightScheme = termhighlight.NormalizeBindingScheme(h.HighlightScheme)
 	a.hostModal.routePending = h.RoutePending
 	a.hostModal.confirmDirect = false
 	a.hostModal.activeTab = 0
@@ -304,6 +308,7 @@ func (a *App) saveHostForm() {
 	}
 	h.Name, h.Username, h.Address, h.Port = name, username, address, port
 	h.GuardEnabled, h.Notes = f.guardEnabled, strings.TrimSpace(f.notes)
+	h.HighlightScheme = termhighlight.NormalizeBindingScheme(f.highlightScheme)
 	h.GroupID, h.TagIDs = f.groupID, f.tagIDs
 	h.JumpIDs = f.jumpIDs
 	h.ProxyKind, h.ProxyAddress = f.proxyKind, proxyAddr
@@ -871,6 +876,13 @@ func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
 	sectionBg := ui.RGBA(15, 23, 42, 0.55)
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
 		a.renderHostFormLabels(c, f)
+		hlOpts := hostHighlightOptions()
+		curHL := hostHighlightLabel(f.highlightScheme)
+		ui.Field(c, "语法高亮", func() {
+			if ui.Select(c.Key("host-highlight-scheme"), &curHL, hlOpts).Changed() {
+				f.highlightScheme = hostHighlightIDByLabel(curHL)
+			}
+		})
 		ui.Field(c, "备注", func() {
 			if ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息").Submitted() {
 				a.saveHostForm()

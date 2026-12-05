@@ -1,20 +1,425 @@
+diff --git a/plugins/terminal/highlight.go b/plugins/terminal/highlight.go
+new file mode 100644
+index 0000000..82fdb18
+--- /dev/null
++++ b/plugins/terminal/highlight.go
+@@ -0,0 +1,211 @@
++package terminal
++
++import (
++	"unicode/utf8"
++
++	"github.com/egoist/mygo/plugins/terminal/internal/vt"
++)
++
++// HighlightStyle describes render-time style overrides for a range of terminal cells.
++// ColorSlot and BgSlot are 1-based ANSI 16-color palette indices (1..16); 0 leaves
++// the corresponding color unchanged.
++type HighlightStyle struct {
++	ColorSlot  uint8
++	BgSlot     uint8
++	Bold       bool
++	Italic     bool
++	Underline  bool
++	OverrideFG bool
++	OverrideBG bool
++}
++
++// HighlightSpan is a half-open column range [StartCol, EndCol) to style on a row.
++type HighlightSpan struct {
++	StartCol int
++	EndCol   int
++	Style    HighlightStyle
++}
++
++// RowHighlighter computes render-time syntax highlight spans for a visible terminal row.
++// Implementations must be safe to call on the UI render thread.
++type RowHighlighter interface {
++	Version() uint64
++	AllowAltScreen() bool
++	HighlightRow(text string, colOfByte []int, dst []HighlightSpan) []HighlightSpan
++}
++
++// SetHighlighter installs or clears the render-time row highlighter and requests a repaint.
++func (t *Terminal) SetHighlighter(h RowHighlighter) {
++	t.mu.Lock()
++	t.hl = h
++	t.hlRepaint = true
++	t.mu.Unlock()
++	t.redraw()
++}
++
++type funcRowHighlighter struct {
++	versionFn  func() uint64
++	allowAltFn func() bool
++	scanFn     func(text string, colOfByte []int, emit func(startCol, endCol int, colorSlot, bgSlot, flags uint8))
++}
++
++func (f *funcRowHighlighter) Version() uint64 {
++	if f.versionFn == nil {
++		return 0
++	}
++	return f.versionFn()
++}
++
++func (f *funcRowHighlighter) AllowAltScreen() bool {
++	if f.allowAltFn == nil {
++		return false
++	}
++	return f.allowAltFn()
++}
++
++func (f *funcRowHighlighter) HighlightRow(text string, colOfByte []int, dst []HighlightSpan) []HighlightSpan {
++	if f.scanFn == nil {
++		return dst
++	}
++	f.scanFn(text, colOfByte, func(startCol, endCol int, colorSlot, bgSlot, flags uint8) {
++		dst = append(dst, HighlightSpan{
++			StartCol: startCol,
++			EndCol:   endCol,
++			Style: HighlightStyle{
++				ColorSlot:  colorSlot,
++				BgSlot:     bgSlot,
++				Bold:       flags&1 != 0,
++				Italic:     flags&2 != 0,
++				Underline:  flags&4 != 0,
++				OverrideFG: flags&8 != 0,
++				OverrideBG: flags&16 != 0,
++			},
++		})
++	})
++	return dst
++}
++
++// SetHighlightFunc installs a primitive-typed row highlighter (or clears it when scanFn is nil)
++// so callers can bind through a structural interface without naming patch-only types.
++func (t *Terminal) SetHighlightFunc(
++	versionFn func() uint64,
++	allowAltFn func() bool,
++	scanFn func(text string, colOfByte []int, emit func(startCol, endCol int, colorSlot, bgSlot, flags uint8)),
++) {
++	if scanFn == nil {
++		t.SetHighlighter(nil)
++		return
++	}
++	t.SetHighlighter(&funcRowHighlighter{
++		versionFn:  versionFn,
++		allowAltFn: allowAltFn,
++		scanFn:     scanFn,
++	})
++}
++
++// InvalidateHighlight forces visible rows to re-run the installed highlighter on the next frame.
++func (t *Terminal) InvalidateHighlight() {
++	t.mu.Lock()
++	if t.hl != nil {
++		t.hlRepaint = true
++	}
++	t.mu.Unlock()
++	t.redraw()
++}
++
++func (v *view) prepareRowHighlight(cells []vt.Cell, cols int, hl RowHighlighter) bool {
++	if hl == nil {
++		return false
++	}
++	n := min(len(cells), cols)
++	for n > 0 && cells[n-1] == (vt.Cell{}) {
++		n--
++	}
++	if n == 0 {
++		return false
++	}
++
++	text := v.hlText[:0]
++	colOfByte := v.hlColOfByte[:0]
++	var enc [utf8.UTFMax]byte
++	for x := 0; x < n; x++ {
++		c := cells[x]
++		if c.Wide == vt.SpacerTail || c.Wide == vt.SpacerHead {
++			continue
++		}
++		cp := c.Codepoint
++		if cp == 0 || cp == placeholder {
++			cp = ' '
++		}
++		sz := utf8.EncodeRune(enc[:], cp)
++		text = append(text, enc[:sz]...)
++		for range sz {
++			colOfByte = append(colOfByte, x)
++		}
++	}
++	v.hlText = text
++	v.hlColOfByte = colOfByte
++	if len(text) == 0 {
++		return false
++	}
++
++	v.hlSpans = hl.HighlightRow(string(text), colOfByte, v.hlSpans[:0])
++	if len(v.hlSpans) == 0 {
++		return false
++	}
++
++	if cap(v.hlCells) < cols {
++		v.hlCells = make([]HighlightStyle, cols)
++		v.hlHas = make([]bool, cols)
++	}
++	v.hlCells = v.hlCells[:cols]
++	v.hlHas = v.hlHas[:cols]
++	clear(v.hlHas)
++
++	applied := false
++	for _, sp := range v.hlSpans {
++		s := max(sp.StartCol, 0)
++		e := min(sp.EndCol, cols)
++		if s >= e {
++			continue
++		}
++		for x := s; x < e; x++ {
++			v.hlCells[x] = sp.Style
++			v.hlHas[x] = true
++			applied = true
++		}
++	}
++	return applied
++}
++
++func applyHighlight(st resolved, hl HighlightStyle, pal *[256]vt.RGB, contrast float32) resolved {
++	if st.inverse {
++		return st
++	}
++	fgChanged := false
++	bgChanged := false
++	if hl.ColorSlot >= 1 && hl.ColorSlot <= 16 && (hl.OverrideFG || !st.hasFG) {
++		fg := color(pal[hl.ColorSlot-1])
++		st.fg = fg
++		st.shapeFg = fg
++		fgChanged = true
++	}
++	if hl.BgSlot >= 1 && hl.BgSlot <= 16 && (hl.OverrideBG || !st.hasBg) {
++		st.bg = color(pal[hl.BgSlot-1])
++		st.hasBg = true
++		bgChanged = true
++	}
++	if (fgChanged || bgChanged) && contrast > 1 {
++		st.fg = contrasted(st.fg, st.bg, contrast)
++	}
++	if hl.Bold {
++		st.variant |= 1
++	}
++	if hl.Italic {
++		st.variant |= 2
++	}
++	if hl.Underline && st.underline == 0 {
++		st.underline = 1
++	}
++	return st
++}
+diff --git a/plugins/terminal/highlight_test.go b/plugins/terminal/highlight_test.go
+new file mode 100644
+index 0000000..ad6039a
+--- /dev/null
++++ b/plugins/terminal/highlight_test.go
+@@ -0,0 +1,161 @@
++package terminal
++
++import (
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++type testRowHighlighter struct {
++	version        atomic.Uint64
++	allowAltScreen atomic.Bool
++	needle         string
++	style          HighlightStyle
++}
++
++func (h *testRowHighlighter) Version() uint64      { return h.version.Load() }
++func (h *testRowHighlighter) AllowAltScreen() bool { return h.allowAltScreen.Load() }
++
++func (h *testRowHighlighter) HighlightRow(text string, colOfByte []int, dst []HighlightSpan) []HighlightSpan {
++	if h.needle == "" {
++		return dst
++	}
++	idx := strings.Index(text, h.needle)
++	if idx < 0 || idx >= len(colOfByte) {
++		return dst
++	}
++	startCol := colOfByte[idx]
++	endIdx := idx + len(h.needle)
++	var endCol int
++	if endIdx < len(colOfByte) {
++		endCol = colOfByte[endIdx]
++	} else {
++		endCol = colOfByte[len(colOfByte)-1] + 2
++	}
++	return append(dst, HighlightSpan{
++		StartCol: startCol,
++		EndCol:   endCol,
++		Style:    h.style,
++	})
++}
++
++func runColorAtCol(line *rowCache, col int16) (ui.Color, bool) {
++	for _, r := range line.runs {
++		for _, c := range r.cols {
++			if c == col {
++				return r.c, true
++			}
++		}
++	}
++	return ui.Color{}, false
++}
++
++func TestSSHGuardHighlightRenderAndInvalidation(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe(), Scrollback: 64 * 1024})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 600, 200)
++	tester.Frame()
++
++	// Row 0: plain "status ERROR ok"
++	// Row 1: ANSI green "\x1b[32mERROR\x1b[0m"
++	// Row 2: wide CJK "中文ERROR" -> '中'(0..1), '文'(2..3), 'E'(4)
++	term.Feed([]byte("status ERROR ok\r\n\x1b[32mERROR\x1b[0m\r\n中文ERROR\r\n"))
++	tester.Frame()
++
++	defFG := color(term.v.colors.Foreground)
++	palRed := color(term.v.colors.Palette[1])
++	palGreen := color(term.v.colors.Palette[2])
++	palYellow := color(term.v.colors.Palette[3])
++
++	if got, ok := runColorAtCol(&term.v.lines[0], 7); !ok || got != defFG {
++		t.Fatalf("without highlighter: col 7 got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++
++	hl := &testRowHighlighter{
++		needle: "ERROR",
++		style:  HighlightStyle{ColorSlot: 2, Bold: true}, // ANSI index 1 = red
++	}
++	hl.version.Store(1)
++	term.SetHighlighter(hl)
++	tester.Frame()
++
++	// Row 0 plain text should be red.
++	if got, ok := runColorAtCol(&term.v.lines[0], 7); !ok || got != palRed {
++		t.Fatalf("row 0 col 7: got %v (ok=%v), want red %v", got, ok, palRed)
++	}
++	// Row 1 ANSI green should be preserved because OverrideFG is false.
++	if got, ok := runColorAtCol(&term.v.lines[1], 0); !ok || got != palGreen {
++		t.Fatalf("row 1 col 0 (ANSI preserved): got %v (ok=%v), want green %v", got, ok, palGreen)
++	}
++	// Row 2 wide CJK: '中' at 0, '文' at 2, 'E' at 4.
++	if got, ok := runColorAtCol(&term.v.lines[2], 0); !ok || got != defFG {
++		t.Fatalf("row 2 col 0 (wide prefix): got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++	if got, ok := runColorAtCol(&term.v.lines[2], 4); !ok || got != palRed {
++		t.Fatalf("row 2 col 4 (after wide chars): got %v (ok=%v), want red %v", got, ok, palRed)
++	}
++
++	// Bump version with OverrideFG=true and yellow slot: must repaint immediately without new PTY output.
++	hl.style = HighlightStyle{ColorSlot: 4, OverrideFG: true} // ANSI index 3 = yellow
++	hl.version.Store(2)
++	term.InvalidateHighlight()
++	tester.Frame()
++
++	if got, ok := runColorAtCol(&term.v.lines[1], 0); !ok || got != palYellow {
++		t.Fatalf("row 1 col 0 (OverrideFG): got %v (ok=%v), want yellow %v", got, ok, palYellow)
++	}
++
++	// Clearing highlighter restores default FG immediately.
++	term.SetHighlighter(nil)
++	tester.Frame()
++	if got, ok := runColorAtCol(&term.v.lines[0], 7); !ok || got != defFG {
++		t.Fatalf("after clearing highlighter: col 7 got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++}
++
++func TestSSHGuardHighlightAltScreen(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe(), Scrollback: 64 * 1024})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 600, 200)
++	tester.Frame()
++
++	hl := &testRowHighlighter{
++		needle: "ERROR",
++		style:  HighlightStyle{ColorSlot: 2},
++	}
++	hl.version.Store(1)
++	term.SetHighlighter(hl)
++
++	// Enter alternate screen and print ERROR.
++	term.Feed([]byte("\x1b[?1049hERROR\r\n"))
++	tester.Frame()
++
++	defFG := color(term.v.colors.Foreground)
++	palRed := color(term.v.colors.Palette[1])
++
++	if got, ok := runColorAtCol(&term.v.lines[0], 0); !ok || got != defFG {
++		t.Fatalf("alt screen with AllowAltScreen=false: got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++
++	// Enable alt-screen highlighting and bump version.
++	hl.allowAltScreen.Store(true)
++	hl.version.Store(2)
++	term.InvalidateHighlight()
++	tester.Frame()
++
++	if got, ok := runColorAtCol(&term.v.lines[0], 0); !ok || got != palRed {
++		t.Fatalf("alt screen with AllowAltScreen=true: got %v (ok=%v), want red %v", got, ok, palRed)
++	}
++}
 diff --git a/plugins/terminal/paint.go b/plugins/terminal/paint.go
-index b7a629d..e2ad842 100644
+index b7a629d..cd69770 100644
 --- a/plugins/terminal/paint.go
 +++ b/plugins/terminal/paint.go
-@@ -148,8 +148,10 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
+@@ -148,8 +148,14 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
  		t.held = false
  	}
  	held := t.held
 +	repaintFind := !held && t.find.repaint
++	repaintHL := !held && t.hlRepaint
++	hl := t.hl
++	altScreen := t.term.AltScreen()
  	if !held {
  		t.rs.BeginUpdate(t.term)
 +		t.find.repaint = false
++		t.hlRepaint = false
  	}
  	v.scrollbar = t.term.Scrollbar()
  	v.barStyle = ui.ScrollbarStyle{}.Resolve(p.Theme())
-@@ -172,7 +174,7 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
- 	if colors != v.colors || contrast != v.contrast || len(prev) != rows {
+@@ -166,13 +172,23 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
+ 	}
+ 	colors := rs.Colors()
+ 	cols, rows := rs.Size()
++	activeHL := hl
++	if activeHL != nil && altScreen && !activeHL.AllowAltScreen() {
++		activeHL = nil
++	}
++	var hlVer uint64
++	if activeHL != nil {
++		hlVer = activeHL.Version()
++	}
++	hlChanged := repaintHL || activeHL != v.hl || hlVer != v.hlVersion || altScreen != v.hlAlt
++	v.hl, v.hlVersion, v.hlAlt = activeHL, hlVer, altScreen
+ 	// No row of the last frame is taken when the colors or the number
+ 	// of rows changed: every row is made again.
+ 	prev := v.lines
+-	if colors != v.colors || contrast != v.contrast || len(prev) != rows {
++	if colors != v.colors || contrast != v.contrast || len(prev) != rows || hlChanged {
  		prev = nil
  	}
 -	all := prev == nil || rs.Dirty() == vt.Full
@@ -22,6 +427,41 @@ index b7a629d..e2ad842 100644
  	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
  	v.updateRows(rs, prev, all, cols, rows)
  	rs.Clean()
+@@ -317,6 +333,7 @@ func bit(b bool) byte {
+ type resolved struct {
+ 	fg, bg, ul       ui.Color
+ 	shapeFg          ui.Color // fg without the minimum contrast (noMinContrast)
++	hasFG            bool
+ 	hasBg, hasUl     bool
+ 	variant          int // 1 bold, 2 italic
+ 	inverse          bool
+@@ -337,7 +354,7 @@ func (v *view) resolve(s vt.Style) resolved {
+ 		return color(def), false
+ 	}
+ 	var r resolved
+-	r.fg, _ = col(s.FG, v.colors.Foreground)
++	r.fg, r.hasFG = col(s.FG, v.colors.Foreground)
+ 	r.bg, r.hasBg = col(s.BG, v.colors.Background)
+ 	r.ul, r.hasUl = col(s.UnderlineColor, v.colors.Foreground)
+ 	if s.Inverse {
+@@ -450,6 +467,7 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
+ 		v.shapeRun(line, run.text, run.cols, run.widths, run.fg, run.variant)
+ 		run.text, run.cols, run.widths = run.text[:0], run.cols[:0], run.widths[:0]
+ 	}
++	hasHL := v.prepareRowHighlight(cells, cols, v.hl)
+ 	var buf []rune
+ 	for x := 0; x < len(cells) && x < cols; x++ {
+ 		c := cells[x]
+@@ -469,6 +487,9 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
+ 			}
+ 			st.bg, st.hasBg = color(bg), true
+ 		}
++		if hasHL && x < len(v.hlHas) && v.hlHas[x] {
++			st = applyHighlight(st, v.hlCells[x], &v.colors.Palette, v.contrast)
++		}
+ 		if !st.hasBg || st.bg == def.bg {
+ 			line.filled = false
+ 		}
 diff --git a/plugins/terminal/search.go b/plugins/terminal/search.go
 index a0f05d4..e78835c 100644
 --- a/plugins/terminal/search.go
@@ -528,3 +968,39 @@ index 0000000..519225c
 +		})
 +	}
 +}
+diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
+index 2153893..9f55b82 100644
+--- a/plugins/terminal/terminal.go
++++ b/plugins/terminal/terminal.go
+@@ -551,8 +551,10 @@ type Terminal struct {
+ 	replying bool
+ 	// binds are the keys bound to actions; fontSize is the size zooms
+ 	// set, 0 for the font's.
+-	binds    []Keybind
+-	fontSize float32
++	binds     []Keybind
++	fontSize  float32
++	hl        RowHighlighter
++	hlRepaint bool
+ 	// src is the program's pseudo-terminal, or Conn: nil until the
+ 	// program starts, from launch, its options.
+ 	src    io.ReadWriteCloser
+diff --git a/plugins/terminal/view.go b/plugins/terminal/view.go
+index 967e1a7..fef228a 100644
+--- a/plugins/terminal/view.go
++++ b/plugins/terminal/view.go
+@@ -171,6 +171,14 @@ type view struct {
+ 	scrollbar vt.Scrollbar
+ 	lines     []rowCache
+ 	shaped    lru
++	hl          RowHighlighter
++	hlVersion   uint64
++	hlAlt       bool
++	hlText      []byte
++	hlColOfByte []int
++	hlSpans     []HighlightSpan
++	hlCells     []HighlightStyle
++	hlHas       []bool
+ 	// spare holds the rows of the frame before, whose slices the next
+ 	// frame's rows take (updateRows); taken marks the rows of the last
+ 	// frame the next has taken, and key, keyStyles and graphemes hold a

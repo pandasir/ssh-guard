@@ -274,8 +274,10 @@ type SessionTab struct {
 	ephemeralPass  []byte
 	ephemeralTrust *store.KnownHost
 
-	localGen    uint64
-	localClosed *atomic.Bool
+	localGen          uint64
+	localClosed       *atomic.Bool
+	highlightOverride string
+	highlighter       *paneHighlighter
 }
 
 func (tab *SessionTab) displayName() string {
@@ -406,7 +408,7 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		_ = tc.Close()
 		return nil, err
 	}
-	return &SessionTab{
+	tab := &SessionTab{
 		id:         tabID,
 		kind:       tabKindSSH,
 		host:       host,
@@ -414,7 +416,9 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		term:       term,
 		status:     "connecting",
 		statusText: fmt.Sprintf("正在连接 %s", formatHostEndpoint(host)),
-	}, nil
+	}
+	a.attachTabHighlighter(tab)
+	return tab, nil
 }
 
 func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool) (*terminal.Terminal, error) {
@@ -515,6 +519,7 @@ func (a *App) openLocalTerminal() {
 		localGen:    gen,
 		localClosed: closed,
 	}
+	a.attachTabHighlighter(tab)
 	a.addWorkspaceTab(tab)
 }
 
@@ -552,6 +557,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	tab.shellTitle = ""
 	tab.status = "connected"
 	tab.statusText = "已就绪"
+	a.attachTabHighlighter(tab)
 	if a.activeSessionTab() == tab {
 		a.terminalFocus = newTerm
 	}

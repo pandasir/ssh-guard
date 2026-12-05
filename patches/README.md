@@ -1,11 +1,14 @@
-# MyGo v0.10.0 终端搜索补丁
+# MyGo v0.10.0 终端补丁
 
-`mygo-v0.10.0.patch` 将区分大小写、Unicode 忽略大小写和 Go 正则搜索接入 MyGo 终端。搜索遍历 Ghostty 网格，逐行复用文本和坐标缓冲，匹配结果只保存坐标。软换行连成一个逻辑行，硬换行分隔逻辑行。原有搜索 API 仍可供 MyGo 自身使用。
+`mygo-v0.10.0.patch` 为 MyGo 终端提供两项能力：
+
+1. **增强搜索**：将区分大小写、Unicode 忽略大小写和 Go 正则搜索接入 MyGo 终端。搜索遍历 Ghostty 网格，逐行复用文本和坐标缓冲，匹配结果只保存坐标。软换行连成一个逻辑行，硬换行分隔逻辑行。原有搜索 API 仍可供 MyGo 自身使用。
+2. **渲染层行高亮钩子**：暴露 `HighlightStyle`、`HighlightSpan`、`RowHighlighter`、`Terminal.SetHighlighter` 和 `Terminal.InvalidateHighlight`，在 `paint.go` 脏行重建（`buildRow`）阶段叠加前景色、背景色和字体样式。默认保留原生 ANSI 前景色并在备用屏幕（Alt Screen）自动静音，同时利用既有 `rowCache` 缓存避免滚屏重复扫描。
 
 开发和发布命令通过 `go run ./scripts/with-mygo-patch` 调用 Go。它从 Go 模块缓存读取固定版本，在临时工作区应用补丁，并在命令结束后清理。更新 MyGo 时应重新检查补丁和以下原生测试。
 
 ```sh
-go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch' -count=1 -v
+go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuard' -count=1 -v
 ```
 
 ## 256 KiB 回滚验收

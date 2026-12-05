@@ -22,8 +22,10 @@ const (
 	backupKey         = "key"
 	backupMachine     = "host"
 	backupTrust       = "trust"
-	backupForward     = "forward"
-	backupSnippetKind = "snippet"
+	backupForward           = "forward"
+	backupSnippetKind       = "snippet"
+	backupTagHighlightKind  = "tag_highlight"
+	backupHighlightRuleKind = "highlight_rule"
 )
 
 type backupRecord struct {
@@ -68,13 +70,16 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 		return err
 	}
 	defer tx.Rollback()
-	var hasCertificate, hasSnippets bool
+	var hasCertificate, hasSnippets, hasHighlight bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE certificate <> ''),
-		EXISTS(SELECT 1 FROM snippets)`).Scan(&hasCertificate, &hasSnippets); err != nil {
+		EXISTS(SELECT 1 FROM snippets),
+		EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes)`).Scan(&hasCertificate, &hasSnippets, &hasHighlight); err != nil {
 		return err
 	}
 	version := byte(1)
 	switch {
+	case hasHighlight:
+		version = 4
 	case hasSnippets:
 		version = 3
 	case hasCertificate:
@@ -240,7 +245,7 @@ func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *cr
 	if err != nil {
 		return err
 	}
-	return visitSnapshotRows(ctx, tx, "SELECT "+snippetColumns+",enc_cmd_dek,enc_cmd_data FROM snippets ORDER BY id", func(r *sql.Rows) error {
+	err = visitSnapshotRows(ctx, tx, "SELECT "+snippetColumns+",enc_cmd_dek,enc_cmd_data FROM snippets ORDER BY id", func(r *sql.Rows) error {
 		var command crypto.Envelope
 		snippet, err := scanSnippet(r, &command)
 		if err != nil {
@@ -251,6 +256,27 @@ func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *cr
 			return err
 		}
 		return emit(backupSnippetKind, backupSnippet{Snippet: snippet, Command: command})
+	})
+	if err != nil {
+		return err
+	}
+	err = visitSnapshotRows(ctx, tx, "SELECT tag_id, scheme_id FROM tag_highlight_schemes ORDER BY tag_id", func(r *sql.Rows) error {
+		var item TagHighlightScheme
+		if err := r.Scan(&item.TagID, &item.SchemeID); err != nil {
+			return err
+		}
+		return emit(backupTagHighlightKind, item)
+	})
+	if err != nil {
+		return err
+	}
+	return visitSnapshotRows(ctx, tx, `SELECT id, name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
+		bold, italic, underline, override_fg, priority, enabled FROM highlight_rules ORDER BY id`, func(r *sql.Rows) error {
+		rule, err := scanHighlightRule(r)
+		if err != nil {
+			return err
+		}
+		return emit(backupHighlightRuleKind, rule)
 	})
 }
 

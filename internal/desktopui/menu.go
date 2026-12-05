@@ -3,6 +3,8 @@ package desktopui
 import (
 	"strings"
 
+	"ssh-guard/internal/termhighlight"
+
 	"github.com/egoist/mygo"
 )
 
@@ -33,6 +35,12 @@ const (
 	menuIDZoomIn            = "terminal.zoom_in"
 	menuIDZoomOut           = "terminal.zoom_out"
 	menuIDZoomReset         = "terminal.zoom_reset"
+	menuIDHighlightToggle   = "terminal.highlight_toggle"
+	menuIDHighlightLinux    = "terminal.highlight_linux"
+	menuIDHighlightLogs     = "terminal.highlight_logs"
+	menuIDHighlightNetwork  = "terminal.highlight_network"
+	menuIDHighlightOff      = "terminal.highlight_off"
+	menuIDHighlightRules    = "terminal.highlight_rules"
 	menuIDTerminalPrefs     = "terminal.prefs"
 	menuIDToggleSidebar     = "view.toggle_sidebar"
 	menuIDPrevTab           = "view.prev_tab"
@@ -69,9 +77,11 @@ type menuState struct {
 	canSFTP        bool
 	canReconnect   bool
 	sidebarVisible bool
-	canZoomIn      bool
-	canZoomOut     bool
-	canResetZoom   bool
+	canZoomIn       bool
+	canZoomOut      bool
+	canResetZoom    bool
+	canHighlight    bool
+	highlightScheme string
 }
 
 func isDarwinGOOS(goos string) bool {
@@ -352,6 +362,64 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
+			Label: "语法高亮",
+			Submenu: []*mygo.MenuItem{
+				{
+					ID:          menuIDHighlightToggle,
+					Label:       "切换当前窗格高亮",
+					Accelerator: menuShortcut(goos, "Cmd+Shift+H", "Ctrl+Shift+H"),
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(a.toggleActiveTabHighlight)
+					},
+				},
+				mygo.Separator(),
+				{
+					ID:    menuIDHighlightLinux,
+					Label: "Linux / Shell",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeLinux) })
+					},
+				},
+				{
+					ID:    menuIDHighlightLogs,
+					Label: "日志（Logs）",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeLogs) })
+					},
+				},
+				{
+					ID:    menuIDHighlightNetwork,
+					Label: "网络设备（Network）",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeNetwork) })
+					},
+				},
+				{
+					ID:    menuIDHighlightOff,
+					Label: "关闭",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeOff) })
+					},
+				},
+				mygo.Separator(),
+				{
+					ID:    menuIDHighlightRules,
+					Label: "自定义规则与标签绑定…",
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() {
+							a.openHighlightRulesModal()
+							a.syncAppMenu()
+						})
+					},
+				},
+			},
+		},
+		mygo.Separator(),
+		{
 			ID:          menuIDZoomIn,
 			Label:       "增大字号",
 			Accelerator: menuShortcut(goos, "Cmd+=", "Ctrl+="),
@@ -620,9 +688,11 @@ func (a *App) computeMenuState() menuState {
 		canSFTP:        unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
 		canReconnect:   canReconnect,
 		sidebarVisible: !a.sidebarHidden,
-		canZoomIn:      unlocked && fontSize < MaxTerminalFontSize,
-		canZoomOut:     unlocked && fontSize > MinTerminalFontSize,
-		canResetZoom:   unlocked && fontSize != DefaultTerminalFontSize,
+		canZoomIn:       unlocked && fontSize < MaxTerminalFontSize,
+		canZoomOut:      unlocked && fontSize > MinTerminalFontSize,
+		canResetZoom:    unlocked && fontSize != DefaultTerminalFontSize,
+		canHighlight:    hasTabs && !blocking,
+		highlightScheme: a.resolveTabHighlightScheme(active),
 	}
 }
 
@@ -671,6 +741,22 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDZoomIn, next.canZoomIn)
 	setEnabled(menuIDZoomOut, next.canZoomOut)
 	setEnabled(menuIDZoomReset, next.canResetZoom)
+	setEnabled(menuIDHighlightToggle, next.canHighlight)
+	for _, pair := range []struct {
+		id     string
+		scheme string
+	}{
+		{menuIDHighlightLinux, termhighlight.SchemeLinux},
+		{menuIDHighlightLogs, termhighlight.SchemeLogs},
+		{menuIDHighlightNetwork, termhighlight.SchemeNetwork},
+		{menuIDHighlightOff, termhighlight.SchemeOff},
+	} {
+		if it := a.appMenu.ItemByID(pair.id); it != nil {
+			it.SetEnabled(next.canHighlight)
+			it.SetChecked(next.canHighlight && next.highlightScheme == pair.scheme)
+		}
+	}
+	setEnabled(menuIDHighlightRules, next.unlocked)
 	setEnabled(menuIDTerminalPrefs, next.unlocked)
 
 	if it := a.appMenu.ItemByID(menuIDToggleSidebar); it != nil {

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"ssh-guard/internal/termhighlight"
+
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,14 +23,16 @@ const (
 )
 
 type terminalPreferences struct {
-	CopyOnSelect  bool
-	RightClick    string // "menu" | "paste" | "copy_or_paste"
-	ColorScheme   string // "default" | "light" | "high-contrast" | "solarized-dark" | "catppuccin-mocha" | "tokyo-night"
-	FontFamily    string
-	LineHeight    float32
-	CursorStyle   string // "block" | "bar" | "underline"
-	ScrollbackKB  int    // 256 | 1024 | 2048
-	NotifyLongCmd bool
+	CopyOnSelect       bool
+	RightClick         string // "menu" | "paste" | "copy_or_paste"
+	ColorScheme        string // "default" | "light" | "high-contrast" | "solarized-dark" | "catppuccin-mocha" | "tokyo-night"
+	FontFamily         string
+	LineHeight         float32
+	CursorStyle        string // "block" | "bar" | "underline"
+	ScrollbackKB       int    // 256 | 1024 | 2048
+	NotifyLongCmd      bool
+	HighlightScheme    string // "linux" | "logs" | "network" | "off"
+	HighlightAltScreen bool
 }
 
 type termSchemeOption struct {
@@ -76,14 +80,16 @@ var terminalScrollbackOptions = []termScrollbackOption{
 
 func defaultTerminalPreferences() terminalPreferences {
 	return terminalPreferences{
-		CopyOnSelect:  false,
-		RightClick:    defaultTermRightClick,
-		ColorScheme:   defaultTermColorScheme,
-		FontFamily:    "",
-		LineHeight:    defaultTermLineHeight,
-		CursorStyle:   defaultTermCursorStyle,
-		ScrollbackKB:  defaultTermScrollbackKB,
-		NotifyLongCmd: true,
+		CopyOnSelect:       false,
+		RightClick:         defaultTermRightClick,
+		ColorScheme:        defaultTermColorScheme,
+		FontFamily:         "",
+		LineHeight:         defaultTermLineHeight,
+		CursorStyle:        defaultTermCursorStyle,
+		ScrollbackKB:       defaultTermScrollbackKB,
+		NotifyLongCmd:      true,
+		HighlightScheme:    termhighlight.SchemeLinux,
+		HighlightAltScreen: false,
 	}
 }
 
@@ -126,6 +132,7 @@ func normalizeTerminalPreferences(p terminalPreferences) terminalPreferences {
 	default:
 		p.ScrollbackKB = defaultTermScrollbackKB
 	}
+	p.HighlightScheme = termhighlight.NormalizeScheme(p.HighlightScheme)
 	return p
 }
 
@@ -208,19 +215,22 @@ func (a *App) applyTerminalPreferences() {
 			tab.term.SetCopyOnSelect(copyOnSelect)
 		}
 	}
+	a.refreshAllTabHighlighters()
 }
 
 type terminalPrefsDialog struct {
-	open          bool
-	copyOnSelect  bool
-	rightClick    string
-	colorScheme   string
-	fontFamily    string
-	lineHeight    string
-	cursorStyle   string
-	scrollbackKB  int
-	notifyLongCmd bool
-	err           string
+	open               bool
+	copyOnSelect       bool
+	rightClick         string
+	colorScheme        string
+	fontFamily         string
+	lineHeight         string
+	cursorStyle        string
+	scrollbackKB       int
+	notifyLongCmd      bool
+	highlightScheme    string
+	highlightAltScreen bool
+	err                string
 }
 
 func (a *App) openTerminalPrefsModal() {
@@ -231,15 +241,17 @@ func (a *App) openTerminalPrefsModal() {
 	a.closeSiblingModals()
 	tp := normalizeTerminalPreferences(a.termPrefs)
 	a.termPrefsModal = &terminalPrefsDialog{
-		open:          true,
-		copyOnSelect:  tp.CopyOnSelect,
-		rightClick:    tp.RightClick,
-		colorScheme:   tp.ColorScheme,
-		fontFamily:    tp.FontFamily,
-		lineHeight:    fmt.Sprintf("%.2g", tp.LineHeight),
-		cursorStyle:   tp.CursorStyle,
-		scrollbackKB:  tp.ScrollbackKB,
-		notifyLongCmd: tp.NotifyLongCmd,
+		open:               true,
+		copyOnSelect:       tp.CopyOnSelect,
+		rightClick:         tp.RightClick,
+		colorScheme:        tp.ColorScheme,
+		fontFamily:         tp.FontFamily,
+		lineHeight:         fmt.Sprintf("%.2g", tp.LineHeight),
+		cursorStyle:        tp.CursorStyle,
+		scrollbackKB:       tp.ScrollbackKB,
+		notifyLongCmd:      tp.NotifyLongCmd,
+		highlightScheme:    tp.HighlightScheme,
+		highlightAltScreen: tp.HighlightAltScreen,
 	}
 }
 
@@ -259,17 +271,20 @@ func (a *App) saveTerminalPrefsModal(d *terminalPrefsDialog) {
 	}
 	a.touchActivity()
 	a.termPrefs = normalizeTerminalPreferences(terminalPreferences{
-		CopyOnSelect:  d.copyOnSelect,
-		RightClick:    d.rightClick,
-		ColorScheme:   d.colorScheme,
-		FontFamily:    d.fontFamily,
-		LineHeight:    lh,
-		CursorStyle:   d.cursorStyle,
-		ScrollbackKB:  d.scrollbackKB,
-		NotifyLongCmd: d.notifyLongCmd,
+		CopyOnSelect:       d.copyOnSelect,
+		RightClick:         d.rightClick,
+		ColorScheme:        d.colorScheme,
+		FontFamily:         d.fontFamily,
+		LineHeight:         lh,
+		CursorStyle:        d.cursorStyle,
+		ScrollbackKB:       d.scrollbackKB,
+		NotifyLongCmd:      d.notifyLongCmd,
+		HighlightScheme:    d.highlightScheme,
+		HighlightAltScreen: d.highlightAltScreen,
 	})
 	a.applyTerminalPreferences()
 	a.saveUIPrefs()
+	a.syncAppMenu()
 	a.termPrefsModal = nil
 	if active := a.activeSessionTab(); active != nil && active.term != nil {
 		a.terminalFocus = active.term
@@ -413,6 +428,26 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 			}
 		})
 
+		hlLabels := make([]string, len(termhighlight.BuiltinSchemes))
+		for i, item := range termhighlight.BuiltinSchemes {
+			hlLabels[i] = item.Label
+		}
+		curHL := highlightSchemeLabel(d.highlightScheme)
+		ui.Row(c).Gap(10).AlignItems(ui.End).Children(func() {
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "默认语法高亮方案", func() {
+					if ui.Select(c.Key("term-pref-highlight"), &curHL, hlLabels).Changed() {
+						d.highlightScheme = highlightSchemeIDByLabel(curHL)
+					}
+				})
+			})
+			if subtleButton(c.Key("term-pref-highlight-rules"), "自定义规则与标签绑定…", 6, 10).Clicked() {
+				a.openHighlightRulesModal()
+			}
+		})
+
+		ui.Checkbox(c.Key("term-pref-highlight-alt"), &d.highlightAltScreen, "在备用屏幕启用语法高亮（如 less）").
+			Tooltip("默认在 vim、htop、tmux 等全屏应用自动静音；按需开启以高亮 less 日志")
 		ui.Checkbox(c.Key("term-pref-copy-on-select"), &d.copyOnSelect, "选中即复制（Copy-on-Select）")
 		ui.Checkbox(c.Key("term-pref-notify-long"), &d.notifyLongCmd, "后台长耗时命令完成提醒（>10s / Bell / OSC 9）")
 

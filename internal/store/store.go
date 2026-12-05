@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ssh-guard/internal/crypto"
+	"ssh-guard/internal/termhighlight"
 
 	_ "modernc.org/sqlite"
 )
@@ -86,6 +87,7 @@ type Host struct {
 	PTYJumpConfig       string        `json:"pty_jump_config,omitempty"`
 	ProxyCmdBin         string        `json:"proxy_cmd_bin,omitempty"`
 	ProxyCmdArgs        []string      `json:"proxy_cmd_args,omitempty"`
+	HighlightScheme     string        `json:"highlight_scheme,omitempty"`
 	KnownHostFP         string        `json:"known_host_fp,omitempty"`
 	HasSecret           bool          `json:"has_secret"`
 	HasPassphrase       bool          `json:"has_passphrase"`
@@ -405,7 +407,7 @@ const hostRelationsColumns = `
 	COALESCE(h.ssh_key_id, 0), h.route_pending,
 	(SELECT json_group_array(jump_id ORDER BY position) FROM host_jumps WHERE host_id = h.id),
 	h.agent_provider, h.agent_pipe, h.keyboard_interactive, h.proxy_kind, h.proxy_address, h.keep_alive_seconds,
-	h.route_mode, h.is_bastion, h.forward_agent, h.pty_jump_config, h.proxy_cmd_bin, h.proxy_cmd_args
+	h.route_mode, h.is_bastion, h.forward_agent, h.pty_jump_config, h.proxy_cmd_bin, h.proxy_cmd_args, h.highlight_scheme
 `
 
 func (s *Store) ListHosts() ([]Host, error) {
@@ -434,7 +436,7 @@ func (s *Store) ListHosts() ([]Host, error) {
 			&guardInt, &h.Notes,
 			&h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 			&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
-			&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs,
+			&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs, &h.HighlightScheme,
 		); err != nil {
 			return nil, err
 		}
@@ -483,7 +485,7 @@ func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 		&h.EncPTYSecretDEK, &h.EncPTYSecretData, &h.EncPTYTOTPDEK, &h.EncPTYTOTPData,
 		&guardInt, &h.Notes, &h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 		&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
-		&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs,
+		&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs, &h.HighlightScheme,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -567,10 +569,10 @@ func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (in
 			enc_pty_secret_dek, enc_pty_secret_data, enc_pty_totp_dek, enc_pty_totp_data,
 			guard_enabled, notes, group_id, ssh_key_id, route_pending, agent_provider, agent_pipe,
 			keyboard_interactive, proxy_kind, proxy_address, keep_alive_seconds,
-			route_mode, is_bastion, forward_agent, pty_jump_config, proxy_cmd_bin, proxy_cmd_args,
+			route_mode, is_bastion, forward_agent, pty_jump_config, proxy_cmd_bin, proxy_cmd_args, highlight_scheme,
 			created_at, updated_at
 		) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?,
 			COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
 	`, id, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
@@ -578,6 +580,7 @@ func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (in
 		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
 		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
 		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig, h.ProxyCmdBin, proxyArgsJSON,
+		termhighlight.NormalizeBindingScheme(h.HighlightScheme),
 		createdAt, updatedAt,
 	)
 	if err != nil {
@@ -605,7 +608,7 @@ func (s *Store) UpdateHost(h *Host) error {
 		    route_pending = ?, agent_provider = ?, agent_pipe = ?, keyboard_interactive = ?,
 		    proxy_kind = ?, proxy_address = ?, keep_alive_seconds = ?,
 		    route_mode = ?, is_bastion = ?, forward_agent = ?, pty_jump_config = ?,
-		    proxy_cmd_bin = ?, proxy_cmd_args = ?,
+		    proxy_cmd_bin = ?, proxy_cmd_args = ?, highlight_scheme = ?,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`, h.Name, h.Address, h.Port, h.Username, h.AuthType,
@@ -614,7 +617,7 @@ func (s *Store) UpdateHost(h *Host) error {
 		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
 		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
 		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig,
-		h.ProxyCmdBin, proxyArgsJSON, h.ID,
+		h.ProxyCmdBin, proxyArgsJSON, termhighlight.NormalizeBindingScheme(h.HighlightScheme), h.ID,
 	)
 	if err != nil {
 		return err

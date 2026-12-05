@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.5
+
+- 终端语法高亮引擎（WindTerm 风格）：在 MyGo 渲染层脏行缓存中新增无损行高亮钩子，内置 `Linux / Shell`、`日志（Logs）`、`网络设备（Network）` 与 `关闭` 四套方案，自动识别日志级别、否定/失败词、IPv4/IPv6、MAC、URL、路径、时间戳、UUID、数值/十六进制、引号字符串与 CLI 参数，不改写 PTY 字节流、剪贴板与审计录屏。
+- 语义色自适应与安全避让：高亮配色映射到当前终端主题的 ANSI 16 语义色板，自动适配全部 6 套亮/暗配色；默认保留程序原有 ANSI 前景色，并在 `vim`/`htop`/`tmux` 等备用屏幕（Alt Screen）自动静音（支持按需开启以高亮 `less` 日志）。
+- 自定义规则与多级方案绑定：支持在终端偏好设置中管理自定义关键词/RE2 正则高亮规则（优先级排序、强制覆盖开关、JSON 导入/导出）及主机标签绑定，并在主机编辑器、应用菜单和快捷键（`Cmd+Shift+H` / `Ctrl+Shift+H`）支持按“当前窗格 > 主机 > 标签 > 全局默认”即时切换，配置完整纳入 v4 加密保险库备份与恢复。
+
 ## 1.3.4
 
 - SSH 会话与跳板连接池并发加固：消除终端输出背压下 `LiveSession.Close()` 与 `Write()` 的反向锁死锁风险，放行确认审计期间释放 `writeMu`；跳板连接池路由指纹纳入首跳代理配置、合并拨号首发起方取消时等待方自动重试，并对共享跳板连接去重 KeepAlive 且按路由键精确驱逐。

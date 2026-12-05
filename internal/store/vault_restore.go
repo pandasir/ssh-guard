@@ -14,6 +14,7 @@ import (
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/privatefile"
 	"ssh-guard/internal/sshcert"
+	"ssh-guard/internal/termhighlight"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -94,6 +95,7 @@ func checkVaultEmpty(ctx context.Context, db interface {
 		OR EXISTS(SELECT 1 FROM hosts) OR EXISTS(SELECT 1 FROM ssh_keys)
 		OR EXISTS(SELECT 1 FROM host_groups) OR EXISTS(SELECT 1 FROM tags)
 		OR EXISTS(SELECT 1 FROM snippets)
+		OR EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes)
 		OR EXISTS(SELECT 1 FROM audit_logs) OR EXISTS(SELECT 1 FROM recordings)`).Scan(&occupied)
 	if err == nil && occupied {
 		return ErrVaultNotEmpty
@@ -228,7 +230,7 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 			VALUES (?, ?, ?, ?, ?)`, rule.ID, rule.HostID, rule.Kind, rule.Listen, rule.Target)
 		return err
 	case backupSnippetKind:
-		if version != 3 {
+		if version < 3 {
 			return crypto.ErrInvalidBackup
 		}
 		var item backupSnippet
@@ -254,6 +256,37 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 		}
 		_, err = tx.ExecContext(ctx, insertSnippet, snippet.ID, snippet.Title, string(tags), snippet.Scope,
 			snippet.HostID, snippet.GroupID, command.EncDEK, command.EncSecret)
+		return err
+	case backupTagHighlightKind:
+		if version < 4 {
+			return crypto.ErrInvalidBackup
+		}
+		var item TagHighlightScheme
+		if err := decodeBackupRecord(record.Data, &item); err != nil || item.TagID <= 0 || !termhighlight.IsValidScheme(item.SchemeID) {
+			return crypto.ErrInvalidBackup
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO tag_highlight_schemes (tag_id, scheme_id) VALUES (?, ?)`, item.TagID, item.SchemeID)
+		return err
+	case backupHighlightRuleKind:
+		if version < 4 {
+			return crypto.ErrInvalidBackup
+		}
+		var rule termhighlight.CustomRule
+		if err := decodeBackupRecord(record.Data, &rule); err != nil || rule.ID <= 0 {
+			return crypto.ErrInvalidBackup
+		}
+		rule = termhighlight.NormalizeCustomRule(rule)
+		if err := termhighlight.ValidateCustomRule(rule); err != nil {
+			return crypto.ErrInvalidBackup
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO highlight_rules (
+				id, name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
+				bold, italic, underline, override_fg, priority, enabled
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, rule.ID, rule.Name, rule.Pattern, rule.MatchMode, boolToInt(rule.IgnoreCase), rule.SchemeScope, rule.ColorSlot,
+			boolToInt(rule.Bold), boolToInt(rule.Italic), boolToInt(rule.Underline), boolToInt(rule.OverrideFG),
+			rule.Priority, boolToInt(rule.Enabled))
 		return err
 	default:
 		return crypto.ErrInvalidBackup

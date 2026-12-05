@@ -1914,3 +1914,62 @@ func TestAntiBloatWorkspaceAndFilterReset(t *testing.T) {
 		t.Fatalf("expected host modal primary button label 保存, got %q", tt.Texts())
 	}
 }
+
+func TestLockVaultAndShutdownAvoidUILockInversion(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	epoch := app.unlockEpoch.Load()
+
+	// Simulate an in-flight teardown goroutine that invokes runUI / runUIEpoch while
+	// LockVault runs under uiMu (headless mode, as when triggered from View/runUI).
+	releaseWorker := make(chan struct{})
+	app.teardownWG.Add(1)
+	go func() {
+		defer app.teardownWG.Done()
+		<-releaseWorker
+		app.runUI(func() {})
+		app.runUIEpoch(epoch, func() {
+			t.Error("stale epoch callback must not execute after LockVault")
+		})
+	}()
+
+	lockDone := make(chan struct{})
+	go func() {
+		app.runUI(func() {
+			app.LockVault("test lock")
+		})
+		close(lockDone)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(releaseWorker)
+
+	select {
+	case <-lockDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("LockVault deadlocked due to uiMu lock inversion")
+	}
+
+	// Now verify Shutdown() similarly does not deadlock when a teardown goroutine calls runUI.
+	releaseShutdownWorker := make(chan struct{})
+	app.teardownWG.Add(1)
+	go func() {
+		defer app.teardownWG.Done()
+		<-releaseShutdownWorker
+		app.runUI(func() {})
+	}()
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		app.Shutdown()
+		close(shutdownDone)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(releaseShutdownWorker)
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown deadlocked due to uiMu lock inversion")
+	}
+}

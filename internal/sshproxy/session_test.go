@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -676,5 +677,179 @@ func TestCastRecorderBufferReuseCompatibilityAndShrink(t *testing.T) {
 	}
 	if _, err := cr.Next(); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected io.EOF, got %v", err)
+	}
+}
+
+type noopWriteCloser struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (n *noopWriteCloser) Write(p []byte) (int, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.buf.Write(p)
+}
+
+func (n *noopWriteCloser) Close() error { return nil }
+
+func TestLiveSessionCloseNoDeadlockOnBackpressuredBlockedWrite(t *testing.T) {
+	out := newMemStream()
+	// Fill memStream to exact capacity so the next Write blocks on cond.Wait.
+	if _, err := out.Write(bytes.Repeat([]byte("A"), streamMaxBuffered)); err != nil {
+		t.Fatalf("fill memStream: %v", err)
+	}
+	stdin := &noopWriteCloser{}
+	ls := &LiveSession{
+		stdin:         stdin,
+		out:           out,
+		guard:         NewCommandGuard(true),
+		done:          make(chan struct{}),
+		transportDone: make(chan struct{}),
+	}
+	ls.guardActive.Store(true)
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := ls.Write([]byte("rm -rf /\n"))
+		writeDone <- err
+	}()
+
+	// Give Write a moment to hit s.out.Write backpressure.
+	time.Sleep(30 * time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- ls.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LiveSession.Close deadlocked against backpressured blocked-command Write")
+	}
+
+	select {
+	case <-writeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("LiveSession.Write did not unblock after Close")
+	}
+}
+
+func TestGuardConfirmationCloseDoesNotBlockOnAudit(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "guard-confirm-race.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Hold an exclusive write lock on a separate SQLite connection so RecordGuardOverride
+	// blocks inside SQLite busy_timeout until we release it.
+	locker, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open locker: %v", err)
+	}
+	defer locker.Close()
+	tx, err := locker.Begin()
+	if err != nil {
+		t.Fatalf("locker.Begin: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_logs(host_id, host_name, event_type, severity, client_ip, detail) VALUES (0, 'lock', 'TEST', 'INFO', '127.0.0.1', 'hold')`); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("locker acquire write lock: %v", err)
+	}
+
+	stdin := &noopWriteCloser{}
+	ls := &LiveSession{
+		stdin:         stdin,
+		out:           newMemStream(),
+		store:         st,
+		host:          &store.Host{ID: 1, Name: "prod-1"},
+		sessionID:     "sess-confirm-close",
+		clientIP:      "127.0.0.1",
+		done:          make(chan struct{}),
+		transportDone: make(chan struct{}),
+	}
+	ls.guardPending = &guardConfirmationPending{
+		request: GuardConfirmation{
+			ID:        "sess-confirm-close-1",
+			SessionID: ls.sessionID,
+			Command:   "rm -rf /tmp/test",
+			RuleName:  "dangerous",
+			RuleIDs:   []string{"builtin-rm"},
+			Deadline:  time.Now().Add(30 * time.Second),
+		},
+		submission: '\n',
+		payload:    []byte("rm -rf /tmp/test\n"),
+	}
+
+	resolveDone := make(chan error, 1)
+	go func() {
+		resolveDone <- ls.ResolveGuardConfirmation("sess-confirm-close-1", true)
+	}()
+
+	// Wait briefly for ResolveGuardConfirmation to enter RecordGuardOverride.
+	time.Sleep(50 * time.Millisecond)
+
+	// Verify writeMu is NOT held during RecordGuardOverride by acquiring it via Write.
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := ls.Write([]byte("x"))
+		writeDone <- err
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("Write while ResolveGuardConfirmation in DB I/O failed: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		_ = tx.Rollback()
+		t.Fatal("Write blocked on writeMu while ResolveGuardConfirmation was in DB I/O")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- ls.Close()
+	}()
+
+	// Close MUST immediately close transportDone and clear guardPending without waiting for RecordGuardOverride.
+	select {
+	case <-ls.transportDone:
+	case <-time.After(500 * time.Millisecond):
+		_ = tx.Rollback()
+		t.Fatal("LiveSession.Close did not close transportDone promptly")
+	}
+
+	// Release DB lock so Close's DISCONNECT audit and cancelled RecordGuardOverride can finish.
+	_ = tx.Rollback()
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LiveSession.Close did not finish after DB lock release")
+	}
+
+	select {
+	case err := <-resolveDone:
+		if err == nil {
+			t.Fatal("expected ResolveGuardConfirmation to fail after Close, got nil")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ResolveGuardConfirmation did not finish after DB lock release")
+	}
+
+	stdin.mu.Lock()
+	sent := stdin.buf.String()
+	stdin.mu.Unlock()
+	if strings.Contains(sent, "rm -rf") {
+		t.Fatalf("closed session must not transmit held command, got %q", sent)
 	}
 }

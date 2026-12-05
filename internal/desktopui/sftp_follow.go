@@ -138,13 +138,14 @@ func (a *App) followSFTPDirectory(tab *SessionTab, panel *remoteFilePanel) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	epoch := a.unlockEpoch.Load()
 	task := &sftpFollowTask{ctx: ctx, cancel: cancel}
 	panel.followTask, panel.busy, panel.cancel = task, true, cancel
 	panel.status, panel.failed = "正在跟随终端目录…", false
 	go func() {
+		defer cancel()
 		listing, err := panel.live.ListRemoteFiles(ctx, hint.Path)
-		a.runUI(func() {
-			defer cancel()
+		a.runUIEpoch(epoch, func() {
 			a.finishSFTPFollow(tab, panel, task, listing, err)
 		})
 	}()

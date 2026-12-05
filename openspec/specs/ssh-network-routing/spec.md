@@ -58,6 +58,10 @@
 - **WHEN** 用户使用默认配置或关闭该主机心跳
 - **THEN** 应用不发送 KeepAlive 探测，并按既有路径处理断开
 
+#### Scenario: Pooled jump host deduplicates keepalive probes and scopes eviction
+- **WHEN** 多个活跃会话共享同一池化跳板连接且启用心跳
+- **THEN** 应用对该池化跳板连接最多维持一条并行心跳探测链路而非按会话数成倍发送；当该跳板连接连续超时失效时，应用仅剔除该失效池化路由项，不驱逐同一跳板主机通过其他独立路由建立的正常连接
+
 ### Requirement: Host routing mode selection and interactive PTY bastion auto-login
 应用 SHALL 为每台主机支持显式路由模式 `route_mode`（`tcp_jump`、`pty_jump` 或 `proxy_command`，默认为 `tcp_jump`）。在 `pty_jump` 模式下，应用 SHALL 先通过已验证的跳板机建立交互式 PTY 会话，并按声明式 Expect/Send 步骤自动完成堡垒机交互，内置 JumpServer 直连、菜单选号与二级 `ssh` 模板。
 
@@ -87,6 +91,14 @@
 #### Scenario: Broken pooled jump is evicted and vault lock drains pool immediately
 - **WHEN** 池化跳板连接发生远端断连或心跳失效，或用户触发手动/自动锁库或退出应用
 - **THEN** 断连时应用立即剔除失效池项并提示重连；锁库或退出时应用立即关闭所有池化连接并将连接池计数归零
+
+#### Scenario: Distinct upstream proxy routes do not share a pooled jump connection
+- **WHEN** 两个目标主机共用同一跳板机但配置了不同的首跳上游代理（或一个直连、一个走代理）
+- **THEN** 连接池按包含有效上游代理配置的路由指纹分别索引，不会将通过错误代理建立的跳板连接复用到另一目标
+
+#### Scenario: Cancelling a coalesced jump dial does not abort independent waiters
+- **WHEN** 两个会话并发请求同一尚未建立的池化跳板连接，且首发起方在拨号完成前被取消
+- **THEN** 仍在等待且自身上下文未取消的后续会话不会直接因首发起方取消而失败，而是重新发起或接续拨号以建立跳板连接
 
 ### Requirement: Controlled ProxyCommand first-hop stdio transport
 应用 SHALL 支持在 `proxy_command` 模式下通过外部 CLI 进程的标准输入输出建立首跳 SSH 传输，以接入 AWS SSM、Cloudflare Tunnel、Teleport 等零信任网关，并支持在该传输上运行完整 SSH 终端与 SFTP 会话。应用 SHALL 严格采用显式可执行路径与参数数组启动子进程，禁止通过 Shell 拼接执行，且仅允许 `%h`、`%p`、`%r` 安全占位符替换。

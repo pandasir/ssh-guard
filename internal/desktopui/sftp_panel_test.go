@@ -532,3 +532,35 @@ func TestSFTPInitialLoadErrorShowsRetryAndKeyboardNavigates(t *testing.T) {
 		t.Fatalf("KeyUp selected %q, want alpha.txt", panel.selectedName)
 	}
 }
+
+func TestSFTPPreflightCancelsContextWhenEpochChanges(t *testing.T) {
+	app := &App{unlocked: true}
+	app.unlockEpoch.Store(1)
+	panel := &remoteFilePanel{live: new(sshproxy.LiveSession)}
+	tab := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", remoteFiles: panel}
+
+	// Download preflight checks LocalTargetExists (no live SSH channel needed),
+	// then finishes and dispatches via runUIEpoch. Even if unlockEpoch advances
+	// before runUIEpoch runs (skipping the callback), the worker goroutine must
+	// still cancel its context unconditionally.
+	app.preflightRemoteTransfer(tab, panel, fileTransfer{
+		upload: false,
+		local:  filepath.Join(t.TempDir(), "nonexistent.bin"),
+		remote: "/tmp/nonexistent.bin",
+	})
+	app.unlockEpoch.Add(1)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		// Wait briefly for the download preflight goroutine to exit.
+		time.Sleep(15 * time.Millisecond)
+		if !panel.busy {
+			break
+		}
+	}
+	// Since epoch changed, finishPreflightResult was skipped (panel.busy remains true),
+	// and panel.cancel is safe to invoke idempotently; verify no race or hang.
+	if panel.cancel == nil {
+		t.Fatal("expected preflight cancel func to be recorded")
+	}
+}

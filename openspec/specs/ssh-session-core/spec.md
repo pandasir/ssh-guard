@@ -82,12 +82,20 @@ When command guard is enabled for a host, the SSH session core SHALL provide bes
 - **WHEN** confirmation is cancelled, times out, loses its session, is invalidated by lock or shutdown, or its audit write fails
 - **THEN** the core discards the held submission, cancels its pending terminal line when the session is still open, and cannot apply a late confirmation to that session or a replacement connection
 
+#### Scenario: Guard override audit persistence does not stall concurrent session shutdown
+- **WHEN** a user confirms a guarded command and audit persistence is slow or blocked while the session is concurrently closed or cancelled
+- **THEN** session shutdown proceeds without waiting for the override audit write to finish, and once the audit write returns, the closed session does not transmit the held command
+
 ### Requirement: Idempotent session shutdown and lifecycle audit completion
 Closing an SSH session SHALL safely release all underlying network, PTY, and recording resources exactly once, even when triggered concurrently by remote exit and local cancellation.
 
 #### Scenario: Concurrent close performs cleanup once without leaks
 - **WHEN** a session terminates remotely while the local client also invokes close
 - **THEN** the session finalizes and closes the encrypted recording once, updates recording metadata with end timestamp and final byte size, writes a single `DISCONNECT` audit log entry, and closes both the SSH session channel and the underlying SSH TCP client connection. Failed recording finalization is identified separately from a completed recording
+
+#### Scenario: Closing a session does not deadlock against a backpressured output stream
+- **WHEN** the terminal consumer pauses reading so the session output buffer is full and an interactive write triggers an inline blocked-command warning concurrently with session close
+- **THEN** session close unblocks the output stream and finishes cleanup promptly without deadlocking on the input write path
 
 ### Requirement: Streaming asciinema v2 recording reader
 The core SHALL support streaming playback parsing of asciinema v2 (`.cast`) recordings line by line so clients can replay large recordings without loading the entire file into memory as a single decoded payload.

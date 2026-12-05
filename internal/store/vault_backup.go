@@ -63,7 +63,7 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.auditReader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}

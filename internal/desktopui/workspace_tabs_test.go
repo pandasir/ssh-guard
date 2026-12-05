@@ -506,3 +506,37 @@ func TestWorkspaceTabShortcutsAndClosePaneVsTab(t *testing.T) {
 		t.Fatalf("expected 2 remaining workspace tabs, got %d", len(app.workspaceTabs()))
 	}
 }
+
+func TestClosePanePreservesSurvivingTabZeroState(t *testing.T) {
+	app := newUnlockedTestApp(t)
+
+	followCtx, followCancel := context.WithCancel(context.Background())
+	defer followCancel()
+	tab0Editor := &remoteTextEditor{cancel: func() {}}
+	tab0Follow := &sftpFollowTask{ctx: followCtx, cancel: followCancel}
+	tab0 := &SessionTab{id: 10, kind: tabKindSSH, status: "connected", host: store.Host{ID: 10, Name: "tab0"}}
+	tab1 := &SessionTab{id: 11, kind: tabKindSSH, status: "connected", host: store.Host{ID: 11, Name: "tab1"}}
+	tab2 := &SessionTab{id: 12, kind: tabKindSSH, status: "connected", host: store.Host{ID: 12, Name: "tab2"}}
+
+	app.addWorkspaceTab(tab0)
+	app.addWorkspaceTab(tab1)
+	app.addWorkspaceTab(tab2)
+	// Focus tab2 so tab0 is a non-active surviving background tab, then attach tab0's state.
+	app.activatePane(tab2)
+	tab0.remoteFiles = &remoteFilePanel{followTask: tab0Follow, editor: tab0Editor}
+	if app.activeSessionTab() != tab2 {
+		t.Fatalf("expected tab2 active, got %v", app.activeSessionTab())
+	}
+
+	// Close tab2; focus should move to tab1 without falsely treating tab0 as the departing tab.
+	app.closePanes([]*SessionTab{tab2})
+	if app.activeSessionTab() != tab1 {
+		t.Fatalf("expected tab1 active after closing tab2, got %v", app.activeSessionTab())
+	}
+	if tab0.remoteFiles.editor != tab0Editor {
+		t.Fatal("closing tab2 unexpectedly closed surviving tab0's remote text editor")
+	}
+	if tab0.remoteFiles.followTask != tab0Follow || followCtx.Err() != nil {
+		t.Fatal("closing tab2 unexpectedly cancelled surviving tab0's SFTP follow task")
+	}
+}

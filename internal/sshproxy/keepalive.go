@@ -12,11 +12,54 @@ func (s *LiveSession) startKeepAlive(interval time.Duration, status func(string)
 		return
 	}
 	for i, conn := range s.routeClients {
-		go s.keepAlive(conn, s.routeHosts[i], interval, status)
+		endpoint := s.routeHosts[i]
+		var poolKey JumpPoolKey
+		if i < len(s.routePoolKeys) {
+			poolKey = s.routePoolKeys[i]
+		}
+		if s.jumpPool != nil && poolKey.HostID != 0 {
+			unreg := s.jumpPool.RegisterKeepAlive(poolKey, interval, func(err error) {
+				s.handleKeepAliveFailure(endpoint, poolKey, err, status)
+			})
+			s.keepAliveMu.Lock()
+			s.keepAliveCleanups = append(s.keepAliveCleanups, unreg)
+			s.keepAliveMu.Unlock()
+			continue
+		}
+		go s.keepAlive(conn, endpoint, poolKey, interval, status)
 	}
 }
 
-func (s *LiveSession) keepAlive(conn *ssh.Client, endpoint HostEndpoint, interval time.Duration, status func(string)) {
+func (s *LiveSession) stopKeepAliveWatchers() {
+	s.keepAliveMu.Lock()
+	cleanups := s.keepAliveCleanups
+	s.keepAliveCleanups = nil
+	s.keepAliveMu.Unlock()
+	for _, fn := range cleanups {
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+func (s *LiveSession) handleKeepAliveFailure(endpoint HostEndpoint, poolKey JumpPoolKey, err error, status func(string)) {
+	s.keepAliveOnce.Do(func() {
+		select {
+		case <-s.transportDone:
+			return
+		default:
+		}
+		if status != nil {
+			status(fmt.Sprintf("SSH 心跳失败 · %s (%s)：%v", endpoint.Name, endpoint, err))
+		}
+		if s.jumpPool != nil && poolKey.HostID != 0 {
+			s.jumpPool.EvictKey(poolKey)
+		}
+		s.Close()
+	})
+}
+
+func (s *LiveSession) keepAlive(conn *ssh.Client, endpoint HostEndpoint, poolKey JumpPoolKey, interval time.Duration, status func(string)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -43,20 +86,7 @@ func (s *LiveSession) keepAlive(conn *ssh.Client, endpoint HostEndpoint, interva
 		}
 		timeout.Stop()
 		if err != nil {
-			s.keepAliveOnce.Do(func() {
-				select {
-				case <-s.transportDone:
-					return
-				default:
-				}
-				if status != nil {
-					status(fmt.Sprintf("SSH 心跳失败 · %s (%s)：%v", endpoint.Name, endpoint, err))
-				}
-				if s.jumpPool != nil && endpoint.ID != 0 {
-					s.jumpPool.EvictHost(endpoint.ID)
-				}
-				s.Close()
-			})
+			s.handleKeepAliveFailure(endpoint, poolKey, err, status)
 			return
 		}
 	}

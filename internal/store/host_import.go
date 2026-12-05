@@ -154,7 +154,7 @@ func checkImportedRoute(batch []ImportHost, byName map[string]int, inventory map
 	return nil
 }
 
-func saveHostJumps(tx *sql.Tx, hostID int64, jumps []int64) error {
+func saveHostJumps(tx sqlExecutor, hostID int64, jumps []int64) error {
 	for pos, jumpID := range jumps {
 		if _, err := tx.Exec("INSERT INTO host_jumps (host_id, position, jump_id) VALUES (?, ?, ?)", hostID, pos, jumpID); err != nil {
 			return err

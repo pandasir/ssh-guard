@@ -134,9 +134,10 @@ type LiveSession struct {
 	store     *store.Store
 
 	client       *ssh.Client
-	routeClients []*ssh.Client
-	routeHosts   []HostEndpoint
-	releaseRoute func()
+	routeClients  []*ssh.Client
+	routeHosts    []HostEndpoint
+	routePoolKeys []JumpPoolKey
+	releaseRoute  func()
 	cleanupAgent func()
 	jumpPool     *JumpPool
 	session      *ssh.Session
@@ -171,9 +172,11 @@ type LiveSession struct {
 
 	done          chan struct{}
 	closeOnce     sync.Once
-	transportOnce sync.Once
-	transportDone chan struct{}
-	keepAliveOnce sync.Once
+	transportOnce     sync.Once
+	transportDone     chan struct{}
+	keepAliveOnce     sync.Once
+	keepAliveMu       sync.Mutex
+	keepAliveCleanups []func()
 	sftpMu        sync.Mutex
 	sftpActive    *sftpOperation
 	sftpClosing   bool
@@ -232,13 +235,14 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	var (
 		route        []HostEndpoint
 		clients      []*ssh.Client
+		poolKeys     []JumpPoolKey
 		releaseRoute func()
 		err          error
 	)
 	if isPTYJump {
-		route, clients, releaseRoute, err = connectPTYJumpRoute(ctx, cfg)
+		route, clients, poolKeys, releaseRoute, err = connectPTYJumpRoute(ctx, cfg)
 	} else {
-		route, clients, releaseRoute, err = connectSSHRoute(ctx, cfg)
+		route, clients, poolKeys, releaseRoute, err = connectSSHRoute(ctx, cfg)
 	}
 	if err != nil {
 		return nil, err
@@ -353,6 +357,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		client:              client,
 		routeClients:        clients,
 		routeHosts:          route,
+		routePoolKeys:       poolKeys,
 		releaseRoute:        releaseRoute,
 		cleanupAgent:        cleanupAgent,
 		jumpPool:            cfg.JumpPool,
@@ -578,8 +583,11 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 	var blockedRule, blockedCommand string
 	defer func() {
 		s.writeMu.Unlock()
-		if blockedRule != "" && s.onGuardBlock != nil {
-			s.onGuardBlock(blockedRule, blockedCommand)
+		if blockedRule != "" {
+			s.reportBlockedCommand(blockedRule, blockedCommand)
+			if s.onGuardBlock != nil {
+				s.onGuardBlock(blockedRule, blockedCommand)
+			}
 		}
 		if notify != nil && s.onGuardConfirm != nil {
 			s.onGuardConfirm(*notify)
@@ -628,7 +636,6 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 				return len(p), nil
 			}
 			_, _ = s.stdin.Write([]byte{0x03})
-			s.reportBlockedCommand(ruleName, cmd)
 			blockedRule, blockedCommand = ruleName, cmd
 			return len(p), nil
 		}
@@ -644,11 +651,13 @@ type GuardConfirmation struct {
 }
 
 type guardConfirmationPending struct {
-	request    GuardConfirmation
-	submission byte
-	timer      *time.Timer
-	snippet    *snippetInput
-	payload    []byte // a direct snippet that has yet to reach the PTY
+	request       GuardConfirmation
+	submission    byte
+	timer         *time.Timer
+	snippet       *snippetInput
+	payload       []byte // a direct snippet that has yet to reach the PTY
+	resolving     bool
+	resolveCancel context.CancelFunc
 }
 
 func (s *LiveSession) queueGuardConfirmationLocked(res GuardResult, snippet *snippetInput, payload []byte) *GuardConfirmation {
@@ -680,6 +689,10 @@ func (s *LiveSession) clearGuardPendingLocked() {
 	if s.guardPending == nil {
 		return
 	}
+	if s.guardPending.resolveCancel != nil {
+		s.guardPending.resolveCancel()
+		s.guardPending.resolveCancel = nil
+	}
 	if s.guardPending.timer != nil {
 		s.guardPending.timer.Stop()
 	}
@@ -703,40 +716,41 @@ func (s *LiveSession) cancelGuardPendingLocked() {
 // ResolveGuardConfirmation permits only the original, still-pending submission.
 func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result error) {
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	audited := false
-	defer func() {
-		if audited && result != nil {
-			// Keep close ordered after the audit outcome, even if the
-			// confirmation deadline or the transport has already expired.
-			auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.store.RecordGuardOverrideSendFailure(auditCtx, id); err != nil {
-				result = errors.Join(result, fmt.Errorf("无法保存命令发送失败的审计结果: %w", err))
-			}
-		}
-	}()
 	pending := s.guardPending
 	if pending == nil || pending.request.ID != id {
+		s.writeMu.Unlock()
+		return errors.New("命令确认已失效")
+	}
+	if pending.resolving {
+		if !allow {
+			s.cancelGuardPendingLocked()
+			s.writeMu.Unlock()
+			return nil
+		}
+		s.writeMu.Unlock()
 		return errors.New("命令确认已失效")
 	}
 	select {
 	case <-s.transportDone:
 		s.clearGuardPendingLocked()
 		s.finishSnippetLocked(pending.snippet, false)
+		s.writeMu.Unlock()
 		return io.ErrClosedPipe
 	default:
 	}
 	if !allow || !time.Now().Before(pending.request.Deadline) {
 		s.cancelGuardPendingLocked()
+		s.writeMu.Unlock()
 		return nil
 	}
 	if pending.snippet != nil && !s.snippetCurrent(pending.snippet) {
 		s.cancelGuardPendingLocked()
+		s.writeMu.Unlock()
 		return ErrSnippetPrompt
 	}
 	if s.store == nil || s.host == nil {
 		s.cancelGuardPendingLocked()
+		s.writeMu.Unlock()
 		return errors.New("无法保存命令放行审计")
 	}
 	parent := context.Background()
@@ -746,6 +760,16 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		command = "命令片段"
 	}
 	ctx, cancel := context.WithDeadline(parent, pending.request.Deadline)
+	pending.resolving = true
+	pending.resolveCancel = cancel
+	hostID := s.host.ID
+	hostName := s.host.Name
+	sessionID := s.sessionID
+	clientIP := s.clientIP
+	ruleIDs := append([]string(nil), pending.request.RuleIDs...)
+	storeRef := s.store
+	s.writeMu.Unlock()
+
 	defer cancel()
 	go func() {
 		select {
@@ -754,14 +778,33 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		case <-ctx.Done():
 		}
 	}()
-	err := s.store.RecordGuardOverride(ctx, s.host.ID, s.host.Name, s.sessionID, id, s.clientIP, command, pending.request.RuleIDs)
-	audited = err == nil
+	err := storeRef.RecordGuardOverride(ctx, hostID, hostName, sessionID, id, clientIP, command, ruleIDs)
+	audited := err == nil
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	defer func() {
+		if audited && result != nil && s.store != nil {
+			// Keep close ordered after the audit outcome, even if the
+			// confirmation deadline or the transport has already expired.
+			auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if auditErr := s.store.RecordGuardOverrideSendFailure(auditCtx, id); auditErr != nil {
+				result = errors.Join(result, fmt.Errorf("无法保存命令发送失败的审计结果: %w", auditErr))
+			}
+		}
+	}()
 	select {
 	case <-s.transportDone:
-		s.clearGuardPendingLocked()
-		s.finishSnippetLocked(pending.snippet, false)
+		if s.guardPending == pending {
+			s.clearGuardPendingLocked()
+			s.finishSnippetLocked(pending.snippet, false)
+		}
 		return io.ErrClosedPipe
 	default:
+	}
+	if s.guardPending != pending {
+		return errors.New("命令确认已失效")
 	}
 	if err != nil {
 		s.cancelGuardPendingLocked()
@@ -783,11 +826,11 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 		payload = []byte{pending.submission}
 	}
 	defer clear(payload)
-	n, err := s.stdin.Write(payload)
-	if err == nil && n != len(payload) {
-		err = io.ErrShortWrite
+	n, writeErr := s.stdin.Write(payload)
+	if writeErr == nil && n != len(payload) {
+		writeErr = io.ErrShortWrite
 	}
-	return err
+	return writeErr
 }
 
 // Resize forwards PTY dimension updates to the remote SSH session.
@@ -812,6 +855,9 @@ func (s *LiveSession) Close() error {
 		s.detachPTYTappedOutput()
 		s.CancelSFTP()
 		s.closeTransport()
+		if s.out != nil {
+			_ = s.out.Close()
+		}
 		s.writeMu.Lock()
 		s.clearGuardPendingLocked()
 		s.finishSnippetLocked(s.snippet, false)
@@ -822,7 +868,6 @@ func (s *LiveSession) Close() error {
 		if s.session != nil {
 			_ = s.session.Close()
 		}
-		_ = s.out.Close()
 
 		if s.recorder != nil {
 			size, err := s.recorder.Close()
@@ -853,6 +898,7 @@ func (s *LiveSession) Close() error {
 func (s *LiveSession) closeTransport() {
 	s.transportOnce.Do(func() {
 		close(s.transportDone)
+		s.stopKeepAliveWatchers()
 		active := s.cancelForwards()
 		if s.cleanupAgent != nil {
 			s.cleanupAgent()

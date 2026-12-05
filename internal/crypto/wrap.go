@@ -41,8 +41,13 @@ func (v *Vault) MetadataAt(revision uint64) (VaultMeta, error) {
 // CommitAt orders a final publication or SQLite commit against Lock.
 // commit must not call back into this Vault.
 func (v *Vault) CommitAt(revision uint64, lockAfter bool, commit func() error) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	if lockAfter {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+	} else {
+		v.mu.RLock()
+		defer v.mu.RUnlock()
+	}
 	if v.revision != revision || len(v.kek) != int(argonKeyLen) {
 		return ErrVaultLocked
 	}

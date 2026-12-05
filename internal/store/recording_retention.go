@@ -71,7 +71,7 @@ func (s *Store) RetentionCandidates(ctx context.Context, afterTime int64, afterI
 }
 
 func (s *Store) MarkRecordingDeleting(ctx context.Context, vault *crypto.Vault, revision uint64, policy RecordingRetention, id string) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginImmediateTx(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +101,7 @@ func (s *Store) MarkRecordingDeleting(ctx context.Context, vault *crypto.Vault, 
 }
 
 func (s *Store) RemoveDeletedRecording(ctx context.Context, vault *crypto.Vault, revision uint64, policy RecordingRetention, id string, remove func() error) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginImmediateTx(ctx)
 	if err != nil {
 		return false, err
 	}

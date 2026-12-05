@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestVaultLifecycleAndEnvelopeEncryption(t *testing.T) {
@@ -147,5 +148,83 @@ func TestDeriveKEKRestoresTightMemoryLimitAndPreservesHigherLimit(t *testing.T) 
 	defer Zeroize(kek)
 	if got := debug.SetMemoryLimit(-1); got != higherLimit {
 		t.Fatalf("expected higher GOMEMLIMIT %d preserved, got %d", higherLimit, got)
+	}
+}
+
+func TestVaultCommitAtReadLockAllowsConcurrentCryptoAndSerializesLock(t *testing.T) {
+	v := NewVault()
+	if _, err := v.Setup("SuperStrongMasterPass!2026"); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	defer v.Lock()
+
+	rev, err := v.Revision()
+	if err != nil {
+		t.Fatalf("Revision: %v", err)
+	}
+
+	inCommit := make(chan struct{})
+	releaseCommit := make(chan struct{})
+	commitDone := make(chan error, 1)
+	go func() {
+		commitDone <- v.CommitAt(rev, false, func() error {
+			close(inCommit)
+			<-releaseCommit
+			return nil
+		})
+	}()
+
+	<-inCommit
+
+	// Concurrent read-only crypto paths must NOT block while CommitAt(lockAfter=false) is in flight.
+	cryptoDone := make(chan error, 1)
+	go func() {
+		if !v.IsUnlocked() {
+			cryptoDone <- ErrVaultLocked
+			return
+		}
+		env, err := v.EncryptSecret([]byte("secret-during-commit"))
+		if err != nil {
+			cryptoDone <- err
+			return
+		}
+		plain, err := v.DecryptSecret(env)
+		Zeroize(plain)
+		cryptoDone <- err
+	}()
+
+	select {
+	case err := <-cryptoDone:
+		if err != nil {
+			close(releaseCommit)
+			t.Fatalf("concurrent crypto failed during CommitAt: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(releaseCommit)
+		t.Fatal("concurrent crypto blocked on CommitAt(lockAfter=false)")
+	}
+
+	// Lock() MUST still serialize behind the in-flight CommitAt.
+	lockDone := make(chan struct{})
+	go func() {
+		v.Lock()
+		close(lockDone)
+	}()
+
+	select {
+	case <-lockDone:
+		close(releaseCommit)
+		t.Fatal("Lock() completed before CommitAt finished")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(releaseCommit)
+	if err := <-commitDone; err != nil {
+		t.Fatalf("CommitAt returned error: %v", err)
+	}
+	select {
+	case <-lockDone:
+	case <-time.After(time.Second):
+		t.Fatal("Lock() did not complete after CommitAt released")
 	}
 }

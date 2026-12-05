@@ -87,7 +87,7 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginImmediateTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	})
 }
 
-func rotateRecordingKeys(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+func rotateRecordingKeys(ctx context.Context, tx sqlExecutor, source, destination *crypto.Vault) error {
 	var after string
 	for {
 		rows, err := tx.QueryContext(ctx, "SELECT id, enc_dek FROM recordings WHERE id > ? AND enc_dek <> '' ORDER BY id LIMIT 32", after)
@@ -171,7 +171,7 @@ func rotateRecordingKeys(ctx context.Context, tx *sql.Tx, source, destination *c
 	}
 }
 
-func rotateSecretWrappers(ctx context.Context, tx *sql.Tx, table, prefix string, source, destination *crypto.Vault) error {
+func rotateSecretWrappers(ctx context.Context, tx sqlExecutor, table, prefix string, source, destination *crypto.Vault) error {
 	query := "SELECT id, " + prefix + "_dek, " + prefix + "_data FROM " + table + " WHERE id > ? ORDER BY id LIMIT 32"
 	update := "UPDATE " + table + " SET " + prefix + "_dek = ? WHERE id = ?"
 	var after int64
@@ -215,7 +215,7 @@ type credentialWrappers struct {
 	secret, pass crypto.Envelope
 }
 
-func rotateCredentialTable(ctx context.Context, tx *sql.Tx, table string, source, destination *crypto.Vault) error {
+func rotateCredentialTable(ctx context.Context, tx sqlExecutor, table string, source, destination *crypto.Vault) error {
 	const batchSize = 32
 	var last int64
 	for {
@@ -240,7 +240,7 @@ func rotateCredentialTable(ctx context.Context, tx *sql.Tx, table string, source
 	}
 }
 
-func readCredentialBatch(ctx context.Context, tx *sql.Tx, table string, after int64, limit int) ([]credentialWrappers, error) {
+func readCredentialBatch(ctx context.Context, tx sqlExecutor, table string, after int64, limit int) ([]credentialWrappers, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT id, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data FROM "+table+
 		" WHERE id > ? AND (enc_secret_dek <> '' OR enc_secret_data <> '' OR enc_pass_dek <> '' OR enc_pass_data <> '') ORDER BY id LIMIT ?", after, limit)
 	if err != nil {
@@ -258,7 +258,7 @@ func readCredentialBatch(ctx context.Context, tx *sql.Tx, table string, after in
 	return batch, rows.Err()
 }
 
-func rotateHostPTYSecrets(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault) error {
+func rotateHostPTYSecrets(ctx context.Context, tx sqlExecutor, source, destination *crypto.Vault) error {
 	const batchSize = 32
 	var last int64
 	for {

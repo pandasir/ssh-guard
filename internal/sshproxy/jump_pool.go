@@ -24,12 +24,29 @@ type JumpPoolKey struct {
 	RouteHash string
 }
 
+type jumpKeepAliveWatcher struct {
+	interval time.Duration
+	onFail   func(error)
+}
+
 type jumpPoolEntry struct {
-	client    *ssh.Client
-	refs      int
-	idleTimer *time.Timer
-	broken    atomic.Bool
-	closeOnce sync.Once
+	client     *ssh.Client
+	refs       int
+	idleTimer  *time.Timer
+	broken     atomic.Bool
+	closeOnce  sync.Once
+	kaWatchers map[uint64]jumpKeepAliveWatcher
+	kaNextID   uint64
+	kaInterval time.Duration
+	kaStop     chan struct{}
+}
+
+func (e *jumpPoolEntry) stopKeepAliveLocked() {
+	if e.kaStop != nil {
+		close(e.kaStop)
+		e.kaStop = nil
+		e.kaInterval = 0
+	}
 }
 
 func (e *jumpPoolEntry) closeClient() {
@@ -41,8 +58,9 @@ func (e *jumpPoolEntry) closeClient() {
 }
 
 type jumpPoolCall struct {
-	done chan struct{}
-	err  error
+	done             chan struct{}
+	err              error
+	canceledByCaller bool
 }
 
 // JumpPool maintains an in-memory, reference-counted pool of established jump
@@ -73,12 +91,23 @@ func NewJumpPool(idleGrace time.Duration) *JumpPool {
 // jump host so changes in endpoint, credentials, proxy, or ProxyCommand never
 // reuse a stale pooled client.
 func BuildJumpRouteHash(hops []store.Host) string {
+	return BuildJumpRouteHashWithProxy(hops, "", "")
+}
+
+// BuildJumpRouteHashWithProxy hashes the ordered route prefix including the
+// effective first-hop upstream proxy configuration when the first hop is not
+// using ProxyCommand.
+func BuildJumpRouteHashWithProxy(hops []store.Host, proxyKind store.ProxyKind, proxyAddress string) string {
 	h := sha256.New()
-	for _, hop := range hops {
+	for i, hop := range hops {
+		effProxyKind, effProxyAddr := hop.ProxyKind, hop.ProxyAddress
+		if i == 0 && hop.RouteMode != store.RouteProxyCommand {
+			effProxyKind, effProxyAddr = proxyKind, proxyAddress
+		}
 		fmt.Fprintf(h, "%d|%s|%d|%s|%s|%d|%s|%s|%s|%s|%s|%s|%q|%s|%s\n",
 			hop.ID, hop.Address, hop.Port, hop.Username, hop.AuthType,
 			hop.SSHKeyID, hop.AgentProvider, hop.AgentPipe,
-			hop.ProxyKind, hop.ProxyAddress, hop.RouteMode,
+			effProxyKind, effProxyAddr, hop.RouteMode,
 			hop.ProxyCmdBin, hop.ProxyCmdArgs,
 			hop.EncSecretData, hop.EncPassData,
 		)
@@ -127,6 +156,9 @@ func (p *JumpPool) Acquire(ctx context.Context, key JumpPoolKey, dialFn func(con
 			select {
 			case <-call.done:
 				if call.err != nil {
+					if call.canceledByCaller && ctx.Err() == nil {
+						continue
+					}
 					return nil, nil, false, call.err
 				}
 				continue
@@ -141,10 +173,12 @@ func (p *JumpPool) Acquire(ctx context.Context, key JumpPoolKey, dialFn func(con
 		p.mu.Unlock()
 
 		client, err := dialFn(ctx)
+		callerCanceled := err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled))
 
 		p.mu.Lock()
 		delete(p.inflight, key)
 		call.err = err
+		call.canceledByCaller = callerCanceled
 		close(call.done)
 
 		if err != nil {
@@ -173,6 +207,7 @@ func (p *JumpPool) watchClient(key JumpPoolKey, entry *jumpPoolEntry) {
 	_ = entry.client.Wait()
 	entry.broken.Store(true)
 	p.mu.Lock()
+	entry.stopKeepAliveLocked()
 	if cur, ok := p.entries[key]; ok && cur == entry {
 		delete(p.entries, key)
 		if entry.idleTimer != nil {
@@ -196,6 +231,7 @@ func (p *JumpPool) makeRelease(key JumpPoolKey, entry *jumpPoolEntry) func() {
 			entry.refs = 0
 			cur, inPool := p.entries[key]
 			if !inPool || cur != entry || entry.broken.Load() {
+				entry.stopKeepAliveLocked()
 				if inPool && cur == entry {
 					delete(p.entries, key)
 				}
@@ -223,9 +259,15 @@ func (p *JumpPool) expireIdle(key JumpPoolKey, entry *jumpPoolEntry) {
 	}
 	delete(p.entries, key)
 	entry.idleTimer = nil
+	entry.stopKeepAliveLocked()
 	entry.broken.Store(true)
 	p.mu.Unlock()
 	entry.closeClient()
+}
+
+// EvictKey removes and closes only the specific pooled jump entry identified by key.
+func (p *JumpPool) EvictKey(key JumpPoolKey) {
+	p.Evict(key)
 }
 
 // Evict removes and closes a pooled jump entry immediately (e.g. after keepalive
@@ -242,11 +284,128 @@ func (p *JumpPool) Evict(key JumpPoolKey) {
 			entry.idleTimer.Stop()
 			entry.idleTimer = nil
 		}
+		entry.stopKeepAliveLocked()
 		entry.broken.Store(true)
 	}
 	p.mu.Unlock()
 	if ok {
 		entry.closeClient()
+	}
+}
+
+// RegisterKeepAlive attaches a session keepalive watcher to a pooled jump entry.
+// At most one keepalive probe goroutine runs per pooled jump entry at the minimum
+// requested positive interval across active watchers.
+func (p *JumpPool) RegisterKeepAlive(key JumpPoolKey, interval time.Duration, onFail func(error)) func() {
+	if p == nil || interval <= 0 || key.HostID == 0 {
+		return func() {}
+	}
+	p.mu.Lock()
+	entry, ok := p.entries[key]
+	if !ok || entry.broken.Load() {
+		p.mu.Unlock()
+		return func() {}
+	}
+	if entry.kaWatchers == nil {
+		entry.kaWatchers = make(map[uint64]jumpKeepAliveWatcher)
+	}
+	entry.kaNextID++
+	id := entry.kaNextID
+	entry.kaWatchers[id] = jumpKeepAliveWatcher{interval: interval, onFail: onFail}
+	p.reconcileKeepAliveLocked(key, entry)
+	p.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			delete(entry.kaWatchers, id)
+			p.reconcileKeepAliveLocked(key, entry)
+			p.mu.Unlock()
+		})
+	}
+}
+
+func (p *JumpPool) reconcileKeepAliveLocked(key JumpPoolKey, entry *jumpPoolEntry) {
+	if entry.broken.Load() || len(entry.kaWatchers) == 0 {
+		entry.stopKeepAliveLocked()
+		return
+	}
+	var minInterval time.Duration
+	for _, w := range entry.kaWatchers {
+		if w.interval > 0 && (minInterval == 0 || w.interval < minInterval) {
+			minInterval = w.interval
+		}
+	}
+	if minInterval <= 0 {
+		entry.stopKeepAliveLocked()
+		return
+	}
+	if entry.kaStop != nil && entry.kaInterval == minInterval {
+		return
+	}
+	entry.stopKeepAliveLocked()
+	stop := make(chan struct{})
+	entry.kaStop = stop
+	entry.kaInterval = minInterval
+	go p.runEntryKeepAlive(key, entry, minInterval, stop)
+}
+
+func (p *JumpPool) runEntryKeepAlive(key JumpPoolKey, entry *jumpPoolEntry, interval time.Duration, stop <-chan struct{}) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+		reply := make(chan error, 1)
+		go func() {
+			_, _, err := entry.client.SendRequest("keepalive@openssh.com", true, nil)
+			reply <- err
+		}()
+		timeout := time.NewTimer(3 * interval)
+		var err error
+		select {
+		case <-stop:
+			timeout.Stop()
+			return
+		case err = <-reply:
+		case <-timeout.C:
+			err = fmt.Errorf("连续三个心跳间隔未收到回复")
+		}
+		timeout.Stop()
+		if err != nil {
+			p.mu.Lock()
+			if entry.kaStop != stop {
+				p.mu.Unlock()
+				return
+			}
+			callbacks := make([]func(error), 0, len(entry.kaWatchers))
+			for _, w := range entry.kaWatchers {
+				if w.onFail != nil {
+					callbacks = append(callbacks, w.onFail)
+				}
+			}
+			entry.kaWatchers = nil
+			entry.stopKeepAliveLocked()
+			if cur, ok := p.entries[key]; ok && cur == entry {
+				delete(p.entries, key)
+				if entry.idleTimer != nil {
+					entry.idleTimer.Stop()
+					entry.idleTimer = nil
+				}
+			}
+			entry.broken.Store(true)
+			p.mu.Unlock()
+
+			entry.closeClient()
+			for _, cb := range callbacks {
+				cb(err)
+			}
+			return
+		}
 	}
 }
 
@@ -264,6 +423,7 @@ func (p *JumpPool) EvictHost(hostID int64) {
 				entry.idleTimer.Stop()
 				entry.idleTimer = nil
 			}
+			entry.stopKeepAliveLocked()
 			entry.broken.Store(true)
 			victims = append(victims, entry)
 		}
@@ -289,6 +449,7 @@ func (p *JumpPool) DrainAll() {
 			entry.idleTimer.Stop()
 			entry.idleTimer = nil
 		}
+		entry.stopKeepAliveLocked()
 		entry.broken.Store(true)
 		victims = append(victims, entry)
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -161,6 +162,73 @@ type Store struct {
 	auditClosing bool
 	closeOnce    sync.Once
 	closeErr     error
+}
+
+type sqlExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type immediateTx struct {
+	conn   *sql.Conn
+	closed bool
+}
+
+// beginImmediateTx opens a write transaction with BEGIN IMMEDIATE so SQLite
+// acquires the RESERVED write lock upfront and honors busy_timeout instead of
+// failing immediately with SQLITE_BUSY on a deferred read-to-write upgrade.
+func (s *Store) beginImmediateTx(ctx context.Context) (*immediateTx, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &immediateTx{conn: conn}, nil
+}
+
+func (t *immediateTx) Exec(query string, args ...any) (sql.Result, error) {
+	return t.conn.ExecContext(context.Background(), query, args...)
+}
+
+func (t *immediateTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return t.conn.ExecContext(ctx, query, args...)
+}
+
+func (t *immediateTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.conn.QueryContext(ctx, query, args...)
+}
+
+func (t *immediateTx) QueryRow(query string, args ...any) *sql.Row {
+	return t.conn.QueryRowContext(context.Background(), query, args...)
+}
+
+func (t *immediateTx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return t.conn.QueryRowContext(ctx, query, args...)
+}
+
+func (t *immediateTx) Commit() error {
+	if t.closed {
+		return sql.ErrTxDone
+	}
+	t.closed = true
+	_, err := t.conn.ExecContext(context.Background(), "COMMIT")
+	_ = t.conn.Close()
+	return err
+}
+
+func (t *immediateTx) Rollback() error {
+	if t.closed {
+		return sql.ErrTxDone
+	}
+	t.closed = true
+	_, err := t.conn.ExecContext(context.Background(), "ROLLBACK")
+	_ = t.conn.Close()
+	return err
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -487,7 +555,7 @@ func createHost(tx *sql.Tx, h *Host) (int64, error) {
 	return id, saveHostRelations(tx, id, h)
 }
 
-func insertHost(tx *sql.Tx, h *Host, id int64, createdAt, updatedAt any) (int64, error) {
+func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (int64, error) {
 	proxyArgsJSON, err := encodeProxyCmdArgs(h.ProxyCmdArgs)
 	if err != nil {
 		return 0, err

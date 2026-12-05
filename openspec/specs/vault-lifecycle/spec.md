@@ -17,6 +17,10 @@
 - **WHEN** 备份在发布前被取消、锁库或写入失败
 - **THEN** 应用清理临时文件，保留已有备份目标和本地保险库，并报告失败原因
 
+#### Scenario: Export does not stall concurrent store writes during key derivation and disk I/O
+- **WHEN** 用户正在执行离线保险库导出（包含备份密码 KDF 派生与加密写盘），同时后台会话写入审计日志或更新状态
+- **THEN** 导出过程不独占主写入连接，并发数据库读写正常完成而不会因导出耗时而超时阻塞
+
 ### Requirement: Offline restore into an uninitialized vault
 应用 SHALL 从首次启动界面恢复受支持的加密备份，要求备份密码和新的保险库主密码，并在完整校验备份及数据关系后原子写入未初始化的保险库。应用 SHALL 保留凭据、主机及跳板引用和与实际端点关联的信任记录。
 
@@ -46,6 +50,14 @@
 #### Scenario: New protected data cannot commit under a stale vault key
 - **WHEN** 保存守卫规则、Snippets 或创建录像的操作与主密码轮换或锁库交错
 - **THEN** 操作在轮换前作为受保护记录一并提交，或取消并报告失效。应用不会留下只能用旧主密码读取的新记录
+
+#### Scenario: Read-then-write vault and retention transactions avoid immediate SQLITE_BUSY under WAL concurrency
+- **WHEN** 主密码轮换、保险库恢复或录像保留状态更新与其他写事务在 WAL 模式下并发执行
+- **THEN** 事务在读取前置条件前即获取写锁并遵守忙等待超时，不因读锁升级写锁而立即失败返回 `SQLITE_BUSY`
+
+#### Scenario: Non-locking vault commits do not block concurrent read-only crypto operations
+- **WHEN** 导出备份、审计导出、录像保留清理或普通受保护写入在提交磁盘/数据库落盘期间持有保险库代次校验，同时其他会话执行解锁状态检查或凭据加解密
+- **THEN** 并发只读加解密操作不被落盘 I/O 阻塞，同时仍与锁库及主密码轮换严格互斥
 
 ### Requirement: Bastion routing configuration and PTY secondary secrets in vault lifecycle
 应用 SHALL 将主机新增的跳板路由配置（`route_mode`、`is_bastion`、`forward_agent`、`pty_jump` 模板与声明式步骤、`proxy_command` 可执行程序与参数数组）及 `pty_jump` 关联的信封加密二级凭据/TOTP 密钥完整纳入离线加密备份导出、未初始化保险库恢复与主密码原子轮换事务。

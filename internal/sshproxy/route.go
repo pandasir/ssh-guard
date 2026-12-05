@@ -16,28 +16,29 @@ import (
 
 type transportDialer func(context.Context, string) (net.Conn, error)
 
-func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, func(), error) {
+func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	return connectSSHHosts(ctx, cfg, hosts, true, false)
 }
 
-func connectPTYJumpRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, func(), error) {
+func connectPTYJumpRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if len(hosts) < 2 {
-		return nil, nil, nil, fmt.Errorf("%s：交互式 PTY 跳板模式至少需要配置一台跳板机", cfg.Host.Name)
+		return nil, nil, nil, nil, fmt.Errorf("%s：交互式 PTY 跳板模式至少需要配置一台跳板机", cfg.Host.Name)
 	}
 	return connectSSHHosts(ctx, cfg, hosts[:len(hosts)-1], true, true)
 }
 
-func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, poolIntermediate, poolLast bool) ([]HostEndpoint, []*ssh.Client, func(), error) {
+func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, poolIntermediate, poolLast bool) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
 	var clients []*ssh.Client
 	var endpoints []HostEndpoint
+	var poolKeys []JumpPoolKey
 	var releases []func()
 	releaseAll := func() {
 		for i := len(releases) - 1; i >= 0; i-- {
@@ -56,7 +57,7 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 	} else {
 		dial, err = upstreamTransport(cfg.Host.ProxyKind, cfg.Host.ProxyAddress, cfg.DialConn)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	for i, host := range hosts {
@@ -66,15 +67,16 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 			client  *ssh.Client
 			release func()
 			reused  bool
+			poolKey JumpPoolKey
 		)
 		if shouldPool && cfg.JumpPool != nil && host.ID != 0 {
-			key := JumpPoolKey{
+			poolKey = JumpPoolKey{
 				HostID:    host.ID,
-				RouteHash: BuildJumpRouteHash(hosts[:i+1]),
+				RouteHash: BuildJumpRouteHashWithProxy(hosts[:i+1], cfg.Host.ProxyKind, cfg.Host.ProxyAddress),
 			}
 			curHost := host
 			curDial := dial
-			client, release, reused, err = cfg.JumpPool.Acquire(ctx, key, func(dialCtx context.Context) (*ssh.Client, error) {
+			client, release, reused, err = cfg.JumpPool.Acquire(ctx, poolKey, func(dialCtx context.Context) (*ssh.Client, error) {
 				return connectSSHEndpoint(dialCtx, cfg, curHost, curDial)
 			})
 			if err == nil && reused && cfg.OnStatus != nil {
@@ -89,17 +91,18 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 		}
 		if err != nil {
 			releaseAll()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		clients = append(clients, client)
 		endpoints = append(endpoints, hostEndpoint(host))
+		poolKeys = append(poolKeys, poolKey)
 		releases = append(releases, release)
 		hopClient := client
 		dial = func(ctx context.Context, addr string) (net.Conn, error) {
 			return hopClient.DialContext(ctx, "tcp", addr)
 		}
 	}
-	return endpoints, clients, releaseAll, nil
+	return endpoints, clients, poolKeys, releaseAll, nil
 }
 
 func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, dial transportDialer) (*ssh.Client, error) {

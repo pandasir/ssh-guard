@@ -486,6 +486,18 @@ The desktop application SHALL keep the UI thread responsive when reconnecting or
 - **WHEN** the user clicks the top-bar reconnect or restart button on a disconnected tab
 - **THEN** keyboard focus returns automatically to that tab's terminal view once active
 
+#### Scenario: Closing a tab or pane preserves surviving background tabs' state
+- **WHEN** multiple tabs are open (including a surviving Tab 0 with an active snippet draft, open remote text editor, or SFTP directory follow) and the user closes another active tab or pane
+- **THEN** focus transitions to the next surviving tab without falsely treating Tab 0 as the departing active tab, leaving Tab 0's snippet, editor, and SFTP follow state intact
+
+#### Scenario: Vault lock and shutdown teardown avoid UI-thread lock inversion
+- **WHEN** the user locks the vault or exits the application while background session or SFTP goroutines are in flight and may invoke UI callbacks
+- **THEN** teardown invalidates pending UI callbacks and waits for background cleanup without deadlocking the UI thread against those callbacks
+
+#### Scenario: SFTP preflight and follow worker contexts always cancel on exit
+- **WHEN** an SFTP transfer preflight or SFTP directory-follow worker finishes after the window has closed or before its UI dispatch callback executes
+- **THEN** the worker cancels its context unconditionally so no timer or context resource leaks
+
 ### Requirement: Destructive action confirmations and operational modal ergonomics
 The desktop application SHALL confirm destructive session and rule actions, support safe keyboard submission in authentication and connection dialogs, and provide actionable verification and countdown details in security prompts.
 

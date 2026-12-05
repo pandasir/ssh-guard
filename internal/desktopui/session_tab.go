@@ -646,6 +646,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 	tab.dialDone = dialDone
 	tab.dialAttempt++
 	attempt := tab.dialAttempt
+	epoch := a.unlockEpoch.Load()
 	hostCopy := tab.host
 	tabID := tab.id
 	tc := tab.conn
@@ -740,7 +741,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				go a.runUI(func() { a.presentGuardConfirmation(tabID, attempt, tc, request) })
 			},
 			OnGuardBlock: func(ruleName, cmd string) {
-				a.runUI(func() {
+				go a.runUIEpoch(epoch, func() {
 					a.pushToast("已拦截高危命令", fmt.Sprintf("规则: %s (%s)", ruleName, hostCopy.Name), "error")
 				})
 			},
@@ -995,7 +996,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 	}
 
 	a.tabs = slices.DeleteFunc(a.tabs, func(pane *SessionTab) bool { return pane.closing })
-	a.activeTab = 0
+	a.activeTab = -1
 	switch {
 	case active != nil && !active.closing:
 		a.activeTab = slices.Index(a.tabs, active)

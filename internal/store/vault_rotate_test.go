@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -371,5 +372,52 @@ func TestProtectedWritesRejectKeyRotatedByAnotherStore(t *testing.T) {
 	defer crypto.Zeroize(dek)
 	if err != nil || !bytes.Equal(dek, key) {
 		t.Fatalf("new recording key could not be unwrapped: %v", err)
+	}
+}
+
+func TestBeginImmediateWaitsForConcurrentWALWriter(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "wal-immediate.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	v := crypto.NewVault()
+	meta, err := v.Setup(backupTestMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Lock()
+	if err := s.SaveVaultMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open an independent SQLite writer holding a WAL write transaction briefly.
+	other, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_logs(host_id, host_name, event_type, severity, client_ip, detail) VALUES (0, 'other', 'TEST', 'INFO', '127.0.0.1', 'brief write')`); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+
+	// Release the competing write transaction after 150ms.
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = tx.Commit()
+	}()
+
+	// With BEGIN IMMEDIATE, RotateVault waits for busy_timeout instead of immediately
+	// failing with SQLITE_BUSY on a deferred read-to-write lock upgrade.
+	if err := s.RotateVault(context.Background(), v, backupTestMaster, backupTestNext); err != nil {
+		t.Fatalf("RotateVault failed under concurrent WAL writer: %v", err)
 	}
 }

@@ -90,6 +90,7 @@ type App struct {
 	menuStateReady bool
 	theme          *ui.Theme
 	uiMu           sync.Mutex // synchronizes headless ui.NewTester frames with background goroutines when win == nil
+	uiMuOwned      bool
 	shutdownOnce   sync.Once
 	teardownWG     sync.WaitGroup
 
@@ -102,7 +103,7 @@ type App struct {
 	unlockInfo    string
 	unlockGen     int
 	vaultDialog   *vaultDialog
-	unlockEpoch   uint64
+	unlockEpoch   atomic.Uint64
 
 	// Host inventory & search
 	hosts           []store.Host
@@ -333,8 +334,45 @@ func (a *App) runUI(fn func()) {
 		return
 	}
 	a.uiMu.Lock()
-	defer a.uiMu.Unlock()
+	a.uiMuOwned = true
+	defer func() {
+		a.uiMuOwned = false
+		a.uiMu.Unlock()
+	}()
 	fn()
+}
+
+// runUIEpoch dispatches fn onto the UI thread only if unlockEpoch still matches epoch.
+// Checking the atomic epoch before touching win.Update or uiMu prevents lock inversion
+// when LockVault or Shutdown waits for background teardowns after bumping unlockEpoch.
+func (a *App) runUIEpoch(epoch uint64, fn func()) {
+	if a.unlockEpoch.Load() != epoch {
+		return
+	}
+	a.runUI(func() {
+		if a.unlockEpoch.Load() != epoch {
+			return
+		}
+		fn()
+	})
+}
+
+func (a *App) awaitTeardownsAndDrain(timeout time.Duration) {
+	if a.win == nil && a.uiMuOwned {
+		a.uiMuOwned = false
+		a.uiMu.Unlock()
+		a.awaitTeardowns(timeout)
+		if a.jumpPool != nil {
+			a.jumpPool.DrainAll()
+		}
+		a.uiMu.Lock()
+		a.uiMuOwned = true
+		return
+	}
+	a.awaitTeardowns(timeout)
+	if a.jumpPool != nil {
+		a.jumpPool.DrainAll()
+	}
 }
 
 func (a *App) isDarwin() bool {
@@ -359,7 +397,7 @@ func (a *App) touchActivity() {
 // and the in-memory KEK, writes an audit log entry, and returns to the lock screen.
 func (a *App) LockVault(reason string) {
 	wasUnlocked := a.unlocked
-	a.unlockEpoch++
+	a.unlockEpoch.Add(1)
 	a.closeVaultDialog()
 	a.closeRecordingExport()
 	a.closeAuditExport()
@@ -374,10 +412,7 @@ func (a *App) LockVault(reason string) {
 	a.closeSnippetPanel()
 	a.splitPicker = splitPickerState{}
 	a.closeAllTabs()
-	a.awaitTeardowns(10 * time.Second)
-	if a.jumpPool != nil {
-		a.jumpPool.DrainAll()
-	}
+	a.awaitTeardownsAndDrain(10 * time.Second)
 	a.stopReplay()
 	a.pendingToasts = nil
 	if a.vault != nil {
@@ -448,9 +483,10 @@ func (a *App) shutdown(uiLocked bool) {
 		needLock := a.win == nil && !uiLocked
 		if needLock {
 			a.uiMu.Lock()
+			a.uiMuOwned = true
 		}
 		a.update.gen++
-		a.unlockEpoch++
+		a.unlockEpoch.Add(1)
 		a.cancelUpdateOp()
 		a.closeVaultDialog()
 		a.closeRecordingExport()
@@ -465,10 +501,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.closeGuardRules()
 		a.closeSnippetPanel()
 		a.closeAllTabs()
-		a.awaitTeardowns(10 * time.Second)
-		if a.jumpPool != nil {
-			a.jumpPool.DrainAll()
-		}
+		a.awaitTeardownsAndDrain(10 * time.Second)
 		a.stopReplay()
 		if a.vault != nil {
 			a.vault.Lock()
@@ -476,6 +509,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.clearUnlockInputs()
 		a.hostModal.clearSecrets()
 		if needLock {
+			a.uiMuOwned = false
 			a.uiMu.Unlock()
 		}
 		if a.store != nil {
@@ -509,7 +543,11 @@ func newDesktopTheme() *ui.Theme {
 func (a *App) View(c *ui.Context) {
 	if a.win == nil {
 		a.uiMu.Lock()
-		defer a.uiMu.Unlock()
+		a.uiMuOwned = true
+		defer func() {
+			a.uiMuOwned = false
+			a.uiMu.Unlock()
+		}()
 	}
 	defer a.syncAppMenu()
 	if a.theme == nil {

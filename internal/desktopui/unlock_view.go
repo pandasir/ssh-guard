@@ -60,8 +60,7 @@ func (a *App) submitUnlock() {
 	}
 
 	a.unlocked = true
-	a.unlockEpoch++
-	epoch := a.unlockEpoch
+	epoch := a.unlockEpoch.Add(1)
 	a.startRecordingRecovery()
 	for _, message := range a.sftpNotices {
 		a.pushToast("SFTP 文件传输", message, "error")
@@ -72,8 +71,8 @@ func (a *App) submitUnlock() {
 	}
 	if a.idle != nil {
 		a.idle.Start(func(reason string) {
-			a.runUI(func() {
-				if a.unlocked && a.unlockEpoch == epoch {
+			a.runUIEpoch(epoch, func() {
+				if a.unlocked {
 					a.LockVault(reason)
 				}
 			})

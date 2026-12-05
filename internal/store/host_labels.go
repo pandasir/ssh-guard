@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"strings"
 )
@@ -84,7 +83,7 @@ func (s *Store) DeleteHostLabel(kind HostLabelKind, id int64) error {
 	return err
 }
 
-func saveHostRelations(tx *sql.Tx, hostID int64, host *Host) error {
+func saveHostRelations(tx sqlExecutor, hostID int64, host *Host) error {
 	for _, tagID := range host.TagIDs {
 		if _, err := tx.Exec("INSERT INTO host_tags (host_id, tag_id) VALUES (?, ?)", hostID, tagID); err != nil {
 			return err

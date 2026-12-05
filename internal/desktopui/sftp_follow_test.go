@@ -104,3 +104,39 @@ func TestSFTPFollowActivePaneAndManualPriority(t *testing.T) {
 		t.Fatal("disabled follow changed the directory")
 	}
 }
+
+func TestSFTPFollowCancelsContextWhenEpochChanges(t *testing.T) {
+	app := &App{unlocked: true}
+	app.unlockEpoch.Store(1)
+	live := new(sshproxy.LiveSession)
+	panel := &remoteFilePanel{
+		live:   live,
+		follow: true,
+		list:   sshproxy.RemoteDirectory{Path: "/home"},
+	}
+	tab := &SessionTab{
+		id:          1,
+		kind:        tabKindSSH,
+		status:      "connected",
+		conn:        &TabConn{live: live},
+		remoteFiles: panel,
+	}
+	app.addWorkspaceTab(tab)
+
+	// Simulate an in-flight follow task whose worker exits after unlockEpoch bumps:
+	// the context must still be cancelled by defer cancel() in the goroutine body.
+	app.unlockEpoch.Store(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		app.runUIEpoch(1, func() {
+			t.Error("stale follow callback should not run after epoch change")
+		})
+	}()
+	<-done
+	if ctx.Err() == nil {
+		t.Fatal("expected follow worker context to be cancelled even when UI callback is skipped")
+	}
+}

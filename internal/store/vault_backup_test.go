@@ -272,3 +272,46 @@ func assertBackupSecret(t *testing.T, v *crypto.Vault, env crypto.Envelope, want
 		t.Fatalf("could not read expected credential: %v", err)
 	}
 }
+
+func TestVaultBackupExportDoesNotStallConcurrentStoreWrites(t *testing.T) {
+	s, v, h := backupTestSource(t)
+	dest := filepath.Join(t.TempDir(), "concurrent-export.sgvault")
+
+	exportDone := make(chan error, 1)
+	go func() {
+		exportDone <- s.ExportVault(context.Background(), v, "ExportPass!2026", dest)
+	}()
+
+	// While ExportVault runs Argon2id KDF and streams the read snapshot on auditReader,
+	// concurrent writes on s.db (audit logs / SFTP audit) must succeed promptly.
+	writeDone := make(chan error, 1)
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		s.AddAuditLog(h.ID, h.Name, "SFTP_AUDIT", "INFO", "127.0.0.1", "write during export")
+		opID := "op-export-concurrent"
+		if err := s.BeginSFTPAudits(context.Background(), []SFTPAuditIntent{{
+			OperationID: opID,
+			HostID:      h.ID,
+			HostName:    h.Name,
+			Event:       "SFTP_UPLOAD",
+			RemotePath:  "/tmp/test",
+		}}); err != nil {
+			writeDone <- err
+			return
+		}
+		writeDone <- s.FinishSFTPAudit(opID, "OK", "", 42)
+	}()
+
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("concurrent store write failed during ExportVault: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent store write stalled behind ExportVault")
+	}
+
+	if err := <-exportDone; err != nil {
+		t.Fatalf("ExportVault failed: %v", err)
+	}
+}

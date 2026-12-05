@@ -53,7 +53,7 @@ func (s *Store) RestoreVault(ctx context.Context, path, password, master string)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginImmediateTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func decodeBackupRecord(data []byte, value any) error {
 	return nil
 }
 
-func restoreRecord(ctx context.Context, tx *sql.Tx, source, destination *crypto.Vault, line []byte, relations map[int64]Host, version byte) error {
+func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *crypto.Vault, line []byte, relations map[int64]Host, version byte) error {
 	var record backupRecord
 	if err := decodeBackupRecord(line, &record); err != nil {
 		return err
@@ -271,7 +271,7 @@ func restoreCredentials(source, destination *crypto.Vault, secret, pass *crypto.
 	return rewrapCredentials(source, destination, secret, pass)
 }
 
-func restorePin(ctx context.Context, tx *sql.Tx, pin KnownHost) error {
+func restorePin(ctx context.Context, tx sqlExecutor, pin KnownHost) error {
 	wire, err := base64.StdEncoding.DecodeString(pin.PublicKeyBase64)
 	if err != nil {
 		return crypto.ErrInvalidBackup
@@ -293,7 +293,7 @@ func restorePin(ctx context.Context, tx *sql.Tx, pin KnownHost) error {
 	return err
 }
 
-func restoreHostRelations(tx *sql.Tx, hosts map[int64]Host) error {
+func restoreHostRelations(tx sqlExecutor, hosts map[int64]Host) error {
 	// A topological walk detects cycles without recursive stack growth.
 	incoming := make(map[int64]int, len(hosts))
 	for _, host := range hosts {

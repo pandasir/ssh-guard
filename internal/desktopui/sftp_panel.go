@@ -441,9 +441,11 @@ func localNameSuggestion(name string) string {
 
 func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fileTransfer) {
 	ctx, cancel := context.WithCancel(context.Background())
+	epoch := a.unlockEpoch.Load()
 	panel.busy, panel.cancel = true, cancel
 	panel.status, panel.failed = "正在检查目标文件…", false
 	go func() {
+		defer cancel()
 		var exists bool
 		var err error
 		if tr.upload {
@@ -451,8 +453,7 @@ func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, t
 		} else {
 			exists, err = sshproxy.LocalTargetExists(tr.local)
 		}
-		a.runUI(func() {
-			defer cancel()
+		a.runUIEpoch(epoch, func() {
 			a.finishPreflightResult(tab, panel, ctx, tr, exists, err)
 		})
 	}()

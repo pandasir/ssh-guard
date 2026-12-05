@@ -70,6 +70,96 @@ type terminalWorkspaceTab struct {
 	id     int
 	root   *terminalPaneLayout
 	active *SessionTab
+	zoomed *SessionTab
+}
+
+func (a *App) canZoomActivePane() bool {
+	active := a.activeSessionTab()
+	return active != nil && active.workspace != nil && active.workspace.root.count() >= 2
+}
+
+func (a *App) isActivePaneZoomed() bool {
+	active := a.activeSessionTab()
+	return active != nil && active.workspace != nil && active.workspace.zoomed != nil && active.workspace.root.count() >= 2
+}
+
+func (a *App) toggleWorkspacePaneZoom() {
+	active := a.activeSessionTab()
+	if !a.unlocked || active == nil || active.workspace == nil || a.hasOtherBlockingModal(active) {
+		return
+	}
+	if active.workspace.root.count() < 2 {
+		active.workspace.zoomed = nil
+		return
+	}
+	a.touchActivity()
+	if active.workspace.zoomed == active {
+		active.workspace.zoomed = nil
+	} else {
+		active.workspace.zoomed = active
+	}
+	if active.term != nil {
+		a.terminalFocus = active.term
+	}
+}
+
+type envSeverity uint8
+
+const (
+	envNone envSeverity = iota
+	envStaging
+	envProd
+)
+
+func classifyEnvTag(name string) envSeverity {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return envNone
+	}
+	if lower == "prod" || lower == "production" ||
+		strings.HasPrefix(lower, "prod-") || strings.HasPrefix(lower, "prod_") ||
+		strings.HasSuffix(lower, "-prod") || strings.HasSuffix(lower, "_prod") {
+		return envProd
+	}
+	if lower == "staging" || lower == "stage" || lower == "pre" || lower == "preprod" || lower == "uat" ||
+		strings.HasPrefix(lower, "staging-") || strings.HasPrefix(lower, "staging_") ||
+		strings.HasPrefix(lower, "stage-") || strings.HasPrefix(lower, "stage_") ||
+		strings.HasSuffix(lower, "-staging") || strings.HasSuffix(lower, "_staging") {
+		return envStaging
+	}
+	return envNone
+}
+
+func (a *App) hostEnvSeverity(tab *SessionTab) envSeverity {
+	if tab == nil || tab.kind != tabKindSSH || len(tab.host.TagIDs) == 0 {
+		return envNone
+	}
+	best := envNone
+	for _, tid := range tab.host.TagIDs {
+		for _, tag := range a.hostTags {
+			if tag.ID == tid {
+				if sev := classifyEnvTag(tag.Name); sev > best {
+					best = sev
+				}
+				break
+			}
+		}
+		if best == envProd {
+			return envProd
+		}
+	}
+	return best
+}
+
+func envAccentColor(sev envSeverity) ui.Color {
+	switch sev {
+	case envProd:
+		return colDangerDot
+	case envStaging:
+		return colWarn
+	default:
+		return colDivider
+	}
 }
 
 // A layout node is either a pane or a split between two child layouts.
@@ -397,10 +487,30 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 
 func (a *App) renderTerminalLayout(c *ui.Context, active *SessionTab) {
 	if active.workspace == nil || active.workspace.root.pane != nil {
-		a.renderTerminalPane(c, active)
+		a.renderTerminalPaneWithSafeguard(c, active)
 		return
 	}
+	if active.workspace.zoomed != nil {
+		if active.workspace.root.count() < 2 || active.workspace.root.forPane(active.workspace.zoomed) == nil {
+			active.workspace.zoomed = nil
+		} else {
+			a.renderTerminalPaneWithSafeguard(c, active.workspace.zoomed)
+			return
+		}
+	}
 	a.renderTerminalSplit(c, active.workspace.root)
+}
+
+func (a *App) renderTerminalPaneWithSafeguard(c *ui.Context, pane *SessionTab) {
+	sev := a.hostEnvSeverity(pane)
+	if sev == envNone {
+		a.renderTerminalPane(c, pane)
+		return
+	}
+	ui.Column(c).Grow(1).Fill().Children(func() {
+		ui.Box(c).FillWidth().Height(2).Background(envAccentColor(sev))
+		a.renderTerminalPane(c, pane)
+	})
 }
 
 func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
@@ -408,9 +518,11 @@ func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 		isFocused := pane == a.activeSessionTab()
 		atLimit := pane.workspace != nil && pane.workspace.root.count() >= maxWorkspacePanes
 		ui.Column(c.Key(pane.id)).Fill().Children(func() {
-			// 2px top focus indicator bar
+			// 2px top focus / environment safeguard indicator bar
 			focusBarCol := colDivider
-			if isFocused {
+			if sev := a.hostEnvSeverity(pane); sev != envNone {
+				focusBarCol = envAccentColor(sev)
+			} else if isFocused {
 				focusBarCol = colAccent
 			}
 			ui.Box(c).FillWidth().Height(2).Background(focusBarCol)
@@ -507,6 +619,9 @@ func (a *App) addWorkspaceTab(pane *SessionTab) {
 }
 
 func (a *App) activatePane(pane *SessionTab) {
+	if a.pastePreview != nil && (pane == nil || a.pastePreview.tabID != pane.id) {
+		a.clearPastePreview()
+	}
 	for i, open := range a.tabs {
 		if open == pane {
 			a.selectSessionTab(i)

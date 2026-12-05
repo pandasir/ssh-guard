@@ -68,8 +68,9 @@ type App struct {
 	dataDir         string
 	recordingsDir   string
 	platform        string
-	scrollbackBytes int
-	idle            *IdleGuard
+	scrollbackBytes    int
+	scrollbackOverride bool
+	idle               *IdleGuard
 
 	dialConnFn     func(ctx context.Context, addr string) (net.Conn, error)
 	pickKeyFn      func() (string, error)
@@ -131,8 +132,12 @@ type App struct {
 	activeTab     int
 	nextTabSeq    int
 	nextLocalSeq  int
-	termFontSize  float32
-	terminalFind  *terminalFind
+	termFontSize   float32
+	termPrefs      terminalPreferences
+	termPrefsModal *terminalPrefsDialog
+	pastePreview   *pastePreviewDialog
+	openURLModal   *openURLDialog
+	terminalFind   *terminalFind
 	terminalFocus *terminal.Terminal
 	snippets      *snippetPanel
 	sidebarHidden bool
@@ -210,6 +215,7 @@ func NewApp(opts Options) (*App, error) {
 	initialized := !errors.Is(metaErr, store.ErrNotFound)
 
 	scrollback := opts.ScrollbackBytes
+	scrollbackOverride := scrollback > 0
 	if scrollback <= 0 {
 		scrollback = DefaultScrollbackBytes
 	}
@@ -224,8 +230,9 @@ func NewApp(opts Options) (*App, error) {
 		dataDir:         dataDir,
 		recordingsDir:   recordingsDir,
 		platform:        goruntime.GOOS + "/" + goruntime.GOARCH,
-		scrollbackBytes: scrollback,
-		idle:            idle,
+		scrollbackBytes:    scrollback,
+		scrollbackOverride: scrollbackOverride,
+		idle:               idle,
 		dialConnFn:      opts.DialConn,
 		pickKeyFn:       opts.PickKeyFn,
 		pickConfigFn:    opts.PickConfigFn,
@@ -237,6 +244,7 @@ func NewApp(opts Options) (*App, error) {
 		theme:           newDesktopTheme(),
 		initialized:     initialized,
 		termFontSize:    DefaultTerminalFontSize,
+		termPrefs:       defaultTerminalPreferences(),
 		jumpPool:        sshproxy.NewJumpPool(sshproxy.DefaultJumpPoolIdleGrace),
 	}
 	if app.openDirFn == nil {
@@ -403,6 +411,9 @@ func (a *App) LockVault(reason string) {
 	a.tagFilter = 0
 	a.bastionFilter = 0
 	a.hostLabels = hostLabelDialog{}
+	a.termPrefsModal = nil
+	a.clearPastePreview()
+	a.openURLModal = nil
 
 	a.clearUnlockInputs()
 	a.unlocked = false
@@ -556,6 +567,9 @@ func (a *App) View(c *ui.Context) {
 	a.renderRecordingExport(c)
 	a.renderRecordingRetention(c)
 	a.renderReplayModal(c)
+	a.renderTerminalPrefsModal(c)
+	a.renderPastePreviewModal(c)
+	a.renderOpenURLModal(c)
 	a.renderAboutModal(c)
 }
 
@@ -584,6 +598,9 @@ func (a *App) closeSiblingModals() {
 	a.closeRecordingExport()
 	a.recordingRetention = nil
 	a.stopReplay()
+	a.termPrefsModal = nil
+	a.clearPastePreview()
+	a.openURLModal = nil
 	a.aboutOpen = false
 }
 
@@ -597,8 +614,16 @@ func (a *App) toggleSidebar() {
 }
 
 type uiPrefs struct {
-	TermFontSize  float32 `json:"term_font_size"`
-	SidebarHidden bool    `json:"sidebar_hidden"`
+	TermFontSize     float32 `json:"term_font_size"`
+	SidebarHidden    bool    `json:"sidebar_hidden"`
+	TermCopyOnSelect bool    `json:"term_copy_on_select,omitempty"`
+	TermRightClick   string  `json:"term_right_click,omitempty"`
+	TermColorScheme  string  `json:"term_color_scheme,omitempty"`
+	TermFontFamily   string  `json:"term_font_family,omitempty"`
+	TermLineHeight   float32 `json:"term_line_height,omitempty"`
+	TermCursorStyle  string  `json:"term_cursor_style,omitempty"`
+	TermScrollbackKB int     `json:"term_scrollback_kb,omitempty"`
+	TermNotifyLong   *bool   `json:"term_notify_long_cmd,omitempty"`
 }
 
 var uiPrefsTmpSeq atomic.Uint64
@@ -610,12 +635,13 @@ func (a *App) uiPrefsPath() string {
 func (a *App) loadUIPrefs() {
 	a.termFontSize = DefaultTerminalFontSize
 	a.sidebarHidden = false
+	a.termPrefs = defaultTerminalPreferences()
 	f, err := privatefile.OpenRegular(a.uiPrefsPath())
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	data, err := io.ReadAll(io.LimitReader(f, 8192))
 	if err != nil {
 		return
 	}
@@ -633,6 +659,20 @@ func (a *App) loadUIPrefs() {
 		}
 		a.termFontSize = size
 	}
+	notifyLong := true
+	if prefs.TermNotifyLong != nil {
+		notifyLong = *prefs.TermNotifyLong
+	}
+	a.termPrefs = normalizeTerminalPreferences(terminalPreferences{
+		CopyOnSelect:  prefs.TermCopyOnSelect,
+		RightClick:    prefs.TermRightClick,
+		ColorScheme:   prefs.TermColorScheme,
+		FontFamily:    prefs.TermFontFamily,
+		LineHeight:    prefs.TermLineHeight,
+		CursorStyle:   prefs.TermCursorStyle,
+		ScrollbackKB:  prefs.TermScrollbackKB,
+		NotifyLongCmd: notifyLong,
+	})
 }
 
 func (a *App) saveUIPrefs() {
@@ -640,9 +680,19 @@ func (a *App) saveUIPrefs() {
 		return
 	}
 	_ = os.MkdirAll(a.dataDir, 0o700)
+	tp := normalizeTerminalPreferences(a.termPrefs)
+	notifyLong := tp.NotifyLongCmd
 	payload, err := json.Marshal(uiPrefs{
-		TermFontSize:  a.terminalFontSize(),
-		SidebarHidden: a.sidebarHidden,
+		TermFontSize:     a.terminalFontSize(),
+		SidebarHidden:    a.sidebarHidden,
+		TermCopyOnSelect: tp.CopyOnSelect,
+		TermRightClick:   tp.RightClick,
+		TermColorScheme:  tp.ColorScheme,
+		TermFontFamily:   tp.FontFamily,
+		TermLineHeight:   tp.LineHeight,
+		TermCursorStyle:  tp.CursorStyle,
+		TermScrollbackKB: tp.ScrollbackKB,
+		TermNotifyLong:   &notifyLong,
 	})
 	if err != nil {
 		return

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.3
+
+- 终端偏好设置与外观定制：新增原生「终端偏好设置」弹窗并持久化 Copy-on-Select、右键行为（菜单/粘贴/复制或粘贴）、6 套终端 ANSI 配色方案、等宽字体族、行高（`1.0–1.5`）、光标形态及单窗格有界回滚档位（`256 KiB` / `1 MiB` / `2 MiB`）。
+- 安全交互与多窗格效率：新增多行粘贴预览确认弹窗（展示总行数与前三行，保留命令守卫与锁库清理）、分屏单窗格 Zoom 缩放（`Cmd+Shift+Enter` / `Ctrl+Shift+Enter`），以及基于主机 `prod`/`staging` 标签的 `2px` 顶部警戒色带。
+- 链接联动与后台任务提醒：支持 `Cmd/Ctrl+Click` 确认打开终端外链（拦截不安全协议）及点击远端路径自动联动打开 SFTP 抽屉定位；扩展有界 OSC 133 解析器追踪长耗时命令（`>= 10s`）退出码，并在非活动标签展示完成指示圆点与可选通知。
+
 ## 1.3.2
 
 - 桌面端交互与键盘流打磨：修复 `darwin/arm64` 下工作区与菜单快捷键识别、补充标签切换（`Cmd+1..9` / `Cmd+Shift+[`/`]`）及窗格/标签分离关闭快捷键（`Cmd+W` / `Cmd+Shift+W`），重构终端搜索浮动条，支持片段列表与 SFTP 文件列表键盘导航及预览/确认保护。

@@ -1,0 +1,280 @@
+package desktopui
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"unicode"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+)
+
+type pastePreviewDialog struct {
+	open      bool
+	tabID     int
+	localGen  uint64
+	text      string
+	lineCount int
+	preview   string
+}
+
+func summarizeMultilinePaste(text string) (lineCount int, preview string) {
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+	// Do not count a single trailing newline as an extra blank line in the headline count
+	// unless the entire text is just newlines.
+	lineCount = len(lines)
+	if lineCount > 1 && lines[len(lines)-1] == "" {
+		lineCount--
+		lines = lines[:len(lines)-1]
+	}
+	if lineCount < 1 {
+		lineCount = 1
+	}
+	limit := min(len(lines), 3)
+	out := make([]string, 0, limit+1)
+	for i := 0; i < limit; i++ {
+		line := lines[i]
+		runes := []rune(line)
+		if len(runes) > 120 {
+			line = string(runes[:119]) + "…"
+		}
+		out = append(out, line)
+	}
+	if len(lines) > 3 {
+		out = append(out, fmt.Sprintf("… 其余 %d 行", len(lines)-3))
+	}
+	return lineCount, strings.Join(out, "\n")
+}
+
+func (a *App) findSessionTabByID(tabID int) *SessionTab {
+	for _, tab := range a.tabs {
+		if tab != nil && tab.id == tabID {
+			return tab
+		}
+	}
+	return nil
+}
+
+func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) bool {
+	if !a.unlocked {
+		return false
+	}
+	raw, err := d.Read(transfer.Text)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	text := string(raw)
+	if !strings.ContainsAny(text, "\r\n") {
+		return false
+	}
+	tab := a.findSessionTabByID(tabID)
+	if tab == nil || tab.closing || tab.localGen != localGen || tab.term == nil {
+		return false
+	}
+	lineCount, preview := summarizeMultilinePaste(text)
+	a.touchActivity()
+	a.pastePreview = &pastePreviewDialog{
+		open:      true,
+		tabID:     tabID,
+		localGen:  localGen,
+		text:      text,
+		lineCount: lineCount,
+		preview:   preview,
+	}
+	return true
+}
+
+func (a *App) clearPastePreview() {
+	if a.pastePreview != nil {
+		a.pastePreview.text = ""
+		a.pastePreview.preview = ""
+		a.pastePreview = nil
+	}
+}
+
+func (a *App) clearPastePreviewForTab(tabID int) {
+	if a.pastePreview != nil && a.pastePreview.tabID == tabID {
+		a.clearPastePreview()
+	}
+}
+
+func (a *App) confirmPastePreview() {
+	d := a.pastePreview
+	if d == nil {
+		return
+	}
+	text := d.text
+	tabID := d.tabID
+	localGen := d.localGen
+	a.clearPastePreview()
+
+	if !a.unlocked || text == "" {
+		return
+	}
+	tab := a.findSessionTabByID(tabID)
+	if tab == nil || tab.closing || tab.localGen != localGen || tab.term == nil || tab != a.activeSessionTab() {
+		return
+	}
+	a.touchActivity()
+	tab.term.Paste(text)
+	a.terminalFocus = tab.term
+}
+
+func (a *App) cancelPastePreview() {
+	d := a.pastePreview
+	if d == nil {
+		return
+	}
+	tabID := d.tabID
+	a.clearPastePreview()
+	if active := a.activeSessionTab(); active != nil && active.id == tabID && active.term != nil {
+		a.terminalFocus = active.term
+	}
+}
+
+func (a *App) renderPastePreviewModal(c *ui.Context) {
+	d := a.pastePreview
+	if d == nil {
+		return
+	}
+	tab := a.findSessionTabByID(d.tabID)
+	if tab == nil || tab.closing || tab != a.activeSessionTab() {
+		a.clearPastePreview()
+		return
+	}
+	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 520)
+		modalHeader(c, fmt.Sprintf("确认粘贴多行文本（共 %d 行）", d.lineCount), a.cancelPastePreview)
+
+		ui.Box(c).FillWidth().Padding(10, 12).Radius(6).
+			Background(colInputBg).Border(1, colBorderStrong).
+			Children(func() {
+				ui.Text(c, d.preview).Font("monospace").FontSize(12).TextColor(colTextSecondary)
+			})
+
+		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 12).Clicked() {
+				a.cancelPastePreview()
+			}
+			if glowPrimaryButton(c, "确认粘贴", 6, 15).Clicked() {
+				a.confirmPastePreview()
+			}
+		})
+	})
+	if dialog.Dismissed() {
+		a.cancelPastePreview()
+	}
+}
+
+type openURLDialog struct {
+	open  bool
+	tabID int
+	url   string
+}
+
+func parseSafeExternalURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsControl) >= 0 {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return u.String(), true
+}
+
+func (a *App) handleTerminalOpenLink(tabID int, link string) bool {
+	if !a.unlocked {
+		return false
+	}
+	trimmed := strings.TrimSpace(link)
+	if trimmed == "" {
+		return false
+	}
+	if safeURL, ok := parseSafeExternalURL(trimmed); ok {
+		a.touchActivity()
+		a.openURLModal = &openURLDialog{
+			open:  true,
+			tabID: tabID,
+			url:   safeURL,
+		}
+		return true
+	}
+	// Block other URI schemes (e.g. file://, javascript:) from auto-opening externally.
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(trimmed, "://") || strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "mailto:") {
+		return true
+	}
+	return a.openRemotePathFromTerminal(tabID, trimmed)
+}
+
+func (a *App) confirmOpenURLModal() {
+	d := a.openURLModal
+	if d == nil {
+		return
+	}
+	target := d.url
+	tabID := d.tabID
+	a.openURLModal = nil
+	if !a.unlocked || target == "" {
+		return
+	}
+	a.touchActivity()
+	if a.openURLFn != nil {
+		if err := a.openURLFn(target); err != nil {
+			a.pushToast("打开链接失败", err.Error(), "error")
+		}
+	}
+	if active := a.activeSessionTab(); active != nil && active.id == tabID && active.term != nil {
+		a.terminalFocus = active.term
+	}
+}
+
+func (a *App) cancelOpenURLModal() {
+	d := a.openURLModal
+	if d == nil {
+		return
+	}
+	tabID := d.tabID
+	a.openURLModal = nil
+	if active := a.activeSessionTab(); active != nil && active.id == tabID && active.term != nil {
+		a.terminalFocus = active.term
+	}
+}
+
+func (a *App) renderOpenURLModal(c *ui.Context) {
+	d := a.openURLModal
+	if d == nil {
+		return
+	}
+	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 480)
+		modalHeader(c, "打开外部链接？", a.cancelOpenURLModal)
+
+		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).
+			Background(colInputBg).Border(1, colBorderStrong).
+			Children(func() {
+				ui.Text(c, d.url).Font("monospace").FontSize(12).TextColor(colTextSecondary)
+			})
+
+		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 12).Clicked() {
+				a.cancelOpenURLModal()
+			}
+			if glowPrimaryButton(c, "在浏览器中打开", 6, 15).Clicked() {
+				a.confirmOpenURLModal()
+			}
+		})
+	})
+	if dialog.Dismissed() {
+		a.cancelOpenURLModal()
+	}
+}

@@ -1,0 +1,433 @@
+package desktopui
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	defaultTermRightClick   = "menu"
+	defaultTermColorScheme  = "default"
+	defaultTermCursorStyle  = "block"
+	defaultTermLineHeight   = float32(1.0)
+	minTermLineHeight       = float32(1.0)
+	maxTermLineHeight       = float32(1.5)
+	defaultTermScrollbackKB = 256
+)
+
+type terminalPreferences struct {
+	CopyOnSelect  bool
+	RightClick    string // "menu" | "paste" | "copy_or_paste"
+	ColorScheme   string // "default" | "light" | "high-contrast" | "solarized-dark" | "catppuccin-mocha" | "tokyo-night"
+	FontFamily    string
+	LineHeight    float32
+	CursorStyle   string // "block" | "bar" | "underline"
+	ScrollbackKB  int    // 256 | 1024 | 2048
+	NotifyLongCmd bool
+}
+
+type termSchemeOption struct {
+	id          string
+	label       string
+	ghosttyName string
+}
+
+var terminalColorSchemes = []termSchemeOption{
+	{id: "default", label: "深海暗夜（默认）"},
+	{id: "light", label: "经典亮色"},
+	{id: "high-contrast", label: "高对比度暗色", ghosttyName: "GitHub Dark High Contrast"},
+	{id: "solarized-dark", label: "Solarized Dark", ghosttyName: "iTerm2 Solarized Dark"},
+	{id: "catppuccin-mocha", label: "Catppuccin Mocha", ghosttyName: "Catppuccin Mocha"},
+	{id: "tokyo-night", label: "Tokyo Night", ghosttyName: "TokyoNight"},
+}
+
+type termOptionItem struct {
+	id    string
+	label string
+}
+
+var terminalRightClickOptions = []termOptionItem{
+	{id: "menu", label: "右键菜单"},
+	{id: "paste", label: "直接粘贴"},
+	{id: "copy_or_paste", label: "有选区复制 / 无选区粘贴"},
+}
+
+var terminalCursorStyleOptions = []termOptionItem{
+	{id: "block", label: "方块（Block）"},
+	{id: "bar", label: "竖线（Bar）"},
+	{id: "underline", label: "下划线（Underline）"},
+}
+
+type termScrollbackOption struct {
+	kb    int
+	label string
+}
+
+var terminalScrollbackOptions = []termScrollbackOption{
+	{kb: 256, label: "256 KiB（默认 · 低内存）"},
+	{kb: 1024, label: "1 MiB（约 2,000 行）"},
+	{kb: 2048, label: "2 MiB（约 4,000 行）"},
+}
+
+func defaultTerminalPreferences() terminalPreferences {
+	return terminalPreferences{
+		CopyOnSelect:  false,
+		RightClick:    defaultTermRightClick,
+		ColorScheme:   defaultTermColorScheme,
+		FontFamily:    "",
+		LineHeight:    defaultTermLineHeight,
+		CursorStyle:   defaultTermCursorStyle,
+		ScrollbackKB:  defaultTermScrollbackKB,
+		NotifyLongCmd: true,
+	}
+}
+
+func normalizeTerminalPreferences(p terminalPreferences) terminalPreferences {
+	switch p.RightClick {
+	case "menu", "paste", "copy_or_paste":
+	default:
+		p.RightClick = defaultTermRightClick
+	}
+	validScheme := false
+	for _, opt := range terminalColorSchemes {
+		if opt.id == p.ColorScheme {
+			validScheme = true
+			break
+		}
+	}
+	if !validScheme {
+		p.ColorScheme = defaultTermColorScheme
+	}
+	p.FontFamily = strings.TrimSpace(p.FontFamily)
+	if len(p.FontFamily) > 128 {
+		p.FontFamily = p.FontFamily[:128]
+	}
+	if math.IsNaN(float64(p.LineHeight)) || math.IsInf(float64(p.LineHeight), 0) || p.LineHeight <= 0 {
+		p.LineHeight = defaultTermLineHeight
+	} else if p.LineHeight < minTermLineHeight {
+		p.LineHeight = minTermLineHeight
+	} else if p.LineHeight > maxTermLineHeight {
+		p.LineHeight = maxTermLineHeight
+	} else {
+		p.LineHeight = float32(math.Round(float64(p.LineHeight)*20) / 20)
+	}
+	switch p.CursorStyle {
+	case "block", "bar", "underline":
+	default:
+		p.CursorStyle = defaultTermCursorStyle
+	}
+	switch p.ScrollbackKB {
+	case 256, 1024, 2048:
+	default:
+		p.ScrollbackKB = defaultTermScrollbackKB
+	}
+	return p
+}
+
+func resolveTerminalTheme(schemeID string) *terminal.Theme {
+	switch schemeID {
+	case "light":
+		return terminal.LightTheme()
+	case "default", "":
+		return terminal.DarkTheme()
+	}
+	for _, opt := range terminalColorSchemes {
+		if opt.id == schemeID && opt.ghosttyName != "" {
+			if th, err := terminal.GhosttyTheme(opt.ghosttyName); err == nil && th != nil {
+				return th
+			}
+			break
+		}
+	}
+	return terminal.DarkTheme()
+}
+
+func (a *App) terminalCopyOnSelect() terminal.CopyOnSelect {
+	if a.termPrefs.CopyOnSelect {
+		return terminal.CopyOnSelectClipboard
+	}
+	return terminal.CopyOnSelectNone
+}
+
+func (a *App) terminalRightClickAction() terminal.RightClickAction {
+	switch a.termPrefs.RightClick {
+	case "paste":
+		return terminal.RightClickPaste
+	case "copy_or_paste":
+		return terminal.RightClickCopyOrPaste
+	default:
+		return terminal.RightClickContextMenu
+	}
+}
+
+func (a *App) terminalCursorStyle() terminal.CursorStyle {
+	switch a.termPrefs.CursorStyle {
+	case "bar":
+		return terminal.CursorBar
+	case "underline":
+		return terminal.CursorUnderline
+	default:
+		return terminal.CursorBlock
+	}
+}
+
+func (a *App) terminalTheme() *terminal.Theme {
+	return resolveTerminalTheme(a.termPrefs.ColorScheme)
+}
+
+func (a *App) terminalFont() terminal.Font {
+	tp := normalizeTerminalPreferences(a.termPrefs)
+	return terminal.Font{
+		Family:     tp.FontFamily,
+		Size:       a.terminalFontSize(),
+		LineHeight: tp.LineHeight,
+	}
+}
+
+func (a *App) effectiveScrollbackBytes() int {
+	if a.scrollbackOverride && a.scrollbackBytes > 0 {
+		return a.scrollbackBytes
+	}
+	tp := normalizeTerminalPreferences(a.termPrefs)
+	return tp.ScrollbackKB * 1024
+}
+
+func (a *App) applyTerminalPreferences() {
+	font := a.terminalFont()
+	theme := a.terminalTheme()
+	copyOnSelect := a.terminalCopyOnSelect()
+	for _, tab := range a.tabs {
+		if tab != nil && tab.term != nil {
+			tab.term.SetFont(font)
+			tab.term.SetTheme(theme, theme)
+			tab.term.SetCopyOnSelect(copyOnSelect)
+		}
+	}
+}
+
+type terminalPrefsDialog struct {
+	open          bool
+	copyOnSelect  bool
+	rightClick    string
+	colorScheme   string
+	fontFamily    string
+	lineHeight    string
+	cursorStyle   string
+	scrollbackKB  int
+	notifyLongCmd bool
+	err           string
+}
+
+func (a *App) openTerminalPrefsModal() {
+	if !a.unlocked {
+		return
+	}
+	a.touchActivity()
+	a.closeSiblingModals()
+	tp := normalizeTerminalPreferences(a.termPrefs)
+	a.termPrefsModal = &terminalPrefsDialog{
+		open:          true,
+		copyOnSelect:  tp.CopyOnSelect,
+		rightClick:    tp.RightClick,
+		colorScheme:   tp.ColorScheme,
+		fontFamily:    tp.FontFamily,
+		lineHeight:    fmt.Sprintf("%.2g", tp.LineHeight),
+		cursorStyle:   tp.CursorStyle,
+		scrollbackKB:  tp.ScrollbackKB,
+		notifyLongCmd: tp.NotifyLongCmd,
+	}
+}
+
+func (a *App) saveTerminalPrefsModal(d *terminalPrefsDialog) {
+	if d == nil {
+		return
+	}
+	lhText := strings.TrimSpace(d.lineHeight)
+	lh := defaultTermLineHeight
+	if lhText != "" {
+		parsed, err := strconv.ParseFloat(lhText, 32)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < float64(minTermLineHeight) || parsed > float64(maxTermLineHeight) {
+			d.err = "行高需在 1.0 到 1.5 之间。"
+			return
+		}
+		lh = float32(parsed)
+	}
+	a.touchActivity()
+	a.termPrefs = normalizeTerminalPreferences(terminalPreferences{
+		CopyOnSelect:  d.copyOnSelect,
+		RightClick:    d.rightClick,
+		ColorScheme:   d.colorScheme,
+		FontFamily:    d.fontFamily,
+		LineHeight:    lh,
+		CursorStyle:   d.cursorStyle,
+		ScrollbackKB:  d.scrollbackKB,
+		NotifyLongCmd: d.notifyLongCmd,
+	})
+	a.applyTerminalPreferences()
+	a.saveUIPrefs()
+	a.termPrefsModal = nil
+	if active := a.activeSessionTab(); active != nil && active.term != nil {
+		a.terminalFocus = active.term
+	}
+}
+
+func optionLabel(items []termOptionItem, id string) string {
+	for _, item := range items {
+		if item.id == id {
+			return item.label
+		}
+	}
+	if len(items) > 0 {
+		return items[0].label
+	}
+	return ""
+}
+
+func optionIDByLabel(items []termOptionItem, label string) string {
+	for _, item := range items {
+		if item.label == label {
+			return item.id
+		}
+	}
+	if len(items) > 0 {
+		return items[0].id
+	}
+	return ""
+}
+
+func schemeLabel(id string) string {
+	for _, item := range terminalColorSchemes {
+		if item.id == id {
+			return item.label
+		}
+	}
+	return terminalColorSchemes[0].label
+}
+
+func schemeIDByLabel(label string) string {
+	for _, item := range terminalColorSchemes {
+		if item.label == label {
+			return item.id
+		}
+	}
+	return terminalColorSchemes[0].id
+}
+
+func scrollbackLabel(kb int) string {
+	for _, item := range terminalScrollbackOptions {
+		if item.kb == kb {
+			return item.label
+		}
+	}
+	return terminalScrollbackOptions[0].label
+}
+
+func scrollbackKBByLabel(label string) int {
+	for _, item := range terminalScrollbackOptions {
+		if item.label == label {
+			return item.kb
+		}
+	}
+	return defaultTermScrollbackKB
+}
+
+func (a *App) renderTerminalPrefsModal(c *ui.Context) {
+	d := a.termPrefsModal
+	if d == nil {
+		return
+	}
+	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 520)
+		modalHeader(c, "终端偏好设置", func() { a.termPrefsModal = nil })
+
+		schemeLabels := make([]string, len(terminalColorSchemes))
+		for i, item := range terminalColorSchemes {
+			schemeLabels[i] = item.label
+		}
+		curScheme := schemeLabel(d.colorScheme)
+		ui.Field(c, "终端配色方案", func() {
+			if ui.Select(c.Key("term-pref-scheme"), &curScheme, schemeLabels).Changed() {
+				d.colorScheme = schemeIDByLabel(curScheme)
+			}
+		})
+
+		ui.Row(c).Gap(10).Children(func() {
+			ui.Box(c).Grow(2).Shrink(1).Children(func() {
+				ui.Field(c, "等宽字体族", func() {
+					ui.TextInput(c.Key("term-pref-font-family"), &d.fontFamily).Placeholder("留空使用系统等宽字体")
+				})
+			})
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "行高（1.0–1.5）", func() {
+					ui.TextInput(c.Key("term-pref-line-height"), &d.lineHeight).Placeholder("1.0")
+				})
+			})
+		})
+
+		rcLabels := make([]string, len(terminalRightClickOptions))
+		for i, item := range terminalRightClickOptions {
+			rcLabels[i] = item.label
+		}
+		curRC := optionLabel(terminalRightClickOptions, d.rightClick)
+
+		cursorLabels := make([]string, len(terminalCursorStyleOptions))
+		for i, item := range terminalCursorStyleOptions {
+			cursorLabels[i] = item.label
+		}
+		curCursor := optionLabel(terminalCursorStyleOptions, d.cursorStyle)
+
+		ui.Row(c).Gap(10).Children(func() {
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "右键行为", func() {
+					sel := ui.Select(c.Key("term-pref-right-click"), &curRC, rcLabels).Tooltip("新建终端窗格生效")
+					if sel.Changed() {
+						d.rightClick = optionIDByLabel(terminalRightClickOptions, curRC)
+					}
+				})
+			})
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "光标形态", func() {
+					sel := ui.Select(c.Key("term-pref-cursor"), &curCursor, cursorLabels).Tooltip("保持默认静止光标，新建终端窗格生效")
+					if sel.Changed() {
+						d.cursorStyle = optionIDByLabel(terminalCursorStyleOptions, curCursor)
+					}
+				})
+			})
+		})
+
+		sbLabels := make([]string, len(terminalScrollbackOptions))
+		for i, item := range terminalScrollbackOptions {
+			sbLabels[i] = item.label
+		}
+		curSB := scrollbackLabel(d.scrollbackKB)
+		ui.Field(c, "单窗格回滚缓冲上限", func() {
+			sel := ui.Select(c.Key("term-pref-scrollback"), &curSB, sbLabels).
+				Tooltip("新建终端窗格生效。调大档位会按窗格数量增加常驻内存（例如 4 窗格 2 MiB 约增加 7 MiB）")
+			if sel.Changed() {
+				d.scrollbackKB = scrollbackKBByLabel(curSB)
+			}
+		})
+
+		ui.Checkbox(c.Key("term-pref-copy-on-select"), &d.copyOnSelect, "选中即复制（Copy-on-Select）")
+		ui.Checkbox(c.Key("term-pref-notify-long"), &d.notifyLongCmd, "后台长耗时命令完成提醒（>10s / Bell / OSC 9）")
+
+		errorBanner(c, d.err)
+
+		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+			if subtleButton(c, "取消", 6, 12).Clicked() {
+				a.termPrefsModal = nil
+			}
+			if glowPrimaryButton(c, "保存", 6, 15).Clicked() {
+				a.saveTerminalPrefsModal(d)
+			}
+		})
+	})
+	if dialog.Dismissed() {
+		a.termPrefsModal = nil
+	}
+}

@@ -85,6 +85,11 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			}
 			c.OnWindowShortcut(cycleMod, ui.KeyLeft, func() { a.cycleWorkspacePane(-1) })
 			c.OnWindowShortcut(cycleMod, ui.KeyRight, func() { a.cycleWorkspacePane(1) })
+			zoomMod := ui.Ctrl | ui.Shift
+			if a.isDarwin() {
+				zoomMod = ui.Super | ui.Shift
+			}
+			c.OnWindowShortcut(zoomMod, ui.KeyEnter, a.toggleWorkspacePaneZoom)
 		}
 		if len(a.tabs) > 0 {
 			if a.isDarwin() {
@@ -231,6 +236,12 @@ func (a *App) renderWorkspace(c *ui.Context) {
 								border = ui.RGBA(59, 130, 246, 0.55)
 								txtColor = colTextPrimary
 							}
+							switch a.hostEnvSeverity(selected) {
+							case envProd:
+								border = colDangerBorder
+							case envStaging:
+								border = colWarnBorder
+							}
 							row := ui.Row(c.Key(tabID)).Padding(4, 9).Gap(6).Radius(7).AlignItems(ui.Center).
 								Background(bg).Border(1, border)
 							if isCur {
@@ -244,6 +255,19 @@ func (a *App) renderWorkspace(c *ui.Context) {
 									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 										ui.Box(c).Size(7, 7).Radius(999).Background(statusDotColor(selected.status))
 										ui.Text(c, tabLabel).FontSize(12).TextColor(txtColor).SingleLine()
+										if selected.notifyState != "" && !isCur {
+											dotCol := colAccentLight
+											dotTip := "后台有新提醒"
+											switch selected.notifyState {
+											case "ok":
+												dotCol = colSuccess
+												dotTip = "后台长任务已完成"
+											case "err":
+												dotCol = colDangerDot
+												dotTip = "后台长任务以非零状态退出"
+											}
+											ui.Box(c).Size(6, 6).Radius(999).Background(dotCol).Tooltip(dotTip)
+										}
 									})
 								})
 								closeBtn := ui.ButtonBase(c).Label("关闭会话 "+strconv.Itoa(tabID)).Padding(0, 4).Radius(4).Cursor(ui.CursorPointer)
@@ -337,7 +361,7 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
-	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil {
+	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil || a.termPrefsModal != nil || a.pastePreview != nil || a.openURLModal != nil {
 		return true
 	}
 	if active != nil && active.authPrompt != nil {

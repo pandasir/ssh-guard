@@ -106,6 +106,9 @@ func (s *LiveSession) observeTerminalOSC(payload []byte) {
 	}
 	s.prompt.observe(payload)
 	s.observeWorkingDirectory(payload)
+	if ev, ok := s.cmdTracker.observe(payload); ok && s.onCommandDone != nil {
+		s.onCommandDone(ev)
+	}
 }
 
 func (s *LiveSession) snippetInShell() bool {

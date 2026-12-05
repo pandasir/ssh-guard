@@ -2,9 +2,109 @@ package desktopui
 
 import (
 	"context"
+	"path"
+	"regexp"
+	"strings"
+	"unicode"
 
 	"ssh-guard/internal/sshproxy"
 )
+
+var terminalPathLineColSuffix = regexp.MustCompile(`:\d+(?::\d+)?$`)
+
+func parseTerminalRemotePath(raw, cwd string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 2 && ((p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'')) {
+		p = strings.TrimSpace(p[1 : len(p)-1])
+	}
+	p = terminalPathLineColSuffix.ReplaceAllString(p, "")
+	if p == "" || strings.IndexFunc(p, unicode.IsControl) >= 0 {
+		return "", false
+	}
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p), true
+	}
+	if strings.HasPrefix(p, "~/") || p == "~" {
+		return "", false
+	}
+	if cwd != "" && strings.HasPrefix(cwd, "/") {
+		return path.Clean(path.Join(cwd, p)), true
+	}
+	return "", false
+}
+
+func (a *App) openRemotePathFromTerminal(tabID int, raw string) bool {
+	tab := a.findSessionTabByID(tabID)
+	if tab == nil || tab.closing || tab.kind != tabKindSSH || tab.status != "connected" || tab.conn == nil {
+		return false
+	}
+	live := tab.conn.liveSession()
+	if live == nil || live.IsPTYJump() {
+		return false
+	}
+	cwd := live.WorkingDirectory().Path
+	if cwd == "" && tab.remoteFiles != nil && tab.remoteFiles.list.Path != "" {
+		cwd = tab.remoteFiles.list.Path
+	}
+	target, ok := parseTerminalRemotePath(raw, cwd)
+	if !ok {
+		return false
+	}
+	a.touchActivity()
+	panel := tab.remoteFiles
+	if panel == nil {
+		panel = &remoteFilePanel{live: live}
+		tab.remoteFiles = panel
+	}
+	a.loadRemotePathOrParent(tab, panel, target)
+	return true
+}
+
+func (a *App) loadRemotePathOrParent(tab *SessionTab, panel *remoteFilePanel, target string) {
+	if !a.remotePanelConnected(tab, panel) || panel.pending != nil || panel.editor != nil {
+		return
+	}
+	if panel.followTask != nil {
+		a.cancelSFTPFollow(panel)
+	}
+	if panel.busy {
+		return
+	}
+	a.touchActivity()
+	panel.followSeen = panel.live.WorkingDirectory().Revision
+	ctx, cancel := context.WithCancel(context.Background())
+	panel.busy, panel.cancel = true, cancel
+	panel.editingPath = false
+	panel.contextMenuOpen = false
+	panel.status, panel.failed = "正在读取目录…", false
+	go func() {
+		defer cancel()
+		listing, err := panel.live.ListRemoteFiles(ctx, target)
+		if err != nil && ctx.Err() == nil {
+			parent := path.Dir(target)
+			if parent != target && parent != "." && parent != "" {
+				if parentListing, parentErr := panel.live.ListRemoteFiles(ctx, parent); parentErr == nil {
+					listing, err = parentListing, nil
+				}
+			}
+		}
+		a.runUI(func() {
+			if !a.hasRemotePanel(tab, panel) {
+				return
+			}
+			panel.busy, panel.cancel = false, nil
+			panel.followSeen = panel.live.WorkingDirectory().Revision
+			panel.status, panel.failed = "", err != nil
+			if err != nil {
+				panel.status = err.Error()
+				return
+			}
+			if a.remotePanelConnected(tab, panel) {
+				panel.replaceDirectory(listing)
+			}
+		})
+	}()
+}
 
 type sftpFollowTask struct {
 	ctx          context.Context

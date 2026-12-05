@@ -1,0 +1,137 @@
+package desktopui
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestTerminalPreferences(t *testing.T) {
+	dir := t.TempDir()
+	// Legacy JSON with only v1.3.2 fields should load cleanly with new defaults.
+	legacy := `{"term_font_size":16,"sidebar_hidden":true}`
+	if err := os.WriteFile(filepath.Join(dir, "ui_prefs.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy prefs: %v", err)
+	}
+	app, err := NewApp(Options{DataDir: dir, SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer app.Shutdown()
+	app.loadUIPrefs()
+
+	if app.terminalFontSize() != 16 || !app.sidebarHidden {
+		t.Fatalf("legacy fields not restored: font=%v sidebarHidden=%v", app.terminalFontSize(), app.sidebarHidden)
+	}
+	if app.termPrefs.CopyOnSelect || app.termPrefs.RightClick != "menu" || app.termPrefs.ColorScheme != "default" ||
+		app.termPrefs.CursorStyle != "block" || app.termPrefs.ScrollbackKB != 256 || !app.termPrefs.NotifyLongCmd ||
+		app.termPrefs.LineHeight != 1.0 {
+		t.Fatalf("unexpected defaults from legacy JSON: %+v", app.termPrefs)
+	}
+
+	// Out-of-range values clamp safely and persist round-trip.
+	app.termPrefs = normalizeTerminalPreferences(terminalPreferences{
+		CopyOnSelect:  true,
+		RightClick:    "copy_or_paste",
+		ColorScheme:   "catppuccin-mocha",
+		FontFamily:    "JetBrains Mono",
+		LineHeight:    1.9, // clamps to 1.5
+		CursorStyle:   "bar",
+		ScrollbackKB:  1024,
+		NotifyLongCmd: false,
+	})
+	if app.termPrefs.LineHeight != 1.5 {
+		t.Fatalf("expected clamped line height 1.5, got %v", app.termPrefs.LineHeight)
+	}
+	app.saveUIPrefs()
+
+	app2, err := NewApp(Options{DataDir: dir, SkipLoadVT: true})
+	if err != nil {
+		t.Fatalf("NewApp 2: %v", err)
+	}
+	defer app2.Shutdown()
+	app2.loadUIPrefs()
+
+	if !app2.termPrefs.CopyOnSelect || app2.termPrefs.RightClick != "copy_or_paste" ||
+		app2.termPrefs.ColorScheme != "catppuccin-mocha" || app2.termPrefs.FontFamily != "JetBrains Mono" ||
+		app2.termPrefs.LineHeight != 1.5 || app2.termPrefs.CursorStyle != "bar" ||
+		app2.termPrefs.ScrollbackKB != 1024 || app2.termPrefs.NotifyLongCmd {
+		t.Fatalf("round-trip mismatch: %+v", app2.termPrefs)
+	}
+	if got := app2.effectiveScrollbackBytes(); got != 1024*1024 {
+		t.Fatalf("expected effectiveScrollbackBytes 1MiB, got %d", got)
+	}
+	if app2.terminalCopyOnSelect() != terminal.CopyOnSelectClipboard {
+		t.Fatalf("expected CopyOnSelectClipboard")
+	}
+	if app2.terminalRightClickAction() != terminal.RightClickCopyOrPaste {
+		t.Fatalf("expected RightClickCopyOrPaste")
+	}
+	if app2.terminalCursorStyle() != terminal.CursorBar {
+		t.Fatalf("expected CursorBar")
+	}
+	font := app2.terminalFont()
+	if font.Family != "JetBrains Mono" || font.Size != 16 || font.LineHeight != 1.5 {
+		t.Fatalf("unexpected terminalFont: %+v", font)
+	}
+}
+
+func TestTerminalThemePresets(t *testing.T) {
+	for _, opt := range terminalColorSchemes {
+		th := resolveTerminalTheme(opt.id)
+		if th == nil {
+			t.Fatalf("preset %q resolved to nil theme", opt.id)
+		}
+		if opt.ghosttyName != "" {
+			if _, err := terminal.GhosttyTheme(opt.ghosttyName); err != nil {
+				t.Fatalf("GhosttyTheme(%q) failed: %v", opt.ghosttyName, err)
+			}
+		}
+	}
+	if fallback := resolveTerminalTheme("nonexistent-scheme"); fallback == nil {
+		t.Fatalf("expected non-nil fallback theme")
+	}
+}
+
+func TestTerminalPrefsModal(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	defer app.Shutdown()
+
+	app.openTerminalPrefsModal()
+	if app.termPrefsModal == nil || !app.hasOtherBlockingModal(nil) {
+		t.Fatalf("expected terminal prefs modal open and blocking")
+	}
+
+	tester := ui.NewTester(app.View, 1180, 760)
+	tester.Frame()
+
+	// Invalid line height should surface error and keep modal open.
+	app.termPrefsModal.lineHeight = "2.5"
+	app.saveTerminalPrefsModal(app.termPrefsModal)
+	if app.termPrefsModal == nil || app.termPrefsModal.err == "" {
+		t.Fatalf("expected validation error for out-of-range line height")
+	}
+
+	// Valid save updates preferences, persists, and closes modal.
+	app.termPrefsModal.lineHeight = "1.2"
+	app.termPrefsModal.colorScheme = "solarized-dark"
+	app.termPrefsModal.scrollbackKB = 2048
+	app.termPrefsModal.copyOnSelect = true
+	app.saveTerminalPrefsModal(app.termPrefsModal)
+	if app.termPrefsModal != nil {
+		t.Fatalf("expected modal closed after valid save")
+	}
+	if app.termPrefs.ColorScheme != "solarized-dark" || app.termPrefs.ScrollbackKB != 2048 || !app.termPrefs.CopyOnSelect {
+		t.Fatalf("expected saved prefs, got %+v", app.termPrefs)
+	}
+
+	// Vault lock dismisses modal if reopened.
+	app.openTerminalPrefsModal()
+	app.LockVault("test")
+	if app.termPrefsModal != nil {
+		t.Fatalf("expected terminal prefs modal cleared on vault lock")
+	}
+}

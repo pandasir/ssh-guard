@@ -19,12 +19,14 @@ import (
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	tabConnMaxBuf          = 64 * 1024
-	tabConnShrinkThreshold = 16 * 1024
+	tabConnMaxBuf              = 64 * 1024
+	tabConnShrinkThreshold     = 16 * 1024
+	longCommandNotifyThreshold = 10 * time.Second
 )
 
 type tabKind uint8
@@ -255,6 +257,7 @@ type SessionTab struct {
 	term            *terminal.Terminal
 	status          string // "connecting", "connected", "error", "idle"
 	statusText      string
+	notifyState     string // "", "ok", "err", "info"
 	hardwareWaiting bool
 
 	dialCancel     context.CancelFunc
@@ -369,14 +372,35 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 	a.nextTabSeq++
 	tabID := a.nextTabSeq
 	tc := newTabConn(a.touchActivity)
+	termTheme := a.terminalTheme()
 	term, err := terminal.New(terminal.Options{
 		Conn:          tc,
-		Scrollback:    a.scrollbackBytes,
+		Scrollback:    a.effectiveScrollbackBytes(),
 		ImageLimit:    -1,
+		Cursor:        a.terminalCursorStyle(),
 		NoBlink:       true,
 		NoExitMessage: true,
-		Font:          terminal.Font{Size: a.terminalFontSize()},
-		Theme:         terminal.DarkTheme(),
+		CopyOnSelect:  a.terminalCopyOnSelect(),
+		RightClick:    a.terminalRightClickAction(),
+		Font:          a.terminalFont(),
+		Theme:         termTheme,
+		DarkTheme:     termTheme,
+		OnPaste: func(d transfer.Data) bool {
+			return a.handleTerminalPaste(tabID, 0, d)
+		},
+		OpenLink: func(link string) bool {
+			return a.handleTerminalOpenLink(tabID, link)
+		},
+		OnBell: func() {
+			a.runUI(func() {
+				a.handleTerminalBellOrNotify(tabID, "", "")
+			})
+		},
+		OnNotify: func(title, body string) {
+			a.runUI(func() {
+				a.handleTerminalBellOrNotify(tabID, title, body)
+			})
+		},
 	})
 	if err != nil {
 		_ = tc.Close()
@@ -395,15 +419,42 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 
 func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool) (*terminal.Terminal, error) {
 	home, _ := os.UserHomeDir()
+	termTheme := a.terminalTheme()
 	return terminal.New(terminal.Options{
 		Dir:              home,
 		ShellIntegration: true,
-		Scrollback:       a.scrollbackBytes,
+		Scrollback:       a.effectiveScrollbackBytes(),
 		ImageLimit:       -1,
+		Cursor:           a.terminalCursorStyle(),
 		NoBlink:          true,
 		NoExitMessage:    true,
-		Font:             terminal.Font{Size: a.terminalFontSize()},
-		Theme:            terminal.DarkTheme(),
+		CopyOnSelect:     a.terminalCopyOnSelect(),
+		RightClick:       a.terminalRightClickAction(),
+		Font:             a.terminalFont(),
+		Theme:            termTheme,
+		DarkTheme:        termTheme,
+		OnPaste: func(d transfer.Data) bool {
+			return a.handleTerminalPaste(tabID, gen, d)
+		},
+		OpenLink: func(link string) bool {
+			return a.handleTerminalOpenLink(tabID, link)
+		},
+		OnBell: func() {
+			if closed.Load() {
+				return
+			}
+			a.runUI(func() {
+				a.handleTerminalBellOrNotify(tabID, "", "")
+			})
+		},
+		OnNotify: func(title, body string) {
+			if closed.Load() {
+				return
+			}
+			a.runUI(func() {
+				a.handleTerminalBellOrNotify(tabID, title, body)
+			})
+		},
 		OnTitle: func(title string) {
 			if closed.Load() {
 				return
@@ -674,6 +725,17 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 				})
 			},
+			OnCommandDone: func(ev sshproxy.CommandCompletion) {
+				if ev.Duration < longCommandNotifyThreshold {
+					return
+				}
+				go a.runUI(func() {
+					pane := a.findTabByID(tabID)
+					if pane != nil && pane.dialAttempt == attempt && ctx.Err() == nil {
+						a.handleCommandCompletion(pane, ev)
+					}
+				})
+			},
 			OnGuardConfirm: func(request sshproxy.GuardConfirmation) {
 				go a.runUI(func() { a.presentGuardConfirmation(tabID, attempt, tc, request) })
 			},
@@ -701,6 +763,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 					cur.hardwareWaiting = false
 					cur.status = "error"
+				a.clearPastePreviewForTab(cur.id)
 					cur.statusText = "等待首次指纹信任 (TOFU)"
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
@@ -725,6 +788,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 					cur.hardwareWaiting = false
 					cur.status = "error"
+				a.clearPastePreviewForTab(cur.id)
 					cur.statusText = "安全阻断：检测到主机公钥变更 (疑似 MITM)"
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
@@ -748,6 +812,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				}
 				cur.hardwareWaiting = false
 				cur.status = "error"
+				a.clearPastePreviewForTab(cur.id)
 				cur.statusText = "连接失败"
 			})
 			return
@@ -770,6 +835,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				a.cancelSFTPFollow(cur.remoteFiles)
 				if cur.status != "error" {
 					cur.status = "idle"
+					a.clearPastePreviewForTab(cur.id)
 					cur.statusText = "会话已断开"
 				}
 			})
@@ -816,8 +882,61 @@ func (a *App) selectSessionTab(index int) {
 		a.terminalFocus = nil
 		a.activeTab = index
 	}
-	if pane := a.activeSessionTab(); pane != nil && pane.workspace != nil {
-		pane.workspace.active = pane
+	if pane := a.activeSessionTab(); pane != nil {
+		pane.notifyState = ""
+		if pane.workspace != nil {
+			pane.workspace.active = pane
+		}
+	}
+}
+
+func (a *App) isTabInActiveWorkspace(tab *SessionTab) bool {
+	active := a.activeSessionTab()
+	if tab == nil || active == nil {
+		return false
+	}
+	if tab == active {
+		return true
+	}
+	return tab.workspace != nil && tab.workspace == active.workspace
+}
+
+func (a *App) handleCommandCompletion(tab *SessionTab, ev sshproxy.CommandCompletion) {
+	if !a.unlocked || tab == nil || tab.closing || ev.Duration < longCommandNotifyThreshold {
+		return
+	}
+	if a.isTabInActiveWorkspace(tab) {
+		return
+	}
+	state := "ok"
+	level := "success"
+	detail := fmt.Sprintf("耗时 %s", ev.Duration.Round(time.Second))
+	if ev.HasCode && ev.ExitCode != 0 {
+		state = "err"
+		level = "error"
+		detail = fmt.Sprintf("退出码 %d · 耗时 %s", ev.ExitCode, ev.Duration.Round(time.Second))
+	}
+	if tab.notifyState != "err" || state == "err" {
+		tab.notifyState = state
+	}
+	if a.termPrefs.NotifyLongCmd {
+		a.pushToast(tab.displayName()+" 命令已完成", detail, level)
+	}
+}
+
+func (a *App) handleTerminalBellOrNotify(tabID int, title, body string) {
+	if !a.unlocked {
+		return
+	}
+	tab := a.findTabByID(tabID)
+	if tab == nil || tab.closing || a.isTabInActiveWorkspace(tab) {
+		return
+	}
+	if tab.notifyState == "" {
+		tab.notifyState = "info"
+	}
+	if a.termPrefs.NotifyLongCmd && (strings.TrimSpace(title) != "" || strings.TrimSpace(body) != "") {
+		a.pushToast(tab.displayName()+" 终端提醒", "后台标签有新通知", "info")
 	}
 }
 
@@ -843,6 +962,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.closeRemoteTextEditor(pane.remoteFiles)
 		a.cancelSFTPFollow(pane.remoteFiles)
 		a.closeFindForTab(pane)
+		a.clearPastePreviewForTab(pane.id)
 		if a.terminalFocus == pane.term {
 			a.terminalFocus = nil
 		}
@@ -864,6 +984,9 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.removeTofuForTab(pane.id)
 		if tab := pane.workspace; tab != nil {
 			tab.root = tab.root.without(pane)
+			if tab.zoomed == pane || tab.root.count() < 2 {
+				tab.zoomed = nil
+			}
 			if tab.active == pane {
 				tab.active = tab.root.firstPane()
 			}
@@ -1019,10 +1142,10 @@ func (a *App) terminalFontSize() float32 {
 }
 
 func (a *App) applyTerminalFontSize() {
-	size := a.terminalFontSize()
+	font := a.terminalFont()
 	for _, tab := range a.tabs {
 		if tab != nil && tab.term != nil {
-			tab.term.SetFont(terminal.Font{Size: size})
+			tab.term.SetFont(font)
 		}
 	}
 }

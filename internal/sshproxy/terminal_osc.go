@@ -1,5 +1,73 @@
 package sshproxy
 
+import (
+	"bytes"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// CommandCompletion describes an OSC 133 command execution lifecycle completion.
+type CommandCompletion struct {
+	Duration time.Duration
+	ExitCode int
+	HasCode  bool
+}
+
+type oscCommandTracker struct {
+	mu        sync.Mutex
+	running   bool
+	startedAt time.Time
+	now       func() time.Time
+}
+
+func (t *oscCommandTracker) observe(payload []byte) (CommandCompletion, bool) {
+	if !bytes.HasPrefix(payload, []byte("133;")) {
+		return CommandCompletion{}, false
+	}
+	command, rest, hasRest := bytes.Cut(payload[4:], []byte(";"))
+	if len(command) != 1 {
+		return CommandCompletion{}, false
+	}
+	nowFn := t.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch command[0] {
+	case 'A':
+		t.running = false
+		return CommandCompletion{}, false
+	case 'C':
+		t.running = true
+		t.startedAt = nowFn()
+		return CommandCompletion{}, false
+	case 'D':
+		if !t.running {
+			return CommandCompletion{}, false
+		}
+		t.running = false
+		dur := nowFn().Sub(t.startedAt)
+		if dur < 0 {
+			dur = 0
+		}
+		ev := CommandCompletion{Duration: dur}
+		if hasRest {
+			codeToken, _, _ := bytes.Cut(rest, []byte(";"))
+			if len(codeToken) > 0 && len(codeToken) <= 12 {
+				if code, err := strconv.Atoi(string(codeToken)); err == nil {
+					ev.ExitCode = code
+					ev.HasCode = true
+				}
+			}
+		}
+		return ev, true
+	default:
+		return CommandCompletion{}, false
+	}
+}
+
 // terminalOSC observes bounded OSC strings without altering the PTY stream.
 // It is used only by the stdout pump of an authenticated session.
 type terminalOSC struct {

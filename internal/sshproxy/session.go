@@ -110,6 +110,7 @@ type BridgeConfig struct {
 	OnRecordingFinished func()
 	OnGuardConfirm      func(GuardConfirmation)
 	OnWorkingDirectory  func()
+	OnCommandDone       func(CommandCompletion)
 
 	// Optional in-memory jump host connection pool for 2FA jump reuse.
 	JumpPool *JumpPool
@@ -165,6 +166,8 @@ type LiveSession struct {
 	out                *memStream
 	onWorkingDirectory func()
 	workingDirectory   atomic.Pointer[WorkingDirectoryHint]
+	onCommandDone      func(CommandCompletion)
+	cmdTracker         oscCommandTracker
 
 	done          chan struct{}
 	closeOnce     sync.Once
@@ -362,6 +365,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		onRecordingFinished: cfg.OnRecordingFinished,
 		onGuardConfirm:      cfg.OnGuardConfirm,
 		onWorkingDirectory:  cfg.OnWorkingDirectory,
+		onCommandDone:       cfg.OnCommandDone,
 		recorder:            recorder,
 		ptyJumpMode:         isPTYJump,
 		out:                 newMemStream(),

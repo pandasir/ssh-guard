@@ -27,11 +27,13 @@ const (
 	menuIDSplitDown         = "terminal.split_down"
 	menuIDPrevPane          = "terminal.prev_pane"
 	menuIDNextPane          = "terminal.next_pane"
+	menuIDPaneZoom          = "terminal.pane_zoom"
 	menuIDForwardPanel      = "terminal.forward_panel"
 	menuIDSFTPDrawer        = "terminal.sftp_drawer"
 	menuIDZoomIn            = "terminal.zoom_in"
 	menuIDZoomOut           = "terminal.zoom_out"
 	menuIDZoomReset         = "terminal.zoom_reset"
+	menuIDTerminalPrefs     = "terminal.prefs"
 	menuIDToggleSidebar     = "view.toggle_sidebar"
 	menuIDPrevTab           = "view.prev_tab"
 	menuIDNextTab           = "view.next_tab"
@@ -61,6 +63,7 @@ type menuState struct {
 	canClear       bool
 	canSplit       bool
 	canCyclePane   bool
+	paneZoomed     bool
 	canCycleTab    bool
 	canForward     bool
 	canSFTP        bool
@@ -309,6 +312,20 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				})
 			},
 		},
+		{
+			ID:          menuIDPaneZoom,
+			Label:       "缩放当前窗格",
+			Type:        mygo.MenuItemCheckbox,
+			Accelerator: menuShortcut(goos, "Cmd+Shift+Enter", "Ctrl+Shift+Enter"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() {
+					if !a.hasBlockingModal(a.activeSessionTab()) {
+						a.toggleWorkspacePaneZoom()
+						a.syncAppMenu()
+					}
+				})
+			},
+		},
 		mygo.Separator(),
 		{
 			ID:          menuIDClearScreen,
@@ -363,6 +380,17 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					a.resetTerminalFont()
+					a.syncAppMenu()
+				})
+			},
+		},
+		mygo.Separator(),
+		{
+			ID:    menuIDTerminalPrefs,
+			Label: "终端偏好设置...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() {
+					a.openTerminalPrefsModal()
 					a.syncAppMenu()
 				})
 			},
@@ -586,6 +614,7 @@ func (a *App) computeMenuState() menuState {
 		canClear:       hasTabs && !blocking,
 		canSplit:       unlocked && !blocking && a.canSplitActiveSSH(),
 		canCyclePane:   unlocked && !blocking && active != nil && active.workspace != nil && active.workspace.root.count() >= 2,
+		paneZoomed:     unlocked && a.isActivePaneZoomed(),
 		canCycleTab:    unlocked && !blocking && len(a.workspaceTabs()) >= 2,
 		canForward:     unlocked && !blocking && active != nil && active.kind == tabKindSSH && active.status == "connected",
 		canSFTP:        unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
@@ -633,11 +662,16 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDSplitDown, next.canSplit)
 	setEnabled(menuIDPrevPane, next.canCyclePane)
 	setEnabled(menuIDNextPane, next.canCyclePane)
+	if it := a.appMenu.ItemByID(menuIDPaneZoom); it != nil {
+		it.SetEnabled(next.canCyclePane)
+		it.SetChecked(next.paneZoomed)
+	}
 	setEnabled(menuIDClearScreen, next.canClear)
 	setEnabled(menuIDClearScrollback, next.canClear)
 	setEnabled(menuIDZoomIn, next.canZoomIn)
 	setEnabled(menuIDZoomOut, next.canZoomOut)
 	setEnabled(menuIDZoomReset, next.canResetZoom)
+	setEnabled(menuIDTerminalPrefs, next.unlocked)
 
 	if it := a.appMenu.ItemByID(menuIDToggleSidebar); it != nil {
 		it.SetEnabled(next.unlocked)

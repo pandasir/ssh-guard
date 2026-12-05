@@ -143,7 +143,7 @@
       <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="hero-copy">
           <p class="eyebrow">
-            <span class="version-label" data-version>v1.3.1</span>
+            <span class="version-label" data-version>v1.3.4</span>
             <span class="eyebrow-sep">·</span>
             <span data-i18n="hero.platform">macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64</span>
             <span class="eyebrow-sep">·</span>
@@ -235,7 +235,7 @@
                 src="assets/workspace.png"
                 width="2560"
                 height="1640"
-                alt="SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为两个本地终端标签和终端输出"
+                alt="SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为本地终端标签和终端输出"
                 data-i18n-alt="hero.imageAlt"
                 fetchpriority="high"
                 decoding="async"
@@ -376,8 +376,8 @@
                 <img
                   src="assets/workspace.png"
                   width="2560"
-                  height="1480"
-                  alt="SSH-Guard 工作区展示主机侧边栏、多个终端标签和原生命令输出"
+                  height="1640"
+                  alt="SSH-Guard 工作区展示主机侧边栏、终端标签和原生命令输出"
                   data-i18n-alt="features.workspaceAlt"
                   loading="lazy"
                   decoding="async"
@@ -461,9 +461,9 @@
               </svg>
             </div>
             <p class="card-eyebrow">SPLIT / SEARCH / SNIPPETS</p>
-            <h3 data-i18n="features.localShellTitle">多标签分屏，检索与片段随手用</h3>
+            <h3 data-i18n="features.localShellTitle">分屏、检索与片段，顺手就位</h3>
             <p data-i18n="features.localShellBody">
-              支持最多 4 窗格横纵分屏与多标签本地 Shell；内置终端回滚搜索（含正则）与加密离线命令片段（OSC 133）。
+              支持最多 4 窗格横纵分屏与多标签本地 Shell；终端回滚搜索支持正则，加密离线片段可凭 OSC 133 填入或执行，并可用分屏缩放、多行粘贴预览与后台完成提醒串起整条工作流。
             </p>
           </article>
 
@@ -478,7 +478,7 @@
             <p class="card-eyebrow">NATIVE RUNTIME</p>
             <h3 data-i18n="features.memoryTitle">低内存不是口号</h3>
             <p data-i18n="features.memoryBody">
-              原生渲染、懒加载终端引擎与 256 KiB 单标签回滚上限，配合默认 28 MiB 稳态内存预算。
+              原生渲染、懒加载终端引擎与可调的单窗格回滚档位（默认 256 KiB），配合默认 28 MiB 稳态内存预算。
             </p>
           </article>
 
@@ -493,7 +493,7 @@
             <p class="card-eyebrow">SFTP DRAWER</p>
             <h3 data-i18n="features.sftpTitle">右侧抽屉，随手传文件</h3>
             <p data-i18n="features.sftpBody">
-              复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。
+              复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、键盘导航、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。
             </p>
           </article>
 
@@ -561,6 +561,25 @@
               离线加密备份带独立备份密码，可恢复到全新数据目录；更换主密码时以事务重包 DEK，
               会话关闭、旧备份继续用自己的密码解开。
             </p>
+          </article>
+
+          <article class="feature-card feature-card--preferences" data-reveal>
+            <div class="feature-icon feature-icon--blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+                <circle cx="9" cy="7" r="2" />
+                <circle cx="15" cy="12" r="2" />
+                <circle cx="7" cy="17" r="2" />
+              </svg>
+            </div>
+            <p class="card-eyebrow">TERMINAL PREFERENCES</p>
+            <h3 data-i18n="features.preferencesTitle">终端外观，按你的习惯</h3>
+            <p data-i18n="features.preferencesBody">
+              原生终端偏好设置可持久化 Copy-on-Select、右键行为、6 套 ANSI 配色、等宽字体、行高、光标形态与 256 KiB / 1 MiB / 2 MiB 单窗格回滚档位。
+            </p>
+            <div class="term-swatches" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
           </article>
 
           <article class="feature-card feature-card--linux" data-reveal>
@@ -637,7 +656,7 @@
           <p class="release-meta" data-release-meta>
             <span class="status-dot status-dot--green"></span>
             <span data-i18n="download.releaseLatest">最新版</span>
-            <strong data-release-version>v1.3.1</strong>
+            <strong data-release-version>v1.3.4</strong>
             <span class="release-sep">·</span>
             <span data-platform-summary data-i18n="download.platformSummary"
               >正在识别当前平台…</span

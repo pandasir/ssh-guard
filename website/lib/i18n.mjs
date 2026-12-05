@@ -49,7 +49,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "无后台联网",
     "hero.windowTitle": "SSH-Guard · 原生零信任 SSH 桌面端",
     "hero.imageAlt":
-      "SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为两个本地终端标签和终端输出",
+      "SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为本地终端标签和终端输出",
     "hero.captionWorkspace": "原生工作区",
     "hero.captionNative": "Ghostty 终端 / 多标签分屏 / 进程内直连",
     "security.title": "三道防线，守在同一条会话上。",
@@ -79,7 +79,7 @@ const MESSAGES = {
     "security.guardRunAgain": "再次演示",
     "features.title": "原生的，能感觉到。",
     "features.intro": "应用默认不监听端口，也没有内置 Web 服务。只有你在 SSH 会话中手动启动转发时，才会创建按需的回环监听。",
-    "features.workspaceAlt": "SSH-Guard 工作区展示主机侧边栏、多个终端标签和原生命令输出",
+    "features.workspaceAlt": "SSH-Guard 工作区展示主机侧边栏、终端标签和原生命令输出",
     "features.workspaceFooter": "原生 Ghostty 终端 / 多标签与分屏 / 进程内直连",
     "features.vaultTitle": "每条凭据，独立信封",
     "features.vaultBody":
@@ -93,15 +93,15 @@ const MESSAGES = {
     "features.replayTitle": "录下来，也能流式看完",
     "features.replayBody":
       "会话以分帧加密的 <code>.cast.enc</code> 格式保存 asciinema v2 录像，内置播放器支持 1x / 2x / 4x 倍速、明文导出与保留策略。",
-    "features.localShellTitle": "多标签分屏，检索与片段随手用",
+    "features.localShellTitle": "分屏、检索与片段，顺手就位",
     "features.localShellBody":
-      "支持最多 4 窗格横纵分屏与多标签本地 Shell；内置终端回滚搜索（含正则）与加密离线命令片段（OSC 133）。",
+      "支持最多 4 窗格横纵分屏与多标签本地 Shell；终端回滚搜索支持正则，加密离线片段可凭 OSC 133 填入或执行，并可用分屏缩放、多行粘贴预览与后台完成提醒串起整条工作流。",
     "features.memoryTitle": "低内存不是口号",
     "features.memoryBody":
-      "原生渲染、懒加载终端引擎与 256 KiB 单标签回滚上限，配合默认 28 MiB 稳态内存预算。",
+      "原生渲染、懒加载终端引擎与可调的单窗格回滚档位（默认 256 KiB），配合默认 28 MiB 稳态内存预算。",
     "features.sftpTitle": "右侧抽屉，随手传文件",
     "features.sftpBody":
-      "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。",
+      "复用当前 SSH 通道在右侧展开可调宽 SFTP 抽屉，支持批量传输、键盘导航、远程文本编辑（≤1 MiB 原子替换）、OSC 7 目录跟随与逐项审计。",
     "features.inventoryTitle": "把散落的服务器，收进一处",
     "features.inventoryBody":
       "侧栏采用分组折叠与紧凑双行列表，支持标签与搜索筛选、双击直连及右键/悬停快捷菜单。可直接导入 <code>~/.ssh/config</code>：先预览 <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code> 与 <code>ProxyJump</code>，确认后再写入。",
@@ -114,6 +114,9 @@ const MESSAGES = {
     "features.backupTitle": "换机，不换安全边界",
     "features.backupBody":
       "离线加密备份带独立备份密码，可恢复到全新数据目录；更换主密码时以事务重包 DEK，会话关闭、旧备份继续用自己的密码解开。",
+    "features.preferencesTitle": "终端外观，按你的习惯",
+    "features.preferencesBody":
+      "原生终端偏好设置可持久化 Copy-on-Select、右键行为、6 套 ANSI 配色、等宽字体、行高、光标形态与 256 KiB / 1 MiB / 2 MiB 单窗格回滚档位。",
     "features.linuxTitle": "Linux 也有原生桌面",
     "features.linuxBody":
       "amd64 与 arm64 原生归档，内置对应架构的终端运行库，在 Ubuntu 24.04 LTS X11 上完成双架构启动验证。与 macOS、Windows 同一套零信任边界。",
@@ -267,7 +270,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "No background network access",
     "hero.windowTitle": "SSH-Guard · Native zero-trust SSH desktop",
     "hero.imageAlt":
-      "SSH-Guard native desktop workspace with a demo host list on the left and two local terminal tabs with output on the right",
+      "SSH-Guard native desktop workspace with a demo host list on the left and a local terminal tab with output on the right",
     "hero.captionWorkspace": "Native workspace",
     "hero.captionNative": "Ghostty terminal / Tabs & split panes / In-process connections",
     "security.title": "Three lines of defense, on every session.",
@@ -299,7 +302,7 @@ const MESSAGES = {
     "features.title": "Native you can feel.",
     "features.intro": "The app has no built-in web server and opens no listening ports by default. Start forwarding inside an SSH session to open an on-demand loopback listener.",
     "features.workspaceAlt":
-      "SSH-Guard workspace showing the host sidebar, multiple terminal tabs, and native command output",
+      "SSH-Guard workspace showing the host sidebar, a terminal tab, and native command output",
     "features.workspaceFooter":
       "Native Ghostty terminal / Multi-tab & split panes / In-process connections",
     "features.vaultTitle": "Every credential, its own envelope",
@@ -314,15 +317,15 @@ const MESSAGES = {
     "features.replayTitle": "Record it. Stream it back.",
     "features.replayBody":
       "Sessions are saved as frame-encrypted <code>.cast.enc</code> asciinema v2 recordings. The built-in player supports 1x / 2x / 4x playback, confirmed plaintext export, and retention policies.",
-    "features.localShellTitle": "Split panes, scrollback search, and snippets",
+    "features.localShellTitle": "Split panes, search, and snippets within reach",
     "features.localShellBody":
-      "Split workspaces into up to 4 panes alongside multi-tab local login shells, with built-in scrollback search (including regex) and encrypted offline snippets (OSC 133).",
+      "Split workspaces into up to 4 panes alongside multi-tab local shells, with regex scrollback search, encrypted offline snippets via OSC 133, pane zoom, multi-line paste preview, and background completion alerts.",
     "features.memoryTitle": "Low memory is not a slogan",
     "features.memoryBody":
-      "Native rendering, a lazy-loaded terminal engine, a 256 KiB scrollback cap per tab, and a default 28 MiB steady-state memory budget.",
+      "Native rendering, a lazy-loaded terminal engine, and adjustable per-pane scrollback (256 KiB by default) within a 28 MiB steady-state memory budget.",
     "features.sftpTitle": "Right-side SFTP drawer, always at hand",
     "features.sftpBody":
-      "Reuse the active SSH session in a resizable side drawer with batch transfers, remote text editing (<=1 MiB atomic replace), OSC 7 directory follow, and per-operation audit logs.",
+      "Reuse the active SSH session in a resizable side drawer with batch transfers, keyboard navigation, remote text editing (<=1 MiB atomic replace), OSC 7 directory follow, and per-operation audit logs.",
     "features.inventoryTitle": "Every server, in one place",
     "features.inventoryBody":
       "Collapsible groups and a compact two-line host list with tag and search filtering, double-click connect, and hover/context menus. Import <code>~/.ssh/config</code> after previewing <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, and <code>ProxyJump</code>.",
@@ -335,6 +338,9 @@ const MESSAGES = {
     "features.backupTitle": "New machine, same boundary",
     "features.backupBody":
       "Encrypted offline backups carry their own backup password and restore into a fresh data directory. Changing the master password rewraps the DEK in a transaction; sessions close and old backups keep their own password.",
+    "features.preferencesTitle": "A terminal that fits your habits",
+    "features.preferencesBody":
+      "Native terminal preferences persist Copy-on-Select, right-click behavior, six ANSI color schemes, monospace font family, line height, cursor style, and per-pane scrollback at 256 KiB / 1 MiB / 2 MiB.",
     "features.linuxTitle": "A native desktop on Linux too",
     "features.linuxBody":
       "Native amd64 and arm64 archives bundle the matching terminal library and are smoke-tested on Ubuntu 24.04 LTS X11. Same zero-trust boundary as macOS and Windows.",
@@ -493,7 +499,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "バックグラウンド通信なし",
     "hero.windowTitle": "SSH-Guard · ネイティブ零信頼 SSH デスクトップ",
     "hero.imageAlt":
-      "SSH-Guard のネイティブデスクトップワークスペース。左にデモ用ホスト一覧、右に 2 つのローカルターミナルタブと出力",
+      "SSH-Guard のネイティブデスクトップワークスペース。左にデモ用ホスト一覧、右にローカルターミナルタブと出力",
     "hero.captionWorkspace": "ネイティブワークスペース",
     "hero.captionNative": "Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "security.title": "3 つの防御を、同じセッションに。",
@@ -524,7 +530,7 @@ const MESSAGES = {
     "features.title": "ネイティブだから、体感できる。",
     "features.intro": "アプリは Web サーバーを内蔵せず、デフォルトでポートを待ち受けません。SSH セッションで転送を手動で開始すると、ループバックで待ち受けます。",
     "features.workspaceAlt":
-      "SSH-Guard のワークスペース。ホストサイドバー、複数のターミナルタブ、ネイティブのコマンド出力を表示",
+      "SSH-Guard のワークスペース。ホストサイドバー、ターミナルタブ、ネイティブのコマンド出力を表示",
     "features.workspaceFooter":
       "ネイティブ Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "features.vaultTitle": "認証情報ごとに、独立した封筒",
@@ -539,15 +545,15 @@ const MESSAGES = {
     "features.replayTitle": "記録して、ストリーミング再生。",
     "features.replayBody":
       "セッションはフレーム暗号化された <code>.cast.enc</code> 形式の asciinema v2 録画として保存されます。1x / 2x / 4x 再生、平文エクスポート、保持ポリシーに対応します。",
-    "features.localShellTitle": "画面分割・検索・スニペットをひとつに",
+    "features.localShellTitle": "分割・検索・スニペットを、すぐ手元に",
     "features.localShellBody":
-      "最大 4 ペインの縦横分割と複数タブのローカルシェルに対応。正規表現対応のスクロールバック検索と暗号化オフラインスニペット（OSC 133）を内蔵します。",
+      "最大 4 ペインの縦横分割と複数タブのローカルシェルに対応。正規表現対応のスクロールバック検索、OSC 133 による暗号化オフラインスニペット、ペインズーム、複数行貼り付けプレビュー、バックグラウンド完了通知を備えます。",
     "features.memoryTitle": "低メモリはスローガンではない",
     "features.memoryBody":
-      "ネイティブ描画、遅延読み込みのターミナルエンジン、タブあたり 256 KiB のスクロールバック上限、既定 28 MiB の定常メモリ予算。",
+      "ネイティブ描画、遅延読み込みのターミナルエンジン、調整可能なペインごとのスクロールバック（既定 256 KiB）と、既定 28 MiB の定常メモリ予算。",
     "features.sftpTitle": "右側 SFTP ドロワーでそのまま転送",
     "features.sftpBody":
-      "既存の SSH 接続を再利用する幅調整可能なドロワーで、一括転送、リモートテキスト編集（1 MiB 以下の原子的置換）、OSC 7 ディレクトリ追従、操作ごとの監査に対応します。",
+      "既存の SSH 接続を再利用する幅調整可能なドロワーで、一括転送、キーボード操作、リモートテキスト編集（1 MiB 以下の原子的置換）、OSC 7 ディレクトリ追従、操作ごとの監査に対応します。",
     "features.inventoryTitle": "散らばったサーバーを 1 か所に",
     "features.inventoryBody":
       "折りたたみ可能なグループとコンパクトな 2 行ホスト一覧で整理し、タグや検索による絞り込み、ダブルクリック接続、ホバー／右クリックメニューに対応。<code>~/.ssh/config</code> は <code>Host</code>、<code>HostName</code>、<code>User</code>、<code>Port</code>、<code>ProxyJump</code> をプレビューしてから取り込めます。",
@@ -560,6 +566,9 @@ const MESSAGES = {
     "features.backupTitle": "マシンを替えても、境界はそのまま",
     "features.backupBody":
       "オフライン暗号化バックアップは専用のバックアップパスワードを持ち、新しいデータディレクトリへ復元できます。マスターパスワード変更時は DEK をトランザクションで再ラップし、旧バックアップはそれぞれのパスワードで開けます。",
+    "features.preferencesTitle": "端末の見た目を、自分の習慣に",
+    "features.preferencesBody":
+      "ネイティブの端末設定で、選択時コピー、右クリック動作、6 種類の ANSI 配色、等幅フォント、行高、カーソル形状、ペインごとのスクロールバック（256 KiB / 1 MiB / 2 MiB）を保存できます。",
     "features.linuxTitle": "Linux にもネイティブデスクトップ",
     "features.linuxBody":
       "amd64 と arm64 のネイティブアーカイブに対応アーキテクチャのターミナルライブラリを同梱し、Ubuntu 24.04 LTS X11 で両アーキテクチャの起動検証を実施。macOS / Windows と同じゼロトラスト境界です。",
@@ -720,7 +729,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "백그라운드 네트워크 없음",
     "hero.windowTitle": "SSH-Guard · 네이티브 제로 트러스트 SSH 데스크톱",
     "hero.imageAlt":
-      "SSH-Guard 네이티브 데스크톱 작업 공간. 왼쪽에는 데모 호스트 목록, 오른쪽에는 두 개의 로컬 터미널 탭과 출력",
+      "SSH-Guard 네이티브 데스크톱 작업 공간. 왼쪽에는 데모 호스트 목록, 오른쪽에는 로컬 터미널 탭과 출력",
     "hero.captionWorkspace": "네이티브 작업 공간",
     "hero.captionNative": "Ghostty 터미널 / 탭·화면 분할 / 프로세스 내 연결",
     "security.title": "세 가지 방어선, 하나의 세션.",
@@ -751,7 +760,7 @@ const MESSAGES = {
     "features.title": "네이티브라서, 체감됩니다.",
     "features.intro": "앱에 웹 서버가 내장되어 있지 않으며 기본적으로 수신 포트를 열지 않습니다. SSH 세션에서 포워딩을 직접 시작하면 루프백에서 수신합니다.",
     "features.workspaceAlt":
-      "호스트 사이드바, 여러 터미널 탭, 네이티브 명령 출력을 보여 주는 SSH-Guard 작업 공간",
+      "호스트 사이드바, 터미널 탭, 네이티브 명령 출력을 보여 주는 SSH-Guard 작업 공간",
     "features.workspaceFooter":
       "네이티브 Ghostty 터미널 / 멀티 탭·화면 분할 / 프로세스 내 연결",
     "features.vaultTitle": "자격 증명마다 독립된 봉투",
@@ -766,15 +775,15 @@ const MESSAGES = {
     "features.replayTitle": "기록하고, 스트리밍으로 다시 봅니다.",
     "features.replayBody":
       "세션은 프레임 암호화된 <code>.cast.enc</code> 형식의 asciinema v2 녹화로 저장됩니다. 내장 플레이어는 1x / 2x / 4x 재생, 평문 내보내기, 보존 정책을 지원합니다.",
-    "features.localShellTitle": "화면 분할, 검색, 스니펫을 한곳에서",
+    "features.localShellTitle": "분할, 검색, 스니펫을 바로 손에",
     "features.localShellBody":
-      "최대 4개 패널 가로·세로 분할과 멀티 탭 로컬 셸을 지원하며, 정규식 스크롤백 검색과 암호화된 오프라인 명령 스니펫(OSC 133)을 내장합니다.",
+      "최대 4개 패널의 가로·세로 분할과 멀티 탭 로컬 셸을 지원합니다. 정규식 스크롤백 검색, OSC 133 기반 암호화 오프라인 스니펫, 패널 확대, 여러 줄 붙여넣기 미리보기, 백그라운드 완료 알림을 갖췄습니다.",
     "features.memoryTitle": "낮은 메모리는 구호가 아닙니다",
     "features.memoryBody":
-      "네이티브 렌더링, 지연 로드 터미널 엔진, 탭당 256 KiB 스크롤백 상한, 기본 28 MiB 정상 상태 메모리 예산.",
+      "네이티브 렌더링, 지연 로드 터미널 엔진, 조정 가능한 패널별 스크롤백(기본 256 KiB), 기본 28 MiB 정상 상태 메모리 예산.",
     "features.sftpTitle": "오른쪽 SFTP 드로어로 바로 전송",
     "features.sftpBody":
-      "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 일괄 전송, 원격 텍스트 편집(1 MiB 이하 원자적 교체), OSC 7 디렉터리 추적 및 항목별 감사를 지원합니다.",
+      "활성 SSH 세션을 재사용하는 너비 조절형 드로어에서 일괄 전송, 키보드 탐색, 원격 텍스트 편집(1 MiB 이하 원자적 교체), OSC 7 디렉터리 추적 및 항목별 감사를 지원합니다.",
     "features.inventoryTitle": "흩어진 서버를 한곳에",
     "features.inventoryBody":
       "접을 수 있는 그룹과 컴팩트한 2줄 호스트 목록으로 정리하며 태그·검색 필터링, 더블클릭 연결, 호버/우클릭 메뉴를 지원합니다. <code>~/.ssh/config</code>는 <code>Host</code>, <code>HostName</code>, <code>User</code>, <code>Port</code>, <code>ProxyJump</code>를 미리 보고 가져올 수 있습니다.",
@@ -787,6 +796,9 @@ const MESSAGES = {
     "features.backupTitle": "기기를 바꿔도 경계는 그대로",
     "features.backupBody":
       "오프라인 암호화 백업은 자체 백업 비밀번호를 가지며 새 데이터 디렉터리로 복원할 수 있습니다. 마스터 비밀번호를 바꾸면 DEK를 트랜잭션으로 다시 감싸고, 세션은 닫히며 기존 백업은 각자의 비밀번호로 열립니다.",
+    "features.preferencesTitle": "내 습관에 맞는 터미널",
+    "features.preferencesBody":
+      "네이티브 터미널 환경설정에서 선택 시 복사, 오른쪽 클릭 동작, 6가지 ANSI 색상 구성, 고정폭 글꼴, 줄 높이, 커서 모양, 패널별 스크롤백(256 KiB / 1 MiB / 2 MiB)을 저장합니다.",
     "features.linuxTitle": "Linux에도 네이티브 데스크톱",
     "features.linuxBody":
       "amd64와 arm64 네이티브 아카이브에 해당 아키텍처의 터미널 라이브러리를 포함하고, Ubuntu 24.04 LTS X11에서 두 아키텍처 기동 검증을 마쳤습니다. macOS, Windows와 같은 제로 트러스트 경계입니다.",

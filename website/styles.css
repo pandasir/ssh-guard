@@ -645,7 +645,7 @@ html[lang="ko"] .feature-card h3 {
 
 .window-frame img {
   height: auto;
-  aspect-ratio: 2560 / 1480;
+  aspect-ratio: 2560 / 1640;
 }
 
 .hero-visual figcaption {
@@ -1042,12 +1042,10 @@ html[lang="ko"] .feature-card h3 {
 .feature-card--inventory,
 .feature-card--routing,
 .feature-card--credentials,
-.feature-card--backup {
-  grid-column: span 6;
-}
-
+.feature-card--backup,
+.feature-card--preferences,
 .feature-card--linux {
-  grid-column: span 12;
+  grid-column: span 6;
 }
 
 .feature-screenshot {
@@ -1064,7 +1062,7 @@ html[lang="ko"] .feature-card h3 {
 
 .feature-screenshot img {
   height: auto;
-  aspect-ratio: 2560 / 1480;
+  aspect-ratio: 2560 / 1640;
 }
 
 .feature-card-footer {
@@ -1158,6 +1156,44 @@ html[lang="ko"] .feature-card h3 {
   width: 10px;
   height: 1px;
   background: var(--border-strong);
+}
+
+.term-swatches {
+  display: flex;
+  margin-top: auto;
+  padding-top: 28px;
+  gap: 7px;
+}
+
+.term-swatches i {
+  width: 26px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--text-dim);
+}
+
+.term-swatches i:nth-child(1) {
+  background: var(--accent-light);
+}
+
+.term-swatches i:nth-child(2) {
+  background: var(--success);
+}
+
+.term-swatches i:nth-child(3) {
+  background: var(--warning);
+}
+
+.term-swatches i:nth-child(4) {
+  background: var(--danger);
+}
+
+.term-swatches i:nth-child(5) {
+  background: #c084fc;
+}
+
+.term-swatches i:nth-child(6) {
+  background: #22d3ee;
 }
 
 .local-first-statement {
@@ -1827,12 +1863,10 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--inventory,
   .feature-card--routing,
   .feature-card--credentials,
-  .feature-card--backup {
-    grid-column: span 6;
-  }
-
+  .feature-card--backup,
+  .feature-card--preferences,
   .feature-card--linux {
-    grid-column: span 12;
+    grid-column: span 6;
   }
 }
 
@@ -1945,6 +1979,7 @@ html[lang="ko"] .feature-card h3 {
     grid-column: span 1;
   }
 
+  .feature-card--preferences,
   .feature-card--linux {
     grid-column: span 2;
   }
@@ -2136,6 +2171,7 @@ html[lang="ko"] .feature-card h3 {
   .feature-card--routing,
   .feature-card--credentials,
   .feature-card--backup,
+  .feature-card--preferences,
   .feature-card--linux,
   .download-card:last-child {
     grid-column: auto;

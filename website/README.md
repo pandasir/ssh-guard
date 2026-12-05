@@ -91,7 +91,7 @@ Use only seeded, non-sensitive demo data:
 - Host names such as `prod-api-01` and `staging-db-01`
 - Placeholder terminal output, never a real shell history
 
-Capture the unlocked workspace at `1280x740` with a 2x scale so the source image is `2560x1480`. The hero and product-evidence sections both reuse `assets/workspace.*`.
+Capture the unlocked workspace at `1280x820` with a 2x scale so the source image is `2560x1640`. The hero and product-evidence sections both reuse `assets/workspace.*`.
 
 Recommended refresh flow:
 
@@ -126,7 +126,7 @@ The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom do
 
 ## Release checklist
 
-- Update the static fallback `v1.3.1` labels in `index.html` when a new release should be advertised before the API resolves.
+- Update the static fallback `v1.3.4` labels in `index.html` when a new release should be advertised before the API resolves.
 - Keep the release asset names in this document and `lib/release.mjs` synchronized with the packaging workflow.
 - Recheck every product claim against the README, OpenSpec specs, and shipped app behavior.
 - Re-capture the workspace screenshot after any material desktop UI redesign.

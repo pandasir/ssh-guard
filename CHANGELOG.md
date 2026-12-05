@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.4
+
+- SSH 会话与跳板连接池并发加固：消除终端输出背压下 `LiveSession.Close()` 与 `Write()` 的反向锁死锁风险，放行确认审计期间释放 `writeMu`；跳板连接池路由指纹纳入首跳代理配置、合并拨号首发起方取消时等待方自动重试，并对共享跳板连接去重 KeepAlive 且按路由键精确驱逐。
+- 保险库与 SQLite 锁优化：离线备份导出切换至只读快照连接避免阻塞主库写入，主密码轮换/恢复与录像保留写事务统一使用 `BEGIN IMMEDIATE` 避免 WAL 升级 `SQLITE_BUSY`，非锁库 `CommitAt` 改用读锁降低加解密争用。
+- 桌面端关窗与锁库稳定性：修复关闭非首标签时误清理 Tab 0 片段/远程编辑器/SFTP 跟随状态的问题，使用原子代次分发与解锁等待消除锁库/退出时的 UI 锁反转，并确保 SFTP 预检与目录跟随协程退出时无条件取消 context。
+
 ## 1.3.3
 
 - 终端偏好设置与外观定制：新增原生「终端偏好设置」弹窗并持久化 Copy-on-Select、右键行为（菜单/粘贴/复制或粘贴）、6 套终端 ANSI 配色方案、等宽字体族、行高（`1.0–1.5`）、光标形态及单窗格有界回滚档位（`256 KiB` / `1 MiB` / `2 MiB`）。

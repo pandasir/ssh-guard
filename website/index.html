@@ -829,6 +829,84 @@
         </div>
 
         <div
+          class="cli-install"
+          data-cli-install
+          data-reveal
+          aria-label="包管理器安装命令"
+          data-i18n-aria-label="a11y.cliInstall"
+        >
+          <div class="cli-install-head">
+            <p class="cli-install-title" data-i18n="download.cliTitle">命令行安装</p>
+            <div class="cli-install-tabs" role="tablist" data-cli-tabs>
+              <button
+                class="cli-install-tab"
+                type="button"
+                role="tab"
+                id="cli-tab-homebrew"
+                aria-controls="cli-panel-homebrew"
+                aria-selected="true"
+                data-cli-tab="homebrew"
+              >
+                macOS · Homebrew
+              </button>
+              <button
+                class="cli-install-tab"
+                type="button"
+                role="tab"
+                id="cli-tab-scoop"
+                aria-controls="cli-panel-scoop"
+                aria-selected="false"
+                data-cli-tab="scoop"
+              >
+                Windows · Scoop
+              </button>
+            </div>
+          </div>
+
+          <div class="cli-install-panels" data-cli-panels>
+            <div
+              class="cli-install-panel"
+              role="tabpanel"
+              id="cli-panel-homebrew"
+              aria-labelledby="cli-tab-homebrew"
+              data-cli-panel="homebrew"
+            >
+              <span class="cli-install-panel-label">macOS · Homebrew</span>
+              <pre class="cli-install-code"><code>brew install --cask pandasir/tap/ssh-guard</code></pre>
+              <button
+                class="cli-install-copy"
+                type="button"
+                data-cli-copy="homebrew"
+                data-i18n="download.cliCopy"
+              >
+                复制
+              </button>
+            </div>
+
+            <div
+              class="cli-install-panel"
+              role="tabpanel"
+              id="cli-panel-scoop"
+              aria-labelledby="cli-tab-scoop"
+              data-cli-panel="scoop"
+            >
+              <span class="cli-install-panel-label">Windows · Scoop</span>
+              <pre class="cli-install-code"><code>scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
+scoop install pandasir/ssh-guard</code></pre>
+              <button
+                class="cli-install-copy"
+                type="button"
+                data-cli-copy="scoop"
+                data-i18n="download.cliCopy"
+              >
+                复制
+              </button>
+            </div>
+          </div>
+          <span class="sr-only" data-cli-status aria-live="polite"></span>
+        </div>
+
+        <div
           class="download-links"
           aria-label="下载与校验链接"
           data-i18n-aria-label="a11y.downloadLinks"

@@ -157,6 +157,31 @@ flowchart TB
 | **Windows 10/11 绿色版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% 离线免安装单文件，首次连接按需校验并释放 `ghostty-vt.dll` |
 | **Linux amd64 / arm64** | `ssh-guard-<版本>-linux-<amd64或arm64>.tar.gz` | Ubuntu 24.04 LTS X11，归档内含对应架构的 `libghostty-vt.so` |
 
+#### 包管理器安装（macOS / Windows）
+
+- **macOS (Homebrew Tap)**：
+
+  ```bash
+  brew install --cask pandasir/tap/ssh-guard
+  ```
+
+- **Windows (Scoop Bucket，对应绿色便携版)**：
+
+  ```powershell
+  scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
+  scoop install pandasir/ssh-guard
+  ```
+
+- **Windows (Winget，对应 NSIS 安装版，待 `microsoft/winget-pkgs` 首次收录后可用)**：
+
+  ```powershell
+  winget install pandasir.SSH-Guard
+  ```
+
+> 维护者发布配置：需提前创建公开仓库 `pandasir/homebrew-tap` 与 `pandasir/scoop-bucket`，并在本仓库 Secrets 中配置具备两仓库写入权限的 `PACKAGE_MANAGER_TOKEN`。如需本地生成或首次向 `microsoft/winget-pkgs` 提交清单，可运行：
+> `go run ./scripts/generate-package-manifests -version v<版本> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`。
+> Winget 首次 PR 合并后，配置 `WINGET_TOKEN` Secret 并将仓库 Variable `WINGET_ENABLED` 设为 `true` 即可启用发版自动提 PR。
+
 #### 安装与信任说明
 
 1. **从官方 Release 下载**：在同一个 [GitHub Release](https://github.com/pandasir/ssh-guard/releases) 页面下载适合自己系统的安装包和 `SHA256SUMS.txt`。macOS 镜像打开后，将应用拖入「应用程序」文件夹；Windows 可选择安装版或免安装绿色版。

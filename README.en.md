@@ -149,6 +149,29 @@ Go to [**GitHub Releases**](https://github.com/pandasir/ssh-guard/releases), dow
 | **Windows 10/11 installer (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | NSIS setup wizard with Start menu shortcuts and an uninstaller (includes `ghostty-vt.dll`) |
 | **Windows 10/11 portable (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% offline single executable; verifies and extracts `ghostty-vt.dll` on first connection |
 
+#### Package managers (macOS / Windows)
+
+- **macOS (Homebrew Tap)**:
+
+  ```bash
+  brew install --cask pandasir/tap/ssh-guard
+  ```
+
+- **Windows (Scoop Bucket — portable single-file build)**:
+
+  ```powershell
+  scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
+  scoop install pandasir/ssh-guard
+  ```
+
+- **Windows (Winget — NSIS installer, available once accepted into `microsoft/winget-pkgs`)**:
+
+  ```powershell
+  winget install pandasir.SSH-Guard
+  ```
+
+> Maintainer setup: create public repositories `pandasir/homebrew-tap` and `pandasir/scoop-bucket`, and set a cross-repo `PACKAGE_MANAGER_TOKEN` secret in this repository. To generate manifests locally (including the initial `microsoft/winget-pkgs` submission), run `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`. After the initial Winget PR is merged, configure `WINGET_TOKEN` and repository variable `WINGET_ENABLED=true`.
+
 #### Installation and trust
 
 Linux archives are available for amd64 and arm64 on Ubuntu 24.04 LTS with X11. Run `uname -m` and choose amd64 for `x86_64` or arm64 for `aarch64`. Install `libgtk-3-0t64` and `fonts-noto-cjk`, verify the archive against the release's `SHA256SUMS.txt`, then extract it into a separate directory and run `./ssh-guard`. The archive includes the matching terminal library. Data is stored in `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard` by default. SSH forwarding opens loopback listeners only after you manually start a rule within a session.

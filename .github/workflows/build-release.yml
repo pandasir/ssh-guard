@@ -245,3 +245,107 @@ jobs:
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > current-assets.txt
           diff -u expected-assets.txt current-assets.txt
+
+  publish-self-hosted-taps:
+    name: Sync Homebrew Tap and Scoop Bucket
+    needs: [release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check cross-repository publishing token
+        id: check-token
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+        run: |
+          if [[ -z "${PACKAGE_MANAGER_TOKEN}" ]]; then
+            echo "::notice::PACKAGE_MANAGER_TOKEN secret is not configured; skipping Homebrew Tap and Scoop Bucket sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check-token.outputs.configured == 'true'
+      - uses: actions/setup-go@v5
+        if: steps.check-token.outputs.configured == 'true'
+        with:
+          go-version: "1.27"
+      - name: Download published SHA256SUMS.txt and generate manifests
+        if: steps.check-token.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS.txt" --clobber
+          go run ./scripts/generate-package-manifests \
+            -version "$TAG" \
+            -checksums SHA256SUMS.txt \
+            -repo "$GITHUB_REPOSITORY" \
+            -out-dir generated-manifests
+      - name: Update pandasir/homebrew-tap
+        if: steps.check-token.outputs.configured == 'true'
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/pandasir/homebrew-tap.git" homebrew-tap
+          mkdir -p homebrew-tap/Casks
+          cp generated-manifests/homebrew/Casks/ssh-guard.rb homebrew-tap/Casks/ssh-guard.rb
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- Casks/ssh-guard.rb || [[ -n "$(git status --porcelain Casks/ssh-guard.rb)" ]]; then
+            git add Casks/ssh-guard.rb
+            git commit -m "ssh-guard ${TAG#v}"
+            git push origin HEAD
+          fi
+      - name: Update pandasir/scoop-bucket
+        if: steps.check-token.outputs.configured == 'true'
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/pandasir/scoop-bucket.git" scoop-bucket
+          mkdir -p scoop-bucket/bucket
+          cp generated-manifests/scoop/bucket/ssh-guard.json scoop-bucket/bucket/ssh-guard.json
+          cd scoop-bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- bucket/ssh-guard.json || [[ -n "$(git status --porcelain bucket/ssh-guard.json)" ]]; then
+            git add bucket/ssh-guard.json
+            git commit -m "ssh-guard: Update to version ${TAG#v}"
+            git push origin HEAD
+          fi
+
+  publish-winget:
+    name: Submit Winget Package Update PR
+    needs: [release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.WINGET_ENABLED == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check Winget publishing token
+        id: check-token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -z "${WINGET_TOKEN}" ]]; then
+            echo "::notice::WINGET_TOKEN secret is not configured; skipping Winget PR submission."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish to microsoft/winget-pkgs
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: pandasir.SSH-Guard
+          installers-regex: '^SSH-Guard-Windows-amd64-installer\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

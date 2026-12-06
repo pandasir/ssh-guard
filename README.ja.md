@@ -149,6 +149,29 @@ flowchart TB
 | **Windows 10/11 インストーラー (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | スタートメニューのショートカットとアンインストーラーを含む NSIS セットアップウィザード（`ghostty-vt.dll` を内蔵） |
 | **Windows 10/11 ポータブル版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% オフラインのインストール不要単一ファイル。初回接続時に `ghostty-vt.dll` を検証して展開 |
 
+#### パッケージマネージャー（macOS / Windows）
+
+- **macOS (Homebrew Tap)**：
+
+  ```bash
+  brew install --cask pandasir/tap/ssh-guard
+  ```
+
+- **Windows (Scoop Bucket・ポータブル版)**：
+
+  ```powershell
+  scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
+  scoop install pandasir/ssh-guard
+  ```
+
+- **Windows (Winget・NSIS インストーラー、`microsoft/winget-pkgs` 初回登録後に利用可能)**：
+
+  ```powershell
+  winget install pandasir.SSH-Guard
+  ```
+
+> メンテナー設定：公開リポジトリ `pandasir/homebrew-tap` と `pandasir/scoop-bucket` を作成し、`PACKAGE_MANAGER_TOKEN` シークレットを設定します。ローカル生成および初回 `microsoft/winget-pkgs` 提出用マニフェストは `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests` で生成できます。初回 Winget PR のマージ後、`WINGET_TOKEN` とリポジトリ変数 `WINGET_ENABLED=true` を設定してください。
+
 #### インストールと信頼性について
 
 Linux 版は Ubuntu 24.04 LTS の X11 セッションで動作します。`uname -m` が `x86_64` なら amd64、`aarch64` なら arm64 のアーカイブを選びます。`libgtk-3-0t64` と `fonts-noto-cjk` をインストールし、同じリリースの `SHA256SUMS.txt` で照合してください。専用ディレクトリに展開し、`./ssh-guard` を起動します。ターミナルライブラリは同梱されています。既定のデータ保存先は `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard` です。SSH セッション内で転送ルールを手動で開始すると、ループバックで待ち受けます。

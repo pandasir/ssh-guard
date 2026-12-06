@@ -82,6 +82,16 @@ If the request fails, is rate-limited, or an asset is missing, the page keeps th
 
 Visitors choose when to download. Linux users whose browser does not report its architecture can choose either archive from the download section or the platform selector. The links fall back to GitHub Releases when matching assets are unavailable.
 
+## Package manager install commands
+
+The `#download` section includes a platform-aware CLI install panel configured in `lib/installers.mjs`:
+
+- **macOS (Homebrew Tap)**: `brew install --cask pandasir/tap/ssh-guard` (backed by `pandasir/homebrew-tap`)
+- **Windows (Scoop Bucket)**: `scoop bucket add pandasir https://github.com/pandasir/scoop-bucket` and `scoop install pandasir/ssh-guard` (backed by `pandasir/scoop-bucket`)
+- **Windows (Winget)**: `winget install pandasir.SSH-Guard` (gated behind `live: false` in `lib/installers.mjs` until the initial `microsoft/winget-pkgs` PR is merged)
+
+Post-release sync in `.github/workflows/build-release.yml` uses `PACKAGE_MANAGER_TOKEN` for `pandasir/homebrew-tap` and `pandasir/scoop-bucket`, and `WINGET_TOKEN` + repository variable `WINGET_ENABLED=true` for Winget. Generate initial or local manifests with `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`.
+
 ## Refreshing the screenshots
 
 Use only seeded, non-sensitive demo data:

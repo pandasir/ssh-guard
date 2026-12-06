@@ -16,6 +16,11 @@ import {
   resolveLocale,
   t,
 } from "./lib/i18n.mjs";
+import {
+  defaultInstallerId,
+  getInstallerById,
+  liveInstallers,
+} from "./lib/installers.mjs";
 
 const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 const command = "rm -rf /";
@@ -29,6 +34,9 @@ let releaseFailed = false;
 let guardRunning = false;
 let guardTimers = [];
 let locale = "zh";
+let activeCliInstaller = "";
+let cliUserSelected = false;
+let cliCopyTimers = new Map();
 
 const elements = {
   primaryDownloads: document.querySelectorAll("[data-primary-download]"),
@@ -51,6 +59,9 @@ const elements = {
   guardStatus: document.querySelector("[data-guard-status]"),
   guardRun: document.querySelector("[data-guard-run]"),
   guardReset: document.querySelector("[data-guard-reset]"),
+  cliTabs: document.querySelector("[data-cli-tabs]"),
+  cliPanels: document.querySelector("[data-cli-panels]"),
+  cliStatus: document.querySelector("[data-cli-status]"),
   year: document.querySelector("[data-year]"),
 };
 
@@ -161,6 +172,7 @@ function applyLocale(nextLocale, { persist = false, updateUrl = false } = {}) {
   applyDownloadLinks();
   applyPlatformState();
   applyReleaseErrorState();
+  renderCliInstallerLabels();
   resetGuardDemo();
 }
 
@@ -230,6 +242,130 @@ function applyPlatformState() {
   if (elements.platformSelect) {
     elements.platformSelect.value = platformOverride;
   }
+  syncCliInstallerSelection();
+}
+
+function renderCliInstallers() {
+  if (!elements.cliTabs || !elements.cliPanels) return;
+  const channels = liveInstallers();
+  elements.cliTabs.textContent = "";
+  elements.cliPanels.textContent = "";
+
+  for (const channel of channels) {
+    const tab = document.createElement("button");
+    tab.className = "cli-install-tab";
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.id = `cli-tab-${channel.id}`;
+    tab.setAttribute("aria-controls", `cli-panel-${channel.id}`);
+    tab.setAttribute("aria-selected", "false");
+    tab.dataset.cliTab = channel.id;
+    tab.textContent = channel.label;
+    elements.cliTabs.appendChild(tab);
+
+    const panel = document.createElement("div");
+    panel.className = "cli-install-panel";
+    panel.setAttribute("role", "tabpanel");
+    panel.id = `cli-panel-${channel.id}`;
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.dataset.cliPanel = channel.id;
+    panel.hidden = true;
+
+    const pre = document.createElement("pre");
+    pre.className = "cli-install-code";
+    const code = document.createElement("code");
+    code.textContent = channel.command;
+    pre.appendChild(code);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "cli-install-copy";
+    copyBtn.type = "button";
+    copyBtn.dataset.cliCopy = channel.id;
+    copyBtn.textContent = t(locale, "download.cliCopy");
+
+    panel.append(pre, copyBtn);
+    elements.cliPanels.appendChild(panel);
+  }
+}
+
+function renderCliInstallerLabels() {
+  if (!elements.cliPanels) return;
+  for (const btn of elements.cliPanels.querySelectorAll("[data-cli-copy]")) {
+    const isCopied = btn.dataset.copied === "true";
+    btn.textContent = t(locale, isCopied ? "download.cliCopied" : "download.cliCopy");
+  }
+}
+
+function selectCliInstaller(id, { userInitiated = false } = {}) {
+  const chosen = getInstallerById(id);
+  if (!chosen || !elements.cliTabs || !elements.cliPanels) return;
+  activeCliInstaller = chosen.id;
+  if (userInitiated) cliUserSelected = true;
+
+  for (const tab of elements.cliTabs.querySelectorAll("[data-cli-tab]")) {
+    const selected = tab.dataset.cliTab === chosen.id;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  for (const panel of elements.cliPanels.querySelectorAll("[data-cli-panel]")) {
+    panel.hidden = panel.dataset.cliPanel !== chosen.id;
+  }
+}
+
+function syncCliInstallerSelection({ force = false } = {}) {
+  if (!force && cliUserSelected && activeCliInstaller) {
+    selectCliInstaller(activeCliInstaller);
+    return;
+  }
+  const preferred = defaultInstallerId(detectedPlatform, platformOverride);
+  selectCliInstaller(preferred);
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(textarea);
+  if (!ok) throw new Error("Clipboard copy unavailable");
+}
+
+async function handleCliCopy(button) {
+  const installer = getInstallerById(button.dataset.cliCopy);
+  if (!installer) return;
+
+  const existingTimer = cliCopyTimers.get(button);
+  if (existingTimer) window.clearTimeout(existingTimer);
+
+  try {
+    await copyTextToClipboard(installer.command);
+    button.dataset.copied = "true";
+    button.textContent = t(locale, "download.cliCopied");
+    if (elements.cliStatus) {
+      elements.cliStatus.textContent = t(locale, "download.cliCopied");
+    }
+  } catch {
+    button.dataset.copied = "false";
+    button.textContent = t(locale, "download.cliCopyFailed");
+    if (elements.cliStatus) {
+      elements.cliStatus.textContent = t(locale, "download.cliCopyFailed");
+    }
+  }
+
+  const timer = window.setTimeout(() => {
+    delete button.dataset.copied;
+    button.textContent = t(locale, "download.cliCopy");
+    cliCopyTimers.delete(button);
+  }, 1800);
+  cliCopyTimers.set(button, timer);
 }
 
 async function detectVisitorPlatform() {
@@ -432,7 +568,29 @@ function bindEvents() {
   });
   elements.platformSelect?.addEventListener("change", (event) => {
     platformOverride = event.target.value;
+    cliUserSelected = false;
     applyPlatformState();
+  });
+  elements.cliTabs?.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-cli-tab]");
+    if (!tab) return;
+    selectCliInstaller(tab.dataset.cliTab, { userInitiated: true });
+  });
+  elements.cliTabs?.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const tabs = [...elements.cliTabs.querySelectorAll("[data-cli-tab]")];
+    const currentIndex = tabs.indexOf(document.activeElement);
+    if (currentIndex === -1 || !tabs.length) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? 1 : -1;
+    const nextTab = tabs[(currentIndex + delta + tabs.length) % tabs.length];
+    selectCliInstaller(nextTab.dataset.cliTab, { userInitiated: true });
+    nextTab.focus();
+  });
+  elements.cliPanels?.addEventListener("click", (event) => {
+    const copyBtn = event.target.closest("[data-cli-copy]");
+    if (!copyBtn) return;
+    handleCliCopy(copyBtn);
   });
   elements.releaseRetry?.addEventListener("click", loadLatestRelease);
   elements.guardRun?.addEventListener("click", runGuardDemo);
@@ -442,6 +600,7 @@ function bindEvents() {
 function init() {
   if (elements.year) elements.year.textContent = String(new Date().getFullYear());
   locale = detectInitialLocale();
+  renderCliInstallers();
   bindEvents();
   applyLocale(locale);
   setupRevealAnimations();

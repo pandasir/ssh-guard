@@ -149,6 +149,29 @@ flowchart TB
 | **Windows 10/11 설치 프로그램 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | 시작 메뉴 바로 가기와 제거 프로그램이 포함된 NSIS 설치 마법사 (`ghostty-vt.dll` 내장) |
 | **Windows 10/11 포터블 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 100% 오프라인 설치 불필요 단일 파일. 첫 연결 시 `ghostty-vt.dll`을 검증하고 추출 |
 
+#### 패키지 관리자 (macOS / Windows)
+
+- **macOS (Homebrew Tap)**:
+
+  ```bash
+  brew install --cask pandasir/tap/ssh-guard
+  ```
+
+- **Windows (Scoop Bucket — 포터블 단일 파일)**:
+
+  ```powershell
+  scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
+  scoop install pandasir/ssh-guard
+  ```
+
+- **Windows (Winget — NSIS 설치 프로그램, `microsoft/winget-pkgs` 최초 병합 후 사용 가능)**:
+
+  ```powershell
+  winget install pandasir.SSH-Guard
+  ```
+
+> 유지관리자 설정: 공개 저장소 `pandasir/homebrew-tap`과 `pandasir/scoop-bucket`을 생성하고 `PACKAGE_MANAGER_TOKEN` 시크릿을 등록하세요. 로컬 생성 및 최초 `microsoft/winget-pkgs` 제출용 매니페스트는 `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`로 생성할 수 있습니다. 최초 Winget PR이 병합되면 `WINGET_TOKEN`과 저장소 변수 `WINGET_ENABLED=true`를 설정하세요.
+
 #### 설치 및 신뢰 안내
 
 Linux 아카이브는 Ubuntu 24.04 LTS X11 세션에서 실행할 수 있습니다. `uname -m`이 `x86_64`이면 amd64, `aarch64`이면 arm64를 선택하세요. `libgtk-3-0t64`와 `fonts-noto-cjk`를 설치하고 같은 릴리스의 `SHA256SUMS.txt`로 확인하세요. 전용 디렉터리에 압축을 풀고 `./ssh-guard`를 실행합니다. 터미널 라이브러리가 포함되어 있습니다. 기본 데이터 경로는 `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`입니다. SSH 세션에서 포워딩 규칙을 직접 시작할 때 루프백 수신 포트가 열립니다.

@@ -4,7 +4,7 @@
 
 # SSH-Guard
 
-**An offline-first native SSH desktop client for developers and sysadmins**
+**An open-source SSH desktop client that stops dangerous commands before Enter**
 
 <p>
   <a href="README.md">简体中文</a> ·

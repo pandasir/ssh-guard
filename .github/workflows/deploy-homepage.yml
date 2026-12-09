@@ -28,10 +28,21 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run homepage tests
+        run: node --test website/tests/*.test.mjs
+
+      - name: Build locale pages
+        run: node website/scripts/build-locales.mjs
+
       - name: Upload static homepage
         uses: actions/upload-pages-artifact@v3
         with:
-          path: website
+          path: website/dist
 
   deploy:
     environment:

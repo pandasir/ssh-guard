@@ -1,17 +1,19 @@
 # SSH-Guard Homepage
 
-The public product homepage for SSH-Guard, available in Chinese, English, Japanese, and Korean. It is a no-build static site: open `index.html` from a local HTTP server, and deploy the `website/` directory directly.
+The public product homepage for SSH-Guard, available in Chinese, English, Japanese, and Korean. Each language is prerendered into its own URL so search engines index four real documents instead of one client-side swap.
 
 ## Files
 
-- `index.html`: page structure and locked product copy.
+- `index.html`: page structure and the Chinese copy that is also the prerender template.
 - `styles.css`: design tokens, responsive layout, and reduced-motion rules.
-- `boot.js`: marks `<html>` with `.js` and applies a stored/query locale before paint without inline scripts.
-- `main.js`: locale switching, platform selection, latest-release lookup, section navigation, and the static command-guard demo.
+- `boot.js`: marks `<html>` with `.js` and sets `lang`/`data-locale` from the URL before paint, without inline scripts.
+- `main.js`: locale-aware navigation, platform selection, latest-release lookup, section navigation, and the static command-guard demo.
 - `lib/platform.mjs`: pure platform-detection and primary-action helpers.
 - `lib/release.mjs`: pure GitHub release normalization and asset matching.
-- `lib/i18n.mjs`: locale normalization, browser-preference resolution, and all four copy catalogs.
-- `tests/`: Node built-in tests for the pure modules and translation-key coverage.
+- `lib/i18n.mjs`: locale normalization, URL mapping, and all four copy catalogs.
+- `lib/prerender.mjs`: turns the template into one HTML document per locale, plus the sitemap.
+- `scripts/build-locales.mjs`: writes `dist/` — the directory that gets deployed.
+- `tests/`: Node built-in tests for the pure modules, prerendering, and translation-key coverage.
 - `assets/`: product icon and the seeded desktop workspace screenshot.
 - `favicon.ico`: root favicon fallback for browsers that request it directly.
 
@@ -20,20 +22,22 @@ The page intentionally has no cookies, external font service, account system, or
 ## Local preview
 
 ```bash
-python3 -m http.server 8080 --directory website
+node website/scripts/build-locales.mjs
+python3 -m http.server 8080 --directory website/dist
 ```
 
-Open `http://127.0.0.1:8080/`. If port 8080 is occupied, use another port and keep the `--directory website` flag.
+Open `http://127.0.0.1:8080/`. If port 8080 is occupied, use another port and keep the `--directory website/dist` flag. Serve `dist/`, not `website/`: the locale pages are generated there.
 
 Open a specific language directly:
 
 ```text
-http://127.0.0.1:8080/?lang=en
-http://127.0.0.1:8080/?lang=ja
-http://127.0.0.1:8080/?lang=ko
+http://127.0.0.1:8080/
+http://127.0.0.1:8080/en/
+http://127.0.0.1:8080/ja/
+http://127.0.0.1:8080/ko/
 ```
 
-Run the pure-function tests with:
+Run the pure-function and prerender tests with:
 
 ```bash
 node --test website/tests/*.test.mjs
@@ -41,16 +45,20 @@ node --test website/tests/*.test.mjs
 
 ## Localization behavior
 
-The page supports `zh`, `en`, `ja`, and `ko`. The initial locale is resolved in this order:
+The page supports `zh`, `en`, `ja`, and `ko`, and the URL is the single source of truth:
 
-1. `?lang=` query parameter
-2. `ssh-guard.locale` in `localStorage`
-3. The first matching browser language from `navigator.languages`
-4. Chinese
+| Locale | URL |
+| --- | --- |
+| Chinese | `/ssh-guard/` |
+| English | `/ssh-guard/en/` |
+| Japanese | `/ssh-guard/ja/` |
+| Korean | `/ssh-guard/ko/` |
 
-Changing the selector updates the page without a reload, stores the preference locally, and uses `history.replaceState` to add `?lang=en`, `?lang=ja`, or `?lang=ko` to the URL. Chinese removes the `lang` parameter.
+`lib/i18n.mjs` owns the mapping through `localeFromPath`, `localePath`, and `localeUrl`; `SITE_ORIGIN` and `SITE_BASE_PATH` there are the only place the public address is written down. Changing the selector is a real navigation to the matching URL, so every language has a stable, shareable address. Legacy `?lang=en` links are redirected to `/en/` on load. Nothing is stored in `localStorage` any more.
 
-Each visible string is marked with `data-i18n`, `data-i18n-html`, `data-i18n-aria-label`, or `data-i18n-alt`. Keep the Chinese fallback in `index.html` so the page remains complete without JavaScript. When adding or editing copy, update all four catalogs in `lib/i18n.mjs`; the test suite fails if a locale is missing a key or if `index.html` references an unknown key.
+Each page is prerendered: `scripts/build-locales.mjs` applies the same `data-i18n` / `data-i18n-html` / `data-i18n-aria-label` / `data-i18n-alt` substitution that `main.js` performs in the browser, and adds the per-locale `<html lang>`, title, description, Open Graph tags, canonical URL, and `hreflang` alternates. Relative asset URLs get a `../` prefix for the locale pages, which sit one directory deeper.
+
+Keep the Chinese fallback in `index.html` so the page remains complete without JavaScript. When adding or editing copy, update all four catalogs in `lib/i18n.mjs`; the test suite fails if a locale is missing a key, if `index.html` references an unknown key, or if a prerendered page leaks a catalog key as visible text.
 
 The translation catalogs are served with the site. Language selection makes no extra network request and sets no cookie.
 
@@ -129,10 +137,13 @@ Keep the PNG dimensions and the `width`/`height` attributes in `index.html` in s
 The site deploys through `.github/workflows/deploy-homepage.yml` using GitHub Pages:
 
 1. Push `website/**` changes to the default branch.
-2. The workflow uploads the unmodified `website/` directory as the Pages artifact.
-3. GitHub Pages serves the deployed artifact without a build step.
+2. The workflow runs `node --test website/tests/*.test.mjs`.
+3. It runs `node website/scripts/build-locales.mjs`, which writes `website/dist/` with four locale pages and a generated `sitemap.xml`.
+4. It uploads `website/dist` as the Pages artifact.
 
-The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom domain is not selected yet; configure it in the repository's Pages settings and then update the README, canonical URL, and Open Graph metadata when that domain exists.
+`dist/` is generated and git-ignored. `sitemap.xml` is no longer checked in — the build writes it with a fresh `lastmod` and `xhtml:link` alternates.
+
+The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom domain is not selected yet. When one is, change `SITE_ORIGIN` and `SITE_BASE_PATH` in `lib/i18n.mjs` — canonical URLs, `hreflang` alternates, the sitemap, and the Open Graph image URL all derive from them.
 
 ## Release checklist
 
@@ -140,10 +151,11 @@ The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom do
 - Keep the release asset names in this document and `lib/release.mjs` synchronized with the packaging workflow.
 - Recheck every product claim against the README, OpenSpec specs, and shipped app behavior.
 - Re-capture the workspace screenshot after any material desktop UI redesign.
-- Run `node --test website/tests/*.test.mjs`.
-- Preview Chinese, English, Japanese, and Korean at 375, 768, 1120, and 1440 CSS pixels; confirm no horizontal page scroll, clipped headings, or hidden download action.
+- Run `node --test website/tests/*.test.mjs` and `node website/scripts/build-locales.mjs`.
+- Preview Chinese, English, Japanese, and Korean at `/`, `/en/`, `/ja/`, `/ko/` at 375, 768, 1120, and 1440 CSS pixels; confirm no horizontal page scroll, clipped headings, or hidden download action.
 - Verify keyboard focus, reduced-motion behavior, and the no-JavaScript download fallback.
+- Re-submit `https://pandasir.github.io/ssh-guard/sitemap.xml` in Google Search Console after changing the locale URLs.
 
 ## Privacy boundary
 
-The only outbound request made by the site is the public GitHub latest-release lookup. The release request sends no SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies. The selected language is stored only in local browser storage.
+The only outbound request made by the site is the public GitHub latest-release lookup. The release request sends no SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies and writes nothing to local storage.

@@ -7,16 +7,17 @@ export const LOCALE_META = {
   ko: { htmlLang: "ko", ogLocale: "ko_KR", label: "한국어" },
 };
 
-export const LOCALE_STORAGE_KEY = "ssh-guard.locale";
+export const SITE_ORIGIN = "https://pandasir.github.io";
+export const SITE_BASE_PATH = "/ssh-guard/";
 
 const MESSAGES = {
   zh: {
-    "meta.title": "SSH-Guard · 把 SSH 的安全边界，收回本机",
+    "meta.title": "SSH-Guard · 危险命令在回车前拦下",
     "meta.description":
-      "SSH-Guard 是一款 100% 离线、零信任的 SSH 原生桌面客户端。凭据只存在本机，主机指纹变更立即阻断，高危命令在按下回车前被拦下。",
-    "meta.ogTitle": "SSH-Guard · 把 SSH 的安全边界，收回本机",
+      "开源 SSH 桌面客户端。危险命令在按下回车前拦下，主机指纹变更即断开，凭据与会话录像只在本机加密保存。支持 macOS、Windows、Linux。",
+    "meta.ogTitle": "SSH-Guard · 危险命令在回车前拦下",
     "meta.ogDescription":
-      "100% 离线、零信任的 SSH 原生桌面客户端。凭据只存在本机，指纹变更立即阻断，高危命令在回车前被拦下。",
+      "开源 SSH 桌面客户端。危险命令在按下回车前拦下，主机指纹变更即断开，凭据与会话录像只在本机加密保存。",
     "a11y.skip": "跳到主要内容",
     "a11y.brandHome": "SSH-Guard 首页",
     "a11y.mainNav": "主导航",
@@ -37,9 +38,9 @@ const MESSAGES = {
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "下载",
     "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64",
-    "hero.title": "把 SSH 的安全边界，<br /><span>收回本机。</span>",
+    "hero.title": "危险命令，<br /><span>在回车之前拦下。</span>",
     "hero.lede":
-      "SSH-Guard 是一款 100% 离线、零信任的 SSH 原生桌面客户端。凭据只存在本机，主机指纹变更立即阻断，高危命令在按下回车前被拦下。",
+      "SSH-Guard 是一个开源 SSH 桌面客户端。输入 rm -rf 这类命令时，它在按下回车前先拦一次；主机指纹变了就断开；凭据和会话录像只在本机加密保存。",
     "hero.downloadMac": "下载 macOS 版",
     "hero.viewSource": "查看源码",
     "hero.platformNote": "支持 macOS 13+ (Apple Silicon)、Windows 10 (1809+) / 11 (x64) 和 Ubuntu 24.04 LTS X11 (amd64、arm64)",
@@ -237,12 +238,12 @@ const MESSAGES = {
     "platform.windowsX64Summary": "已识别：Windows x64",
   },
   en: {
-    "meta.title": "SSH-Guard · Bring the SSH security boundary back to your machine",
+    "meta.title": "SSH-Guard · Stops dangerous commands before Enter",
     "meta.description":
-      "SSH-Guard is a 100% offline, zero-trust native SSH desktop client. Credentials stay on your machine, host fingerprint changes are blocked instantly, and dangerous commands are stopped before Enter.",
-    "meta.ogTitle": "SSH-Guard · Bring the SSH security boundary back to your machine",
+      "Open-source SSH desktop client. Dangerous commands stop before Enter, fingerprint changes disconnect, and credentials stay encrypted on your machine. macOS, Windows and Linux.",
+    "meta.ogTitle": "SSH-Guard · Stops dangerous commands before Enter",
     "meta.ogDescription":
-      "A 100% offline, zero-trust native SSH desktop client. Credentials stay local, fingerprint changes are blocked immediately, and dangerous commands are stopped before Enter.",
+      "Open-source SSH desktop client. Dangerous commands stop before Enter, fingerprint changes disconnect, credentials stay encrypted on your machine.",
     "a11y.skip": "Skip to main content",
     "a11y.brandHome": "SSH-Guard home",
     "a11y.mainNav": "Main navigation",
@@ -263,9 +264,9 @@ const MESSAGES = {
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "Download",
     "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64, arm64",
-    "hero.title": "Bring the SSH security boundary<br /><span>back to your machine.</span>",
+    "hero.title": "Dangerous commands,<br /><span>stopped before Enter.</span>",
     "hero.lede":
-      "SSH-Guard is a 100% offline, zero-trust native SSH desktop client. Credentials never leave your machine, host fingerprint changes are blocked instantly, and dangerous commands are stopped before Enter.",
+      "SSH-Guard is an open-source SSH desktop client. It interrupts commands like rm -rf before you press Enter, disconnects when a host fingerprint changes, and keeps credentials and session recordings encrypted on your machine.",
     "hero.downloadMac": "Download for macOS",
     "hero.viewSource": "View source",
     "hero.platformNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), and Ubuntu 24.04 LTS X11 (amd64 and arm64)",
@@ -471,12 +472,12 @@ const MESSAGES = {
     "platform.windowsX64Summary": "Detected: Windows x64",
   },
   ja: {
-    "meta.title": "SSH-Guard · SSH のセキュリティ境界を、手元に取り戻す",
+    "meta.title": "SSH-Guard · 危険なコマンドを Enter の前で止める",
     "meta.description":
-      "SSH-Guard は 100% オフライン、ゼロトラストのネイティブ SSH デスクトップクライアントです。認証情報は端末内だけに保存され、ホスト指紋の変更は即座に遮断され、危険なコマンドは Enter を押す前に止まります。",
-    "meta.ogTitle": "SSH-Guard · SSH のセキュリティ境界を、手元に取り戻す",
+      "オープンソースの SSH デスクトップクライアント。危険なコマンドは Enter を押す前に止まり、ホスト指紋が変われば切断し、認証情報とセッション録画は端末内で暗号化して保存されます。macOS、Windows、Linux に対応。",
+    "meta.ogTitle": "SSH-Guard · 危険なコマンドを Enter の前で止める",
     "meta.ogDescription":
-      "100% オフライン、ゼロトラストのネイティブ SSH デスクトップクライアント。認証情報は端末内だけに保存され、指紋の変更は即座に遮断され、危険なコマンドは Enter の前に止まります。",
+      "オープンソースの SSH デスクトップクライアント。危険なコマンドは Enter の前に止まり、指紋が変われば切断し、認証情報は端末内で暗号化して保存されます。",
     "a11y.skip": "メインコンテンツへ移動",
     "a11y.brandHome": "SSH-Guard ホーム",
     "a11y.mainNav": "メインナビゲーション",
@@ -497,9 +498,9 @@ const MESSAGES = {
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "ダウンロード",
     "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64、arm64",
-    "hero.title": "SSH のセキュリティ境界を、<br /><span>手元に取り戻す。</span>",
+    "hero.title": "危険なコマンドを、<br /><span>Enter の前に止める。</span>",
     "hero.lede":
-      "SSH-Guard は 100% オフライン、ゼロトラストのネイティブ SSH デスクトップクライアントです。認証情報は端末内だけに保存され、ホスト指紋の変更は即座に遮断され、危険なコマンドは Enter を押す前に止まります。",
+      "SSH-Guard はオープンソースの SSH デスクトップクライアントです。rm -rf のようなコマンドは Enter を押す前に一度止め、ホスト指紋が変われば切断し、認証情報とセッション録画は端末内で暗号化して保存します。",
     "hero.downloadMac": "macOS 版をダウンロード",
     "hero.viewSource": "ソースを見る",
     "hero.platformNote": "macOS 13+（Apple Silicon）、Windows 10（1809+）/ 11（x64）、Ubuntu 24.04 LTS X11（amd64、arm64）に対応",
@@ -706,12 +707,12 @@ const MESSAGES = {
     "platform.windowsX64Summary": "検出：Windows x64",
   },
   ko: {
-    "meta.title": "SSH-Guard · SSH 보안 경계를 내 기기로 되돌립니다",
+    "meta.title": "SSH-Guard · 위험한 명령을 Enter 전에 막습니다",
     "meta.description":
-      "SSH-Guard는 100% 오프라인, 제로 트러스트 네이티브 SSH 데스크톱 클라이언트입니다. 자격 증명은 기기에만 저장되고, 호스트 지문 변경은 즉시 차단되며, 위험한 명령은 Enter를 누르기 전에 막힙니다.",
-    "meta.ogTitle": "SSH-Guard · SSH 보안 경계를 내 기기로 되돌립니다",
+      "오픈소스 SSH 데스크톱 클라이언트. 위험한 명령은 Enter 전에 막히고, 호스트 지문이 바뀌면 연결이 끊기며, 자격 증명과 세션 녹화는 기기 안에서 암호화해 저장합니다. macOS, Windows, Linux 지원.",
+    "meta.ogTitle": "SSH-Guard · 위험한 명령을 Enter 전에 막습니다",
     "meta.ogDescription":
-      "100% 오프라인, 제로 트러스트 네이티브 SSH 데스크톱 클라이언트. 자격 증명은 기기에만 저장되고, 지문 변경은 즉시 차단되며, 위험한 명령은 Enter 전에 막힙니다.",
+      "오픈소스 SSH 데스크톱 클라이언트. 위험한 명령은 Enter 전에 막히고, 지문이 바뀌면 연결이 끊기며, 자격 증명은 기기 안에서 암호화해 저장합니다.",
     "a11y.skip": "본문으로 건너뛰기",
     "a11y.brandHome": "SSH-Guard 홈",
     "a11y.mainNav": "기본 탐색",
@@ -732,9 +733,9 @@ const MESSAGES = {
     "nav.faqShort": "FAQ",
     "nav.downloadButton": "다운로드",
     "hero.platform": "macOS 13+ Apple Silicon / Windows 10/11 x64 / Linux amd64, arm64",
-    "hero.title": "SSH 보안 경계를,<br /><span>내 기기로 되돌립니다.</span>",
+    "hero.title": "위험한 명령을,<br /><span>Enter 전에 막습니다.</span>",
     "hero.lede":
-      "SSH-Guard는 100% 오프라인, 제로 트러스트 네이티브 SSH 데스크톱 클라이언트입니다. 자격 증명은 기기에만 저장되고, 호스트 지문 변경은 즉시 차단되며, 위험한 명령은 Enter를 누르기 전에 막힙니다.",
+      "SSH-Guard는 오픈소스 SSH 데스크톱 클라이언트입니다. rm -rf 같은 명령은 Enter를 누르기 전에 한 번 막고, 호스트 지문이 바뀌면 연결을 끊으며, 자격 증명과 세션 녹화는 기기 안에서 암호화해 저장합니다.",
     "hero.downloadMac": "macOS용 다운로드",
     "hero.viewSource": "소스 보기",
     "hero.platformNote": "macOS 13+ (Apple Silicon), Windows 10 (1809+) / 11 (x64), Ubuntu 24.04 LTS X11 (amd64 및 arm64) 지원",
@@ -955,19 +956,24 @@ export function normalizeLocale(value) {
   return "";
 }
 
-export function resolveLocale({ search = "", stored = "", languages = [] } = {}) {
-  const params = new URLSearchParams(search);
-  const fromQuery = normalizeLocale(params.get("lang"));
-  if (fromQuery) return fromQuery;
+export function localeFromPath(pathname) {
+  const match = /(?:^|\/)(en|ja|ko)\/?$/.exec(String(pathname || ""));
+  return match ? match[1].toLowerCase() : "";
+}
 
-  const fromStorage = normalizeLocale(stored);
-  if (fromStorage) return fromStorage;
+export function initialLocaleForPath(pathname) {
+  return localeFromPath(pathname) || "zh";
+}
 
-  for (const language of languages) {
-    const match = normalizeLocale(language);
-    if (match) return match;
-  }
-  return "zh";
+export function localePath(locale, basePath = SITE_BASE_PATH) {
+  const base = String(basePath || "/");
+  const normalizedBase = base.endsWith("/") ? base : `${base}/`;
+  const normalized = normalizeLocale(locale) || "zh";
+  return normalized === "zh" ? normalizedBase : `${normalizedBase}${normalized}/`;
+}
+
+export function localeUrl(locale, basePath = SITE_BASE_PATH) {
+  return `${SITE_ORIGIN}${localePath(locale, basePath)}`;
 }
 
 export function t(locale, key) {

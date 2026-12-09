@@ -11,9 +11,9 @@ import {
 } from "./lib/release.mjs";
 import {
   LOCALE_META,
-  LOCALE_STORAGE_KEY,
+  initialLocaleForPath,
+  localePath,
   normalizeLocale,
-  resolveLocale,
   t,
 } from "./lib/i18n.mjs";
 import {
@@ -69,41 +69,22 @@ function prefersReducedMotion() {
   return reduceMotionQuery.matches;
 }
 
-function readStoredLocale() {
-  try {
-    return window.localStorage.getItem(LOCALE_STORAGE_KEY) || "";
-  } catch {
-    return "";
-  }
+function siteBasePath() {
+  const stripped = window.location.pathname.replace(/\/(?:en|ja|ko)\/?$/, "/");
+  return stripped.endsWith("/") ? stripped : `${stripped}/`;
 }
 
-function storeLocale(nextLocale) {
-  try {
-    window.localStorage.setItem(LOCALE_STORAGE_KEY, nextLocale);
-  } catch {
-    // Language switching still works when storage is unavailable.
-  }
+function localeHref(nextLocale) {
+  return `${localePath(nextLocale, siteBasePath())}${window.location.hash}`;
 }
 
-function detectInitialLocale() {
-  return resolveLocale({
-    search: window.location.search,
-    stored: readStoredLocale(),
-    languages:
-      navigator.languages?.length > 0
-        ? navigator.languages
-        : [navigator.language || ""],
-  });
-}
-
-function updateLocaleUrl(nextLocale) {
-  const url = new URL(window.location.href);
-  if (nextLocale === "zh") {
-    url.searchParams.delete("lang");
-  } else {
-    url.searchParams.set("lang", nextLocale);
-  }
-  window.history.replaceState(window.history.state, "", url);
+function redirectLegacyLangParam() {
+  const legacy = normalizeLocale(
+    new URLSearchParams(window.location.search).get("lang"),
+  );
+  if (!legacy || legacy === locale) return false;
+  window.location.replace(localeHref(legacy));
+  return true;
 }
 
 function applyDocumentCopy() {
@@ -160,11 +141,9 @@ function applyReleaseErrorState() {
   }
 }
 
-function applyLocale(nextLocale, { persist = false, updateUrl = false } = {}) {
+function applyLocale(nextLocale) {
   const normalized = normalizeLocale(nextLocale) || "zh";
   locale = normalized;
-  if (persist) storeLocale(normalized);
-  if (updateUrl) updateLocaleUrl(normalized);
 
   if (elements.languageSelect) elements.languageSelect.value = normalized;
   applyDocumentCopy();
@@ -179,7 +158,7 @@ function applyLocale(nextLocale, { persist = false, updateUrl = false } = {}) {
 function setLocale(nextLocale) {
   const normalized = normalizeLocale(nextLocale);
   if (!normalized || normalized === locale) return;
-  applyLocale(normalized, { persist: true, updateUrl: true });
+  window.location.assign(localeHref(normalized));
 }
 
 function setHref(element, href) {
@@ -599,7 +578,8 @@ function bindEvents() {
 
 function init() {
   if (elements.year) elements.year.textContent = String(new Date().getFullYear());
-  locale = detectInitialLocale();
+  locale = initialLocaleForPath(window.location.pathname);
+  if (redirectLegacyLangParam()) return;
   renderCliInstallers();
   bindEvents();
   applyLocale(locale);

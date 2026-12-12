@@ -79,10 +79,6 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Windows (Winget, 설치 버전)**:
-  ```powershell
-  winget install pandasir.SSH-Guard
-  ```
 
 ### 첫 실행 안내
 

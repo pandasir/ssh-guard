@@ -48,7 +48,7 @@ const MESSAGES = {
     "hero.trustNoAccount": "无账号",
     "hero.trustNoTelemetry": "无遥测",
     "hero.trustNoBackground": "无后台联网",
-    "hero.windowTitle": "SSH-Guard · 原生零信任 SSH 桌面端",
+    "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
       "SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为本地终端标签和终端输出",
     "hero.captionWorkspace": "原生工作区",
@@ -69,7 +69,7 @@ const MESSAGES = {
     "security.inputEyebrow": "输入时",
     "security.inputTitle": "按下回车前先拦下",
     "security.inputBody":
-      "终端输入层实时匹配高危命令。命中后阻断提交，在终端内打印红色横幅，并记录 <code>BLOCKED_CMD</code> 审计日志。内置 9 类规则，支持自定义正则、主机例外与带审计的单次确认放行。",
+      "终端输入层实时匹配高危命令。命中后阻断提交，在终端内打印红色横幅，并记录 <code>BLOCKED_CMD</code> 审计日志。内置 10 类规则，支持自定义正则、主机例外与带审计的单次确认放行。",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 已阻断高危命令：递归删除根目录",
     "security.guardRun": "执行示例",
@@ -87,7 +87,7 @@ const MESSAGES = {
       "主机密码、私钥与口令分别使用独立 DEK 加密；主密码不落盘，锁定时 KEK 与会话一起清零。",
     "features.guardTitle": "灾难操作，先于回车",
     "features.guardBody":
-      "实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 9 类高危命令，支持自定义正则、主机例外与带审计的单次放行。",
+      "实时识别递归删根、格式化、块设备覆盖、Fork 炸弹等 10 类高危命令，支持自定义正则、主机例外与带审计的单次放行。",
     "features.tofuTitle": "TOFU 不是弹窗装饰",
     "features.tofuBody":
       "首次核对 SHA-256 指纹，后续变更立即阻断。并发连接会排队确认，不会互相覆盖。",
@@ -117,7 +117,7 @@ const MESSAGES = {
       "离线加密备份带独立备份密码，可恢复到全新数据目录；更换主密码时以事务重包 DEK，会话关闭、旧备份继续用自己的密码解开。",
     "features.preferencesTitle": "终端外观，按你的习惯",
     "features.preferencesBody":
-      "原生终端偏好设置可持久化 Copy-on-Select、右键行为、6 套 ANSI 配色、等宽字体、行高、光标形态与 256 KiB / 1 MiB / 2 MiB 单窗格回滚档位。",
+      "原生终端偏好设置支持无损语法高亮（4 套内置方案、自定义正则及按主机/标签切换），并持久化 Copy-on-Select、右键行为、6 套 ANSI 配色、等宽字体、行高、光标形态与 256 KiB / 1 MiB / 2 MiB 回滚档位。",
     "features.linuxTitle": "Linux 也有原生桌面",
     "features.linuxBody":
       "amd64 与 arm64 原生归档，内置对应架构的终端运行库，在 Ubuntu 24.04 LTS X11 上完成双架构启动验证。与 macOS、Windows 同一套零信任边界。",
@@ -230,7 +230,7 @@ const MESSAGES = {
     "platform.windowsArmNote":
       "当前版本仅支持 Windows x64，可前往 GitHub Releases 查看全部产物。",
     "platform.mobileSummary": "已识别：移动设备",
-    "platform.mobileNote": "请在 macOS 或 Windows 电脑上打开本页下载桌面端。",
+    "platform.mobileNote": "请在 macOS、Windows 或 Linux 电脑上打开本页下载桌面端。",
     "platform.unknownSummary": "无法自动识别当前平台",
     "platform.unknownNote":
       "请选择下方对应平台下载，或前往 GitHub Releases 查看全部产物。",
@@ -274,7 +274,7 @@ const MESSAGES = {
     "hero.trustNoAccount": "No account",
     "hero.trustNoTelemetry": "No telemetry",
     "hero.trustNoBackground": "No background network access",
-    "hero.windowTitle": "SSH-Guard · Native zero-trust SSH desktop",
+    "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
       "SSH-Guard native desktop workspace with a demo host list on the left and a local terminal tab with output on the right",
     "hero.captionWorkspace": "Native workspace",
@@ -295,7 +295,7 @@ const MESSAGES = {
     "security.inputEyebrow": "On input",
     "security.inputTitle": "Stop it before Enter",
     "security.inputBody":
-      "The terminal input layer matches dangerous commands in real time. On a match it blocks submission, prints a red banner in the terminal, and records a <code>BLOCKED_CMD</code> audit entry. Nine built-in rule categories ship with custom regex, host exceptions, and audited single-use overrides.",
+      "The terminal input layer matches dangerous commands in real time. On a match it blocks submission, prints a red banner in the terminal, and records a <code>BLOCKED_CMD</code> audit entry. Ten built-in rule categories ship with custom regex, host exceptions, and audited single-use overrides.",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner":
       "[SSH-GUARD] Blocked dangerous command: recursive root delete",
@@ -316,7 +316,7 @@ const MESSAGES = {
       "Host passwords, private keys, and passphrases each use a separate DEK. The master password never touches disk; locking clears the KEK and sessions together.",
     "features.guardTitle": "Disaster, stopped before Enter",
     "features.guardBody":
-      "Detects nine categories of dangerous commands in real time, including recursive root deletes, formatting, block-device overwrites, and fork bombs, with custom regex, host exceptions, and audited single-use overrides.",
+      "Detects ten categories of dangerous commands in real time, including recursive root deletes, formatting, block-device overwrites, and fork bombs, with custom regex, host exceptions, and audited single-use overrides.",
     "features.tofuTitle": "TOFU is not a decorative dialog",
     "features.tofuBody":
       "Verify the SHA-256 fingerprint on first use; block any later change immediately. Concurrent connections queue for confirmation instead of overwriting each other.",
@@ -346,7 +346,7 @@ const MESSAGES = {
       "Encrypted offline backups carry their own backup password and restore into a fresh data directory. Changing the master password rewraps the DEK in a transaction; sessions close and old backups keep their own password.",
     "features.preferencesTitle": "A terminal that fits your habits",
     "features.preferencesBody":
-      "Native terminal preferences persist Copy-on-Select, right-click behavior, six ANSI color schemes, monospace font family, line height, cursor style, and per-pane scrollback at 256 KiB / 1 MiB / 2 MiB.",
+      "Native terminal preferences include lossless syntax highlighting (four built-in schemes, custom regex rules, and per-host/tag switching) alongside Copy-on-Select, right-click behavior, six ANSI color schemes, monospace font family, line height, cursor style, and 256 KiB / 1 MiB / 2 MiB scrollback.",
     "features.linuxTitle": "A native desktop on Linux too",
     "features.linuxBody":
       "Native amd64 and arm64 archives bundle the matching terminal library and are smoke-tested on Ubuntu 24.04 LTS X11. Same zero-trust boundary as macOS and Windows.",
@@ -464,7 +464,7 @@ const MESSAGES = {
       "This release supports Windows x64 only. Visit GitHub Releases to see all artifacts.",
     "platform.mobileSummary": "Detected: mobile device",
     "platform.mobileNote":
-      "Open this page on a macOS or Windows computer to download the desktop app.",
+      "Open this page on a macOS, Windows, or Linux computer to download the desktop app.",
     "platform.unknownSummary": "Could not detect your platform",
     "platform.unknownNote":
       "Choose a platform below, or visit GitHub Releases to see all artifacts.",
@@ -508,7 +508,7 @@ const MESSAGES = {
     "hero.trustNoAccount": "アカウント不要",
     "hero.trustNoTelemetry": "テレメトリーなし",
     "hero.trustNoBackground": "バックグラウンド通信なし",
-    "hero.windowTitle": "SSH-Guard · ネイティブ零信頼 SSH デスクトップ",
+    "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
       "SSH-Guard のネイティブデスクトップワークスペース。左にデモ用ホスト一覧、右にローカルターミナルタブと出力",
     "hero.captionWorkspace": "ネイティブワークスペース",
@@ -529,7 +529,7 @@ const MESSAGES = {
     "security.inputEyebrow": "入力時",
     "security.inputTitle": "Enter の前に止める",
     "security.inputBody":
-      "ターミナル入力層が危険なコマンドをリアルタイムで照合します。一致すると送信を遮断して赤いバナーを表示し、<code>BLOCKED_CMD</code> 監査ログを記録します。9 種類の内蔵ルールに加え、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
+      "ターミナル入力層が危険なコマンドをリアルタイムで照合します。一致すると送信を遮断して赤いバナーを表示し、<code>BLOCKED_CMD</code> 監査ログを記録します。10 種類の内蔵ルールに加え、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 危険なコマンドを遮断しました：ルートの再帰削除",
     "security.guardRun": "デモを実行",
@@ -549,7 +549,7 @@ const MESSAGES = {
       "ホストのパスワード、秘密鍵、パスフレーズはそれぞれ独立した DEK で暗号化。マスターパスワードはディスクに残らず、ロック時に KEK とセッションをまとめてゼロ化します。",
     "features.guardTitle": "惨事を、Enter の前に",
     "features.guardBody":
-      "ルートの再帰削除、フォーマット、ブロックデバイスの上書き、Fork 爆弾など 9 種類の危険なコマンドをリアルタイムで検出し、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
+      "ルートの再帰削除、フォーマット、ブロックデバイスの上書き、Fork 爆弾など 10 種類の危険なコマンドをリアルタイムで検出し、カスタム正規表現、ホスト例外、監査付き単回許可に対応します。",
     "features.tofuTitle": "TOFU は飾りのダイアログではない",
     "features.tofuBody":
       "初回に SHA-256 指紋を確認し、その後の変更は即座に遮断。同時接続は互いを上書きせず、確認待ちのキューに入ります。",
@@ -579,7 +579,7 @@ const MESSAGES = {
       "オフライン暗号化バックアップは専用のバックアップパスワードを持ち、新しいデータディレクトリへ復元できます。マスターパスワード変更時は DEK をトランザクションで再ラップし、旧バックアップはそれぞれのパスワードで開けます。",
     "features.preferencesTitle": "端末の見た目を、自分の習慣に",
     "features.preferencesBody":
-      "ネイティブの端末設定で、選択時コピー、右クリック動作、6 種類の ANSI 配色、等幅フォント、行高、カーソル形状、ペインごとのスクロールバック（256 KiB / 1 MiB / 2 MiB）を保存できます。",
+      "ネイティブの端末設定では、非破壊シンタックスハイライト（4 種類の内蔵スキーム、カスタム正規表現、ホスト／タグ別の切替）に加え、選択時コピー、右クリック動作、6 種類の ANSI 配色、等幅フォント、行高、カーソル形状、スクロールバック（256 KiB / 1 MiB / 2 MiB）を保存できます。",
     "features.linuxTitle": "Linux にもネイティブデスクトップ",
     "features.linuxBody":
       "amd64 と arm64 のネイティブアーカイブに対応アーキテクチャのターミナルライブラリを同梱し、Ubuntu 24.04 LTS X11 で両アーキテクチャの起動検証を実施。macOS / Windows と同じゼロトラスト境界です。",
@@ -699,7 +699,7 @@ const MESSAGES = {
       "現在のバージョンは Windows x64 のみ対応しています。GitHub Releases ですべての成果物を確認できます。",
     "platform.mobileSummary": "検出：モバイルデバイス",
     "platform.mobileNote":
-      "デスクトップ版をダウンロードするには、macOS または Windows のコンピューターでこのページを開いてください。",
+      "デスクトップ版をダウンロードするには、macOS、Windows、または Linux のコンピューターでこのページを開いてください。",
     "platform.unknownSummary": "現在のプラットフォームを自動検出できません",
     "platform.unknownNote":
       "下の対応プラットフォームを選択するか、GitHub Releases ですべての成果物を確認してください。",
@@ -743,7 +743,7 @@ const MESSAGES = {
     "hero.trustNoAccount": "계정 없음",
     "hero.trustNoTelemetry": "텔레메트리 없음",
     "hero.trustNoBackground": "백그라운드 네트워크 없음",
-    "hero.windowTitle": "SSH-Guard · 네이티브 제로 트러스트 SSH 데스크톱",
+    "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
       "SSH-Guard 네이티브 데스크톱 작업 공간. 왼쪽에는 데모 호스트 목록, 오른쪽에는 로컬 터미널 탭과 출력",
     "hero.captionWorkspace": "네이티브 작업 공간",
@@ -764,7 +764,7 @@ const MESSAGES = {
     "security.inputEyebrow": "입력 시",
     "security.inputTitle": "Enter 전에 막습니다",
     "security.inputBody":
-      "터미널 입력 계층이 위험한 명령을 실시간으로 대조합니다. 일치하면 제출을 차단하고 빨간 배너를 출력하며 <code>BLOCKED_CMD</code> 감사 로그를 기록합니다. 9개 내장 규칙과 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
+      "터미널 입력 계층이 위험한 명령을 실시간으로 대조합니다. 일치하면 제출을 차단하고 빨간 배너를 출력하며 <code>BLOCKED_CMD</code> 감사 로그를 기록합니다. 10개 내장 규칙과 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
     "security.guardDemo": "command guard · demo",
     "security.guardBanner": "[SSH-GUARD] 위험한 명령을 차단했습니다: 루트 재귀 삭제",
     "security.guardRun": "데모 실행",
@@ -784,7 +784,7 @@ const MESSAGES = {
       "호스트 비밀번호, 개인 키, 패스프레이즈는 각각 별도의 DEK로 암호화됩니다. 마스터 비밀번호는 디스크에 남지 않으며, 잠글 때 KEK와 세션이 함께 지워집니다.",
     "features.guardTitle": "재앙을 Enter 전에",
     "features.guardBody":
-      "루트 재귀 삭제, 포맷, 블록 장치 덮어쓰기, Fork 폭탄 등 9개 범주의 위험한 명령을 실시간으로 감지하며 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
+      "루트 재귀 삭제, 포맷, 블록 장치 덮어쓰기, Fork 폭탄 등 10개 범주의 위험한 명령을 실시간으로 감지하며 사용자 지정 정규식, 호스트 예외, 감사 기반 1회 허용을 지원합니다.",
     "features.tofuTitle": "TOFU는 장식용 대화 상자가 아닙니다",
     "features.tofuBody":
       "처음 사용할 때 SHA-256 지문을 확인하고 이후 변경은 즉시 차단합니다. 동시 연결은 서로 덮어쓰지 않고 확인 대기열에 들어갑니다.",
@@ -814,7 +814,7 @@ const MESSAGES = {
       "오프라인 암호화 백업은 자체 백업 비밀번호를 가지며 새 데이터 디렉터리로 복원할 수 있습니다. 마스터 비밀번호를 바꾸면 DEK를 트랜잭션으로 다시 감싸고, 세션은 닫히며 기존 백업은 각자의 비밀번호로 열립니다.",
     "features.preferencesTitle": "내 습관에 맞는 터미널",
     "features.preferencesBody":
-      "네이티브 터미널 환경설정에서 선택 시 복사, 오른쪽 클릭 동작, 6가지 ANSI 색상 구성, 고정폭 글꼴, 줄 높이, 커서 모양, 패널별 스크롤백(256 KiB / 1 MiB / 2 MiB)을 저장합니다.",
+      "네이티브 터미널 환경설정에서 무손실 구문 강조(내장 스키마 4종, 사용자 지정 정규식, 호스트/태그별 전환)와 선택 시 복사, 오른쪽 클릭 동작, 6가지 ANSI 색상 구성, 고정폭 글꼴, 줄 높이, 커서 모양, 스크롤백(256 KiB / 1 MiB / 2 MiB)을 저장합니다.",
     "features.linuxTitle": "Linux에도 네이티브 데스크톱",
     "features.linuxBody":
       "amd64와 arm64 네이티브 아카이브에 해당 아키텍처의 터미널 라이브러리를 포함하고, Ubuntu 24.04 LTS X11에서 두 아키텍처 기동 검증을 마쳤습니다. macOS, Windows와 같은 제로 트러스트 경계입니다.",
@@ -934,7 +934,7 @@ const MESSAGES = {
       "현재 버전은 Windows x64만 지원합니다. GitHub Releases에서 모든 산출물을 확인하세요.",
     "platform.mobileSummary": "감지됨: 모바일 기기",
     "platform.mobileNote":
-      "데스크톱 앱을 다운로드하려면 macOS 또는 Windows 컴퓨터에서 이 페이지를 여세요.",
+      "데스크톱 앱을 다운로드하려면 macOS, Windows 또는 Linux 컴퓨터에서 이 페이지를 여세요.",
     "platform.unknownSummary": "현재 플랫폼을 자동으로 감지할 수 없습니다",
     "platform.unknownNote":
       "아래에서 해당 플랫폼을 선택하거나 GitHub Releases에서 모든 산출물을 확인하세요.",

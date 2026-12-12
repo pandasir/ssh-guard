@@ -79,10 +79,6 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Windows (Winget, Installer)**:
-  ```powershell
-  winget install pandasir.SSH-Guard
-  ```
 
 ### First Run Notes
 

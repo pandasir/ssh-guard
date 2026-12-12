@@ -158,4 +158,4 @@ The expected default URL is `https://pandasir.github.io/ssh-guard/`. A custom do
 
 ## Privacy boundary
 
-The only outbound request made by the site is the public GitHub latest-release lookup. The release request sends no SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies and writes nothing to local storage.
+The site makes no outbound requests with user data: aside from cookie-free Cloudflare Web Analytics beacons, the only runtime API request is the public GitHub latest-release lookup. No request sends any SSH-Guard credential, vault data, host metadata, audit log, or recording. The page does not set cookies and writes nothing to local storage.

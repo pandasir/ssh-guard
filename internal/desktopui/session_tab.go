@@ -51,6 +51,8 @@ type TabConn struct {
 	mu     sync.Mutex
 	cols   int
 	rows   int
+	cellW  int
+	cellH  int
 	live   *sshproxy.LiveSession
 	closed bool
 
@@ -87,6 +89,13 @@ func (tc *TabConn) Size() (int, int) {
 	return tc.cols, tc.rows
 }
 
+// PixelSize returns the latest character and cell pixel dimensions reported by terminal.View.
+func (tc *TabConn) PixelSize() (cols, rows, cellW, cellH int) {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.cols, tc.rows, tc.cellW, tc.cellH
+}
+
 // Attach binds a newly established LiveSession to this TabConn and pumps its
 // output until the remote session ends (without closing the tab's terminal so
 // reconnect in-place stays possible).
@@ -99,14 +108,14 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 	}
 	old := tc.live
 	tc.live = live
-	cols, rows := tc.cols, tc.rows
+	cols, rows, cellW, cellH := tc.cols, tc.rows, tc.cellW, tc.cellH
 	tc.mu.Unlock()
 
 	if old != nil {
 		_ = old.Close()
 	}
 	if cols > 0 && rows > 0 {
-		_ = live.Resize(cols, rows)
+		_ = live.ResizePixels(cols, rows, cellW, cellH)
 	}
 
 	go func() {
@@ -201,16 +210,26 @@ func (tc *TabConn) Write(p []byte) (int, error) {
 }
 
 func (tc *TabConn) Resize(cols, rows int) error {
+	return tc.ResizePixels(cols, rows, 0, 0)
+}
+
+// ResizePixels implements the optional pixel-aware resize hook consumed by
+// mygo's terminal plugin so remote PTYs receive accurate cell pixel geometry.
+func (tc *TabConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
 	}
 	tc.mu.Lock()
 	tc.cols = cols
 	tc.rows = rows
+	if cellWidth > 0 && cellHeight > 0 {
+		tc.cellW = cellWidth
+		tc.cellH = cellHeight
+	}
 	live := tc.live
 	tc.mu.Unlock()
 	if live != nil {
-		return live.Resize(cols, rows)
+		return live.ResizePixels(cols, rows, cellWidth, cellHeight)
 	}
 	return nil
 }
@@ -376,17 +395,19 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 	tc := newTabConn(a.touchActivity)
 	termTheme := a.terminalTheme()
 	term, err := terminal.New(terminal.Options{
-		Conn:          tc,
-		Scrollback:    a.effectiveScrollbackBytes(),
-		ImageLimit:    -1,
-		Cursor:        a.terminalCursorStyle(),
-		NoBlink:       true,
-		NoExitMessage: true,
-		CopyOnSelect:  a.terminalCopyOnSelect(),
-		RightClick:    a.terminalRightClickAction(),
-		Font:          a.terminalFont(),
-		Theme:         termTheme,
-		DarkTheme:     termTheme,
+		Conn:            tc,
+		Scrollback:      a.effectiveScrollbackBytes(),
+		ImageLimit:      -1,
+		Cursor:          a.terminalCursorStyle(),
+		NoBlink:         true,
+		NoExitMessage:   true,
+		CopyOnSelect:    a.terminalCopyOnSelect(),
+		RightClick:      a.terminalRightClickAction(),
+		Font:            a.terminalFont(),
+		Theme:           termTheme,
+		DarkTheme:       termTheme,
+		PaddingColor:    terminal.PaddingExtend,
+		MinimumContrast: a.terminalMinimumContrast(),
 		OnPaste: func(d transfer.Data) bool {
 			return a.handleTerminalPaste(tabID, 0, d)
 		},
@@ -437,6 +458,8 @@ func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Boo
 		Font:             a.terminalFont(),
 		Theme:            termTheme,
 		DarkTheme:        termTheme,
+		PaddingColor:     terminal.PaddingExtend,
+		MinimumContrast:  a.terminalMinimumContrast(),
 		OnPaste: func(d transfer.Data) bool {
 			return a.handleTerminalPaste(tabID, gen, d)
 		},
@@ -669,6 +692,12 @@ func (a *App) startTabDial(tab *SessionTab) {
 		cp := *tab.ephemeralTrust
 		ephemTrustCopy = &cp
 	}
+	// Recording opt-out is enforced at the session core: an empty recordings
+	// directory means no recorder is created for this session.
+	recordingsDir := a.recordingsDir
+	if hostCopy.RecordingDisabled {
+		recordingsDir = ""
+	}
 
 	go func() {
 		finished := false
@@ -691,7 +720,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			Vault:             a.vault,
 			Host:              &hostCopy,
 			ClientIP:          "desktop-local",
-			RecordingsDir:     a.recordingsDir,
+			RecordingsDir:     recordingsDir,
 			InitialCols:       cols,
 			InitialRows:       rows,
 			JumpPool:          a.jumpPool,
@@ -823,6 +852,13 @@ func (a *App) startTabDial(tab *SessionTab) {
 				cur.statusText = "连接失败"
 			})
 			return
+		}
+
+		if hostCopy.RecordingDisabled {
+			// The session core never created a recorder for this host; make the
+			// opt-out explicit in the audit trail.
+			a.store.AddAuditLog(hostCopy.ID, hostCopy.Name, "RECORDING_OFF", "WARN", "desktop-local",
+				fmt.Sprintf("该主机会话录制已关闭 (session=%s)", live.SessionID()))
 		}
 
 		tc.Attach(ctx, live, func() {

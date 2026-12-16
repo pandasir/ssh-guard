@@ -132,6 +132,7 @@ func CompileEngine(scheme string, rules []CustomRule) *Engine {
 				Bold:       r.Bold,
 				Italic:     r.Italic,
 				Underline:  r.Underline,
+				Dim:        r.Dim,
 				OverrideFG: r.OverrideFG,
 			},
 		})

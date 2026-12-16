@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema}
 
 func (s *Store) migrate() error {
 	ctx := context.Background()
@@ -268,6 +268,17 @@ CREATE TABLE highlight_rules (
 	priority INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
 );
+`
+
+// hostRecordingSchema stores the per-host recording opt-out. The flag is
+// negative so that the zero value of old rows, old backups and old Host JSON
+// keeps the historical behavior: every session is recorded.
+const hostRecordingSchema = `
+ALTER TABLE hosts ADD COLUMN recording_disabled INTEGER NOT NULL DEFAULT 0 CHECK (recording_disabled IN (0, 1));
+`
+
+const highlightDimSchema = `
+ALTER TABLE highlight_rules ADD COLUMN dim INTEGER NOT NULL DEFAULT 0 CHECK (dim IN (0, 1));
 `
 
 func backfillRecordingRetentionTimes(ctx context.Context, conn *sql.Conn) error {

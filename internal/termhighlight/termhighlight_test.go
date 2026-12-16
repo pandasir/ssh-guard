@@ -231,3 +231,48 @@ func BenchmarkHighlightLineWithCustomRules(b *testing.B) {
 		dst = eng.HighlightLine(line, cols, dst[:0])
 	}
 }
+
+func TestDimHighlightBuiltinsAndCustomRule(t *testing.T) {
+	eng := CompileEngine(SchemeLogs, []CustomRule{
+		{
+			Name:        "Heartbeat",
+			Pattern:     "HEARTBEAT",
+			MatchMode:   MatchModeLiteral,
+			SchemeScope: SchemeAll,
+			ColorSlot:   SlotMuted,
+			Dim:         true,
+			Priority:    100,
+			Enabled:     true,
+		},
+	})
+	line := "2026-12-05T23:22:10Z DEBUG HEARTBEAT ERROR"
+	cols := makeColMap(line)
+	spans := eng.HighlightLine(line, cols, nil)
+
+	findSpan := func(substr string) (Span, bool) {
+		idx := len(line)
+		for i := 0; i+len(substr) <= len(line); i++ {
+			if line[i:i+len(substr)] == substr {
+				idx = i
+				break
+			}
+		}
+		for _, sp := range spans {
+			if sp.StartCol == idx && sp.EndCol >= idx+len(substr) {
+				return sp, true
+			}
+		}
+		return Span{}, false
+	}
+
+	for _, dimTok := range []string{"2026-12-05T23:22:10Z", "DEBUG", "HEARTBEAT"} {
+		sp, ok := findSpan(dimTok)
+		if !ok || !sp.Style.Dim {
+			t.Fatalf("expected %q to have Dim=true, got ok=%v span=%+v", dimTok, ok, sp)
+		}
+	}
+	errSpan, ok := findSpan("ERROR")
+	if !ok || errSpan.Style.Dim || !errSpan.Style.Bold {
+		t.Fatalf("expected ERROR to stay bold and not dimmed, got ok=%v span=%+v", ok, errSpan)
+	}
+}

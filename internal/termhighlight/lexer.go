@@ -24,6 +24,7 @@ var (
 	styleString      = Style{ColorSlot: 6}
 	styleNumber      = Style{ColorSlot: 15}
 	styleMuted       = Style{ColorSlot: 9}
+	styleMutedDim    = Style{ColorSlot: 9, Dim: true}
 )
 
 var wordStyles = map[string]Style{
@@ -68,8 +69,8 @@ var wordStyles = map[string]Style{
 	// Info / debug
 	"info":   styleInfo,
 	"notice": styleInfo,
-	"debug":  styleMuted,
-	"trace":  styleMuted,
+	"debug":  styleMutedDim,
+	"trace":  styleMutedDim,
 
 	// Negation / denial
 	"not":          styleDanger,
@@ -140,7 +141,7 @@ func scanBuiltin(scheme, s string, out []rawSpan) []rawSpan {
 		// 2. Syslog timestamp: "Dec  5 23:22:10"
 		if b >= 'A' && b <= 'Z' && (i == 0 || isDelimBefore(s[i-1])) && i+15 <= n {
 			if end := scanSyslogTimestamp(s, i); end > i {
-				out = append(out, rawSpan{start: i, end: end, style: styleMuted})
+				out = append(out, rawSpan{start: i, end: end, style: styleMutedDim})
 				i = end
 				continue
 			}
@@ -158,7 +159,7 @@ func scanBuiltin(scheme, s string, out []rawSpan) []rawSpan {
 		// 4. ISO-8601 timestamp: 2026-12-05T23:22:10... or 2026-12-05 23:22:10
 		if isDigit(b) && (i == 0 || isDelimBefore(s[i-1])) {
 			if end := scanISOTimestamp(s, i); end > i {
-				out = append(out, rawSpan{start: i, end: end, style: styleMuted})
+				out = append(out, rawSpan{start: i, end: end, style: styleMutedDim})
 				i = end
 				continue
 			}

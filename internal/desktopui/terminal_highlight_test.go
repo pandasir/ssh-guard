@@ -132,10 +132,15 @@ func TestHighlightPreferencesRulesModalAndVaultLockCleanup(t *testing.T) {
 	app.highlightModal.pattern = "ALERT-[0-9]+"
 	app.highlightModal.matchMode = termhighlight.MatchModeRegex
 	app.highlightModal.colorSlot = termhighlight.SlotDanger
+	app.highlightModal.dim = true
 	app.highlightModal.overrideFG = true
 	app.saveHighlightRuleModal(app.highlightModal)
-	if app.highlightModal.err != "" || len(app.highlightRules) != 1 {
-		t.Fatalf("expected 1 saved rule, err=%q rules=%+v", app.highlightModal.err, app.highlightRules)
+	if app.highlightModal.err != "" || len(app.highlightRules) != 1 || !app.highlightRules[0].Dim {
+		t.Fatalf("expected 1 saved dimmed rule, err=%q rules=%+v", app.highlightModal.err, app.highlightRules)
+	}
+	app.highlightModal.loadRule(app.highlightRules[0])
+	if !app.highlightModal.dim {
+		t.Fatal("expected loadRule to restore dim flag")
 	}
 
 	// Vault lock must close highlight modal and clear in-memory rules

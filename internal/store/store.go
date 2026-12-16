@@ -69,6 +69,7 @@ type Host struct {
 	Username            string        `json:"username"`
 	AuthType            AuthType      `json:"auth_type"`
 	GuardEnabled        bool          `json:"guard_enabled"`
+	RecordingDisabled   bool          `json:"recording_disabled,omitempty"`
 	Notes               string        `json:"notes"`
 	GroupID             int64         `json:"group_id,omitempty"`
 	TagIDs              []int64       `json:"tag_ids,omitempty"`
@@ -407,7 +408,8 @@ const hostRelationsColumns = `
 	COALESCE(h.ssh_key_id, 0), h.route_pending,
 	(SELECT json_group_array(jump_id ORDER BY position) FROM host_jumps WHERE host_id = h.id),
 	h.agent_provider, h.agent_pipe, h.keyboard_interactive, h.proxy_kind, h.proxy_address, h.keep_alive_seconds,
-	h.route_mode, h.is_bastion, h.forward_agent, h.pty_jump_config, h.proxy_cmd_bin, h.proxy_cmd_args, h.highlight_scheme
+	h.route_mode, h.is_bastion, h.forward_agent, h.pty_jump_config, h.proxy_cmd_bin, h.proxy_cmd_args, h.highlight_scheme,
+	h.recording_disabled
 `
 
 func (s *Store) ListHosts() ([]Host, error) {
@@ -429,7 +431,7 @@ func (s *Store) ListHosts() ([]Host, error) {
 	for rows.Next() {
 		var h Host
 		var secData, passData, ptySecData, ptyTOTPData, tags, jumps, proxyArgs string
-		var guardInt, bastionInt, fwdAgentInt int
+		var guardInt, bastionInt, fwdAgentInt, recordingInt int
 		if err := rows.Scan(
 			&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
 			&secData, &passData, &ptySecData, &ptyTOTPData,
@@ -437,6 +439,7 @@ func (s *Store) ListHosts() ([]Host, error) {
 			&h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 			&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
 			&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs, &h.HighlightScheme,
+			&recordingInt,
 		); err != nil {
 			return nil, err
 		}
@@ -445,6 +448,7 @@ func (s *Store) ListHosts() ([]Host, error) {
 		}
 		h.RouteMode = normalizeRouteMode(h.RouteMode)
 		h.GuardEnabled = guardInt != 0
+		h.RecordingDisabled = recordingInt != 0
 		h.IsBastion = bastionInt != 0
 		h.ForwardAgent = fwdAgentInt != 0
 		h.HasSecret = secData != ""
@@ -477,7 +481,7 @@ const hostFullQuery = `
 
 func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 	var h Host
-	var guardInt, bastionInt, fwdAgentInt int
+	var guardInt, bastionInt, fwdAgentInt, recordingInt int
 	var tags, jumps, proxyArgs string
 	err := row.Scan(
 		&h.ID, &h.Name, &h.Address, &h.Port, &h.Username, &h.AuthType,
@@ -486,6 +490,7 @@ func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 		&guardInt, &h.Notes, &h.CreatedAt, &h.UpdatedAt, &h.KnownHostFP, &h.GroupID, &tags, &h.SSHKeyID, &h.RoutePending, &jumps,
 		&h.AgentProvider, &h.AgentPipe, &h.KeyboardInteractive, &h.ProxyKind, &h.ProxyAddress, &h.KeepAliveSeconds,
 		&h.RouteMode, &bastionInt, &fwdAgentInt, &h.PTYJumpConfig, &h.ProxyCmdBin, &proxyArgs, &h.HighlightScheme,
+		&recordingInt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -498,6 +503,7 @@ func scanHost(row interface{ Scan(...any) error }) (*Host, error) {
 	}
 	h.RouteMode = normalizeRouteMode(h.RouteMode)
 	h.GuardEnabled = guardInt != 0
+	h.RecordingDisabled = recordingInt != 0
 	h.IsBastion = bastionInt != 0
 	h.ForwardAgent = fwdAgentInt != 0
 	h.HasSecret = h.EncSecretData != ""
@@ -570,9 +576,11 @@ func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (in
 			guard_enabled, notes, group_id, ssh_key_id, route_pending, agent_provider, agent_pipe,
 			keyboard_interactive, proxy_kind, proxy_address, keep_alive_seconds,
 			route_mode, is_bastion, forward_agent, pty_jump_config, proxy_cmd_bin, proxy_cmd_args, highlight_scheme,
+			recording_disabled,
 			created_at, updated_at
 		) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
+			?,
 			COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
 	`, id, h.Name, h.Address, h.Port, h.Username, h.AuthType,
 		h.EncSecretDEK, h.EncSecretData, h.EncPassDEK, h.EncPassData,
@@ -581,6 +589,7 @@ func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (in
 		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
 		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig, h.ProxyCmdBin, proxyArgsJSON,
 		termhighlight.NormalizeBindingScheme(h.HighlightScheme),
+		h.RecordingDisabled,
 		createdAt, updatedAt,
 	)
 	if err != nil {
@@ -608,7 +617,7 @@ func (s *Store) UpdateHost(h *Host) error {
 		    route_pending = ?, agent_provider = ?, agent_pipe = ?, keyboard_interactive = ?,
 		    proxy_kind = ?, proxy_address = ?, keep_alive_seconds = ?,
 		    route_mode = ?, is_bastion = ?, forward_agent = ?, pty_jump_config = ?,
-		    proxy_cmd_bin = ?, proxy_cmd_args = ?, highlight_scheme = ?,
+		    proxy_cmd_bin = ?, proxy_cmd_args = ?, highlight_scheme = ?, recording_disabled = ?,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
 	`, h.Name, h.Address, h.Port, h.Username, h.AuthType,
@@ -617,7 +626,7 @@ func (s *Store) UpdateHost(h *Host) error {
 		h.GuardEnabled, h.Notes, h.GroupID, h.SSHKeyID, h.RoutePending, h.AgentProvider, h.AgentPipe,
 		h.KeyboardInteractive, h.ProxyKind, h.ProxyAddress, h.KeepAliveSeconds,
 		normalizeRouteMode(h.RouteMode), h.IsBastion, h.ForwardAgent, h.PTYJumpConfig,
-		h.ProxyCmdBin, proxyArgsJSON, termhighlight.NormalizeBindingScheme(h.HighlightScheme), h.ID,
+		h.ProxyCmdBin, proxyArgsJSON, termhighlight.NormalizeBindingScheme(h.HighlightScheme), h.RecordingDisabled, h.ID,
 	)
 	if err != nil {
 		return err

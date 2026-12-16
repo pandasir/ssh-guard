@@ -25,7 +25,7 @@ func boolToInt(b bool) int {
 func (s *Store) ListHighlightRules() ([]termhighlight.CustomRule, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
-		       bold, italic, underline, override_fg, priority, enabled
+		       bold, italic, underline, dim, override_fg, priority, enabled
 		FROM highlight_rules
 		ORDER BY priority DESC, id ASC
 	`)
@@ -37,10 +37,10 @@ func (s *Store) ListHighlightRules() ([]termhighlight.CustomRule, error) {
 	var out []termhighlight.CustomRule
 	for rows.Next() {
 		var r termhighlight.CustomRule
-		var ignoreCase, bold, italic, underline, overrideFG, enabled int
+		var ignoreCase, bold, italic, underline, dim, overrideFG, enabled int
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.Pattern, &r.MatchMode, &ignoreCase, &r.SchemeScope, &r.ColorSlot,
-			&bold, &italic, &underline, &overrideFG, &r.Priority, &enabled,
+			&bold, &italic, &underline, &dim, &overrideFG, &r.Priority, &enabled,
 		); err != nil {
 			return nil, err
 		}
@@ -48,6 +48,7 @@ func (s *Store) ListHighlightRules() ([]termhighlight.CustomRule, error) {
 		r.Bold = bold != 0
 		r.Italic = italic != 0
 		r.Underline = underline != 0
+		r.Dim = dim != 0
 		r.OverrideFG = overrideFG != 0
 		r.Enabled = enabled != 0
 		out = append(out, r)
@@ -66,10 +67,10 @@ func (s *Store) CreateHighlightRule(r termhighlight.CustomRule) (int64, error) {
 	res, err := s.db.Exec(`
 		INSERT INTO highlight_rules (
 			name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
-			bold, italic, underline, override_fg, priority, enabled
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			bold, italic, underline, dim, override_fg, priority, enabled
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, r.Name, r.Pattern, r.MatchMode, boolToInt(r.IgnoreCase), r.SchemeScope, r.ColorSlot,
-		boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.OverrideFG),
+		boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.Dim), boolToInt(r.OverrideFG),
 		r.Priority, boolToInt(r.Enabled))
 	if err != nil {
 		return 0, err
@@ -88,10 +89,10 @@ func (s *Store) UpdateHighlightRule(r termhighlight.CustomRule) error {
 	res, err := s.db.Exec(`
 		UPDATE highlight_rules
 		SET name = ?, pattern = ?, match_mode = ?, ignore_case = ?, scheme_scope = ?, color_slot = ?,
-		    bold = ?, italic = ?, underline = ?, override_fg = ?, priority = ?, enabled = ?
+		    bold = ?, italic = ?, underline = ?, dim = ?, override_fg = ?, priority = ?, enabled = ?
 		WHERE id = ?
 	`, r.Name, r.Pattern, r.MatchMode, boolToInt(r.IgnoreCase), r.SchemeScope, r.ColorSlot,
-		boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.OverrideFG),
+		boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.Dim), boolToInt(r.OverrideFG),
 		r.Priority, boolToInt(r.Enabled), r.ID)
 	if err != nil {
 		return err
@@ -142,10 +143,10 @@ func (s *Store) ReplaceHighlightRules(rules []termhighlight.CustomRule) error {
 		if _, err := tx.Exec(`
 			INSERT INTO highlight_rules (
 				name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
-				bold, italic, underline, override_fg, priority, enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				bold, italic, underline, dim, override_fg, priority, enabled
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, r.Name, r.Pattern, r.MatchMode, boolToInt(r.IgnoreCase), r.SchemeScope, r.ColorSlot,
-			boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.OverrideFG),
+			boolToInt(r.Bold), boolToInt(r.Italic), boolToInt(r.Underline), boolToInt(r.Dim), boolToInt(r.OverrideFG),
 			r.Priority, boolToInt(r.Enabled)); err != nil {
 			return err
 		}
@@ -212,10 +213,10 @@ func (s *Store) SetTagHighlightScheme(tagID int64, schemeID string) error {
 
 func scanHighlightRule(row interface{ Scan(...any) error }) (termhighlight.CustomRule, error) {
 	var r termhighlight.CustomRule
-	var ignoreCase, bold, italic, underline, overrideFG, enabled int
+	var ignoreCase, bold, italic, underline, dim, overrideFG, enabled int
 	err := row.Scan(
 		&r.ID, &r.Name, &r.Pattern, &r.MatchMode, &ignoreCase, &r.SchemeScope, &r.ColorSlot,
-		&bold, &italic, &underline, &overrideFG, &r.Priority, &enabled,
+		&bold, &italic, &underline, &dim, &overrideFG, &r.Priority, &enabled,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -227,6 +228,7 @@ func scanHighlightRule(row interface{ Scan(...any) error }) (termhighlight.Custo
 	r.Bold = bold != 0
 	r.Italic = italic != 0
 	r.Underline = underline != 0
+	r.Dim = dim != 0
 	r.OverrideFG = overrideFG != 0
 	r.Enabled = enabled != 0
 	return r, nil

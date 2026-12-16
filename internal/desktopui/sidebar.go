@@ -151,6 +151,9 @@ func buildHostTooltip(h store.Host, authLabel, routeSummary string, tagNames map
 	if h.GuardEnabled {
 		lines = append(lines, "命令守卫: 已开启")
 	}
+	if h.RecordingDisabled {
+		lines = append(lines, "会话录制: 已关闭")
+	}
 	if h.RoutePending {
 		lines = append(lines, "状态: 路由待配置")
 	} else if h.KnownHostFP != "" {

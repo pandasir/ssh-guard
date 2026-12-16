@@ -26,6 +26,7 @@ type hostFormState struct {
 	privateKey          string
 	passphrase          string
 	guardEnabled        bool
+	recordSession       bool
 	notes               string
 	groupID             int64
 	sshKeyID            int64
@@ -131,6 +132,7 @@ func (a *App) openAddHostModal() {
 	a.hostModal.port = "22"
 	a.hostModal.authType = store.AuthPrivateKey
 	a.hostModal.guardEnabled = true
+	a.hostModal.recordSession = true
 	a.hostModal.notes = ""
 	a.hostModal.groupID = 0
 	a.hostModal.sshKeyID = 0
@@ -169,6 +171,7 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.port = strconv.Itoa(h.Port)
 	a.hostModal.authType = h.AuthType
 	a.hostModal.guardEnabled = h.GuardEnabled
+	a.hostModal.recordSession = !h.RecordingDisabled
 	a.hostModal.notes = h.Notes
 	a.hostModal.groupID = h.GroupID
 	a.hostModal.sshKeyID = h.SSHKeyID
@@ -308,6 +311,7 @@ func (a *App) saveHostForm() {
 	}
 	h.Name, h.Username, h.Address, h.Port = name, username, address, port
 	h.GuardEnabled, h.Notes = f.guardEnabled, strings.TrimSpace(f.notes)
+	h.RecordingDisabled = !f.recordSession
 	h.HighlightScheme = termhighlight.NormalizeBindingScheme(f.highlightScheme)
 	h.GroupID, h.TagIDs = f.groupID, f.tagIDs
 	h.JumpIDs = f.jumpIDs
@@ -711,15 +715,17 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		}
 	})
 
-	// Compact single-row security & OTP toggles
+	// Compact single-row security, OTP and recording toggles
 	ui.Row(c).Padding(9, 12).Radius(8).Background(ui.RGBA(15, 23, 42, 0.42)).Border(1, colBorder).
-		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
+		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
 		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "高危命令守卫").
 			Tooltip("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界")
 		if f.authType == store.AuthPassword || f.authType == store.AuthPrivateKey || f.authType == store.AuthAgent {
 			ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, "允许 OTP 二次认证").
 				Tooltip("允许服务端在主认证后追加 Keyboard-Interactive / OTP 挑战")
 		}
+		ui.Checkbox(c.Key("host-record"), &f.recordSession, "录制会话").
+			Tooltip("在本机加密录制终端输出（不含输入内容）；关闭后该主机的新会话不生成录像，连接仍写入审计日志")
 	})
 }
 

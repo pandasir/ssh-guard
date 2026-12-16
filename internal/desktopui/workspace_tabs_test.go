@@ -540,3 +540,47 @@ func TestClosePanePreservesSurvivingTabZeroState(t *testing.T) {
 		t.Fatal("closing tab2 unexpectedly cancelled surviving tab0's SFTP follow task")
 	}
 }
+
+func TestSplitInactivePaneDimming(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	defer app.Shutdown()
+
+	p1 := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", host: store.Host{ID: 1, Name: "pane-1"}}
+	p2 := &SessionTab{id: 2, kind: tabKindSSH, status: "connected", host: store.Host{ID: 2, Name: "pane-2"}}
+	app.addWorkspaceTab(p1)
+
+	// Single-pane tab is never dimmed.
+	if app.isInactiveSplitPane(p1) {
+		t.Fatal("single-pane tab should not be dimmed")
+	}
+
+	// Split layout dims only non-focused panes.
+	group := p1.workspace
+	group.root = &terminalPaneLayout{
+		first:   &terminalPaneLayout{pane: p1},
+		second:  &terminalPaneLayout{pane: p2},
+		percent: 50,
+	}
+	p2.workspace = group
+	app.tabs = append(app.tabs, p2)
+	app.activatePane(p2)
+
+	if !app.isInactiveSplitPane(p1) {
+		t.Fatal("expected non-focused split pane p1 to be dimmed")
+	}
+	if app.isInactiveSplitPane(p2) {
+		t.Fatal("expected focused split pane p2 not to be dimmed")
+	}
+
+	// Switching focus reverses dimming immediately.
+	app.activatePane(p1)
+	if app.isInactiveSplitPane(p1) || !app.isInactiveSplitPane(p2) {
+		t.Fatal("expected dimming to follow active pane focus")
+	}
+
+	// Zooming disables inactive dimming.
+	group.zoomed = p1
+	if app.isInactiveSplitPane(p1) || app.isInactiveSplitPane(p2) {
+		t.Fatal("expected zoomed workspace not to dim panes")
+	}
+}

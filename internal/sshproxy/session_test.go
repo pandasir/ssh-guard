@@ -853,3 +853,35 @@ func TestGuardConfirmationCloseDoesNotBlockOnAudit(t *testing.T) {
 		t.Fatalf("closed session must not transmit held command, got %q", sent)
 	}
 }
+
+func TestPTYWindowChangePayloadAndResizePixels(t *testing.T) {
+	payload := ptyWindowChangePayload(132, 43, 18, 36)
+	var msg ptyWindowChangeMsg
+	if err := ssh.Unmarshal(payload, &msg); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if msg.Columns != 132 || msg.Rows != 43 || msg.WidthPx != 132*18 || msg.HeightPx != 43*36 {
+		t.Fatalf("unexpected window-change payload: %+v", msg)
+	}
+
+	// Zero cell dimensions keep pixel sizes at zero.
+	zeroPayload := ptyWindowChangePayload(80, 24, 0, 0)
+	var zeroMsg ptyWindowChangeMsg
+	if err := ssh.Unmarshal(zeroPayload, &zeroMsg); err != nil {
+		t.Fatalf("unmarshal zero payload: %v", err)
+	}
+	if zeroMsg.Columns != 80 || zeroMsg.Rows != 24 || zeroMsg.WidthPx != 0 || zeroMsg.HeightPx != 0 {
+		t.Fatalf("unexpected zero-cell window-change payload: %+v", zeroMsg)
+	}
+
+	// Closed session rejects ResizePixels with ErrClosedPipe.
+	closed := &LiveSession{done: make(chan struct{})}
+	close(closed.done)
+	if err := closed.ResizePixels(80, 24, 16, 32); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected ErrClosedPipe on closed session, got %v", err)
+	}
+	// Non-positive dimensions are a no-op.
+	if err := closed.ResizePixels(0, 24, 16, 32); err != nil {
+		t.Fatalf("expected nil for zero cols, got %v", err)
+	}
+}

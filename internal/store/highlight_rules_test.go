@@ -107,12 +107,12 @@ func TestHighlightRulesAndTagBindingsCRUD(t *testing.T) {
 
 	if err := s.ReplaceHighlightRules([]termhighlight.CustomRule{{
 		Name: "Imported", Pattern: "FATAL", MatchMode: termhighlight.MatchModeLiteral,
-		SchemeScope: termhighlight.SchemeAll, ColorSlot: termhighlight.SlotDanger, Enabled: true,
+		SchemeScope: termhighlight.SchemeAll, ColorSlot: termhighlight.SlotDanger, Dim: true, Enabled: true,
 	}}); err != nil {
 		t.Fatalf("ReplaceHighlightRules: %v", err)
 	}
 	rules, err = s.ListHighlightRules()
-	if err != nil || len(rules) != 1 || rules[0].Name != "Imported" {
+	if err != nil || len(rules) != 1 || rules[0].Name != "Imported" || !rules[0].Dim {
 		t.Fatalf("after ReplaceHighlightRules: %+v (err=%v)", rules, err)
 	}
 }
@@ -167,7 +167,7 @@ func TestVaultBackupRestoreHighlightState(t *testing.T) {
 
 	if _, err := src.CreateHighlightRule(termhighlight.CustomRule{
 		Name: "BGP Down", Pattern: "BGP.*DOWN", MatchMode: termhighlight.MatchModeRegex, IgnoreCase: true,
-		SchemeScope: termhighlight.SchemeNetwork, ColorSlot: termhighlight.SlotDanger, Bold: true, OverrideFG: true, Priority: 50, Enabled: true,
+		SchemeScope: termhighlight.SchemeNetwork, ColorSlot: termhighlight.SlotDanger, Bold: true, Dim: true, OverrideFG: true, Priority: 50, Enabled: true,
 	}); err != nil {
 		t.Fatalf("CreateHighlightRule: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestVaultBackupRestoreHighlightState(t *testing.T) {
 		t.Fatalf("restored tag bindings = %+v (err=%v)", tagMap, err)
 	}
 	rules, err := dst.ListHighlightRules()
-	if err != nil || len(rules) != 1 || rules[0].Name != "BGP Down" || !rules[0].OverrideFG || rules[0].Priority != 50 {
+	if err != nil || len(rules) != 1 || rules[0].Name != "BGP Down" || !rules[0].OverrideFG || !rules[0].Dim || rules[0].Priority != 50 {
 		t.Fatalf("restored highlight rules = %+v (err=%v)", rules, err)
 	}
 }

@@ -157,6 +157,7 @@ type LiveSession struct {
 
 	recorder           *CastRecorder
 	recordingActive    atomic.Bool
+	recordingPaused    atomic.Bool
 	guardActive        atomic.Bool
 	ptyJumpMode        bool
 	ptyManualTakeover  atomic.Bool
@@ -406,7 +407,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 						osc = terminalOSC{}
 					}
 				}
-				if ls.recorder != nil && ls.recordingActive.Load() {
+				if ls.recordingLive() {
 					ls.recorder.RecordOutput(slice)
 				}
 				if _, werr := ls.out.Write(slice); werr != nil {
@@ -541,6 +542,46 @@ func (s *LiveSession) Read(p []byte) (int, error) {
 // IsPTYJump reports whether this session uses interactive PTY bastion routing.
 func (s *LiveSession) IsPTYJump() bool {
 	return s.ptyJumpMode
+}
+
+// recordingLive reports whether PTY output should currently reach the recorder.
+// The recorder exists for the whole session; pausing only stops capture so the
+// recording stays one continuous file.
+func (s *LiveSession) recordingLive() bool {
+	return s != nil && s.recorder != nil && s.recordingActive.Load() && !s.recordingPaused.Load()
+}
+
+// RecordingAvailable reports whether this session has a recorder that can be
+// paused. PTY bastion sessions become available once auto-login completes.
+func (s *LiveSession) RecordingAvailable() bool {
+	return s != nil && s.recorder != nil && s.recordingActive.Load()
+}
+
+// RecordingPaused reports whether output capture is currently paused.
+func (s *LiveSession) RecordingPaused() bool {
+	return s != nil && s.recordingPaused.Load()
+}
+
+// SetRecordingPaused pauses or resumes output capture for this session and
+// audits the transition. It returns false when the session has no active
+// recorder, so callers can keep the control disabled.
+func (s *LiveSession) SetRecordingPaused(paused bool) bool {
+	if !s.RecordingAvailable() {
+		return false
+	}
+	if s.recordingPaused.Swap(paused) == paused {
+		return true
+	}
+	if s.store != nil && s.host != nil {
+		event, detail := "RECORDING_RESUME", "已恢复会话录制"
+		severity := "INFO"
+		if paused {
+			event, detail, severity = "RECORDING_PAUSE", "已暂停会话录制", "WARN"
+		}
+		s.store.AddAuditLog(s.host.ID, s.host.Name, event, severity, s.clientIP,
+			fmt.Sprintf("%s (session=%s)", detail, s.sessionID))
+	}
+	return true
 }
 
 func (s *LiveSession) feedPTYTappedOutput(slice []byte) {
@@ -679,7 +720,7 @@ func (s *LiveSession) reportBlockedCommand(rule, command string) {
 			fmt.Sprintf("已拦截高危命令 [%s]: %s", rule, command))
 	}
 	banner := []byte(fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", rule, command))
-	if s.recorder != nil && s.recordingActive.Load() {
+	if s.recordingLive() {
 		s.recorder.RecordOutput(banner)
 	}
 	_, _ = s.out.Write(banner)
@@ -833,8 +874,35 @@ func (s *LiveSession) ResolveGuardConfirmation(id string, allow bool) (result er
 	return writeErr
 }
 
+type ptyWindowChangeMsg struct {
+	Columns  uint32
+	Rows     uint32
+	WidthPx  uint32
+	HeightPx uint32
+}
+
+func ptyWindowChangePayload(cols, rows, cellWidth, cellHeight int) []byte {
+	var widthPx, heightPx uint32
+	if cellWidth > 0 && cellHeight > 0 {
+		widthPx = uint32(cols * cellWidth)
+		heightPx = uint32(rows * cellHeight)
+	}
+	return ssh.Marshal(ptyWindowChangeMsg{
+		Columns:  uint32(cols),
+		Rows:     uint32(rows),
+		WidthPx:  widthPx,
+		HeightPx: heightPx,
+	})
+}
+
 // Resize forwards PTY dimension updates to the remote SSH session.
 func (s *LiveSession) Resize(cols, rows int) error {
+	return s.ResizePixels(cols, rows, 0, 0)
+}
+
+// ResizePixels forwards PTY character and pixel dimension updates to the remote
+// SSH session via RFC 4254 window-change requests.
+func (s *LiveSession) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
 	}
@@ -842,6 +910,10 @@ func (s *LiveSession) Resize(cols, rows int) error {
 	case <-s.done:
 		return io.ErrClosedPipe
 	default:
+	}
+	if cellWidth > 0 && cellHeight > 0 {
+		_, err := s.session.SendRequest("window-change", false, ptyWindowChangePayload(cols, rows, cellWidth, cellHeight))
+		return err
 	}
 	return s.session.WindowChange(rows, cols)
 }

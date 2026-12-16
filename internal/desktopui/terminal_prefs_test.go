@@ -28,23 +28,32 @@ func TestTerminalPreferences(t *testing.T) {
 	}
 	if app.termPrefs.CopyOnSelect || app.termPrefs.RightClick != "menu" || app.termPrefs.ColorScheme != "default" ||
 		app.termPrefs.CursorStyle != "block" || app.termPrefs.ScrollbackKB != 256 || !app.termPrefs.NotifyLongCmd ||
-		app.termPrefs.LineHeight != 1.0 {
+		app.termPrefs.LineHeight != 1.0 || app.termPrefs.MinimumContrast != 1.0 || app.termPrefs.FontThicken || !app.termPrefs.FontLigatures {
 		t.Fatalf("unexpected defaults from legacy JSON: %+v", app.termPrefs)
+	}
+	if app.terminalMinimumContrast() != 0 {
+		t.Fatalf("expected 0 minimum contrast when off, got %v", app.terminalMinimumContrast())
 	}
 
 	// Out-of-range values clamp safely and persist round-trip.
 	app.termPrefs = normalizeTerminalPreferences(terminalPreferences{
-		CopyOnSelect:  true,
-		RightClick:    "copy_or_paste",
-		ColorScheme:   "catppuccin-mocha",
-		FontFamily:    "JetBrains Mono",
-		LineHeight:    1.9, // clamps to 1.5
-		CursorStyle:   "bar",
-		ScrollbackKB:  1024,
-		NotifyLongCmd: false,
+		CopyOnSelect:    true,
+		RightClick:      "copy_or_paste",
+		ColorScheme:     "catppuccin-mocha",
+		FontFamily:      "JetBrains Mono",
+		LineHeight:      1.9, // clamps to 1.5
+		MinimumContrast: 4.5,
+		FontThicken:     true,
+		FontLigatures:   false,
+		CursorStyle:     "bar",
+		ScrollbackKB:    1024,
+		NotifyLongCmd:   false,
 	})
 	if app.termPrefs.LineHeight != 1.5 {
 		t.Fatalf("expected clamped line height 1.5, got %v", app.termPrefs.LineHeight)
+	}
+	if bad := normalizeTerminalPreferences(terminalPreferences{MinimumContrast: 9.9}); bad.MinimumContrast != 1.0 {
+		t.Fatalf("expected invalid minimum contrast to normalize to 1.0, got %v", bad.MinimumContrast)
 	}
 	app.saveUIPrefs()
 
@@ -57,9 +66,13 @@ func TestTerminalPreferences(t *testing.T) {
 
 	if !app2.termPrefs.CopyOnSelect || app2.termPrefs.RightClick != "copy_or_paste" ||
 		app2.termPrefs.ColorScheme != "catppuccin-mocha" || app2.termPrefs.FontFamily != "JetBrains Mono" ||
-		app2.termPrefs.LineHeight != 1.5 || app2.termPrefs.CursorStyle != "bar" ||
+		app2.termPrefs.LineHeight != 1.5 || app2.termPrefs.MinimumContrast != 4.5 || !app2.termPrefs.FontThicken ||
+		app2.termPrefs.FontLigatures || app2.termPrefs.CursorStyle != "bar" ||
 		app2.termPrefs.ScrollbackKB != 1024 || app2.termPrefs.NotifyLongCmd {
 		t.Fatalf("round-trip mismatch: %+v", app2.termPrefs)
+	}
+	if app2.terminalMinimumContrast() != 4.5 {
+		t.Fatalf("expected terminalMinimumContrast 4.5, got %v", app2.terminalMinimumContrast())
 	}
 	if got := app2.effectiveScrollbackBytes(); got != 1024*1024 {
 		t.Fatalf("expected effectiveScrollbackBytes 1MiB, got %d", got)
@@ -74,7 +87,8 @@ func TestTerminalPreferences(t *testing.T) {
 		t.Fatalf("expected CursorBar")
 	}
 	font := app2.terminalFont()
-	if font.Family != "JetBrains Mono" || font.Size != 16 || font.LineHeight != 1.5 {
+	if font.Family != "JetBrains Mono" || font.Size != 16 || font.LineHeight != 1.5 || !font.Thicken ||
+		len(font.Features) != 2 || font.Features[0] != "-calt" || font.Features[1] != "-liga" {
 		t.Fatalf("unexpected terminalFont: %+v", font)
 	}
 }
@@ -118,13 +132,17 @@ func TestTerminalPrefsModal(t *testing.T) {
 	// Valid save updates preferences, persists, and closes modal.
 	app.termPrefsModal.lineHeight = "1.2"
 	app.termPrefsModal.colorScheme = "solarized-dark"
+	app.termPrefsModal.minimumContrast = 3.0
+	app.termPrefsModal.fontThicken = true
+	app.termPrefsModal.fontLigatures = false
 	app.termPrefsModal.scrollbackKB = 2048
 	app.termPrefsModal.copyOnSelect = true
 	app.saveTerminalPrefsModal(app.termPrefsModal)
 	if app.termPrefsModal != nil {
 		t.Fatalf("expected modal closed after valid save")
 	}
-	if app.termPrefs.ColorScheme != "solarized-dark" || app.termPrefs.ScrollbackKB != 2048 || !app.termPrefs.CopyOnSelect {
+	if app.termPrefs.ColorScheme != "solarized-dark" || app.termPrefs.ScrollbackKB != 2048 || !app.termPrefs.CopyOnSelect ||
+		app.termPrefs.MinimumContrast != 3.0 || !app.termPrefs.FontThicken || app.termPrefs.FontLigatures {
 		t.Fatalf("expected saved prefs, got %+v", app.termPrefs)
 	}
 
@@ -134,4 +152,30 @@ func TestTerminalPrefsModal(t *testing.T) {
 	if app.termPrefsModal != nil {
 		t.Fatalf("expected terminal prefs modal cleared on vault lock")
 	}
+}
+
+func TestTabConnResizePixels(t *testing.T) {
+	tc := newTabConn(nil)
+	defer tc.Close()
+
+	if err := tc.ResizePixels(132, 43, 18, 36); err != nil {
+		t.Fatalf("ResizePixels: %v", err)
+	}
+	cols, rows, cellW, cellH := tc.PixelSize()
+	if cols != 132 || rows != 43 || cellW != 18 || cellH != 36 {
+		t.Fatalf("unexpected PixelSize: %d %d %d %d", cols, rows, cellW, cellH)
+	}
+	// Plain Resize preserves previously recorded cell pixel dimensions.
+	if err := tc.Resize(100, 30); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	cols, rows, cellW, cellH = tc.PixelSize()
+	if cols != 100 || rows != 30 || cellW != 18 || cellH != 36 {
+		t.Fatalf("expected preserved cell pixels after Resize, got %d %d %d %d", cols, rows, cellW, cellH)
+	}
+	// Verify TabConn satisfies mygo's optional pixel-resize interface.
+	type pixelResizer interface {
+		ResizePixels(cols, rows, cellWidth, cellHeight int) error
+	}
+	var _ pixelResizer = tc
 }

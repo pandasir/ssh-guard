@@ -62,6 +62,9 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 		if host.RouteMode != RouteTCPJump || host.IsBastion || host.ForwardAgent {
 			t.Fatalf("legacy host bastion defaults unexpected: mode=%q bastion=%v fwd=%v", host.RouteMode, host.IsBastion, host.ForwardAgent)
 		}
+		if host.RecordingDisabled {
+			t.Fatal("legacy hosts must keep recording enabled after migration")
+		}
 		key, err := st.GetKnownHost(host.ID)
 		if err != nil || key.Address != host.Address || key.Port != host.Port || key.Fingerprint != "SHA256:legacy" {
 			t.Fatalf("legacy key wasn't bound to the saved endpoint: %+v, %v", key, err)
@@ -338,4 +341,82 @@ func TestBastionRouteFieldsBackupRestoreAndRotate(t *testing.T) {
 		t.Fatalf("decrypt rotated pty totp failed: %q err=%v", rotTOTP, err)
 	}
 	crypto.Zeroize(rotTOTP)
+}
+
+func TestHostRecordingOptOutPersistsAndSurvivesBackup(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	vault := crypto.NewVault()
+	const oldMaster = "recording-old-master-1"
+	const newMaster = "recording-new-master-2"
+	const backupPass = "recording-backup-pass-3"
+	meta, err := vault.Setup(oldMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveVaultMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+	sec, err := vault.EncryptSecret([]byte("host-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostID, err := st.CreateHost(&Host{
+		Name:              "quiet-host",
+		Address:           "10.0.0.9",
+		Port:              22,
+		Username:          "ops",
+		AuthType:          AuthPassword,
+		EncSecretDEK:      sec.EncDEK,
+		EncSecretData:     sec.EncSecret,
+		GuardEnabled:      true,
+		RecordingDisabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateHost: %v", err)
+	}
+	got, err := st.GetHost(hostID)
+	if err != nil || !got.RecordingDisabled {
+		t.Fatalf("recording opt-out not stored: %+v err=%v", got, err)
+	}
+
+	got.RecordingDisabled = false
+	if err := st.UpdateHost(got); err != nil {
+		t.Fatalf("UpdateHost: %v", err)
+	}
+	got, err = st.GetHost(hostID)
+	if err != nil || got.RecordingDisabled {
+		t.Fatalf("recording opt-out not cleared: %+v err=%v", got, err)
+	}
+	got.RecordingDisabled = true
+	if err := st.UpdateHost(got); err != nil {
+		t.Fatal(err)
+	}
+
+	backupPath := filepath.Join(dir, "recording.sgbak")
+	if err := st.ExportVault(ctx, vault, backupPass, backupPath); err != nil {
+		t.Fatalf("ExportVault: %v", err)
+	}
+	restored, err := Open(filepath.Join(dir, "restored.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if err := restored.RestoreVault(ctx, backupPath, backupPass, newMaster); err != nil {
+		t.Fatalf("RestoreVault: %v", err)
+	}
+	restoredHost, err := restored.GetHost(hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restoredHost.RecordingDisabled {
+		t.Fatalf("recording opt-out lost in backup restore: %+v", restoredHost)
+	}
 }

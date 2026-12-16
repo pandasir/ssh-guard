@@ -1,9 +1,9 @@
 diff --git a/plugins/terminal/highlight.go b/plugins/terminal/highlight.go
 new file mode 100644
-index 0000000..82fdb18
+index 0000000..7442c3d
 --- /dev/null
 +++ b/plugins/terminal/highlight.go
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,344 @@
 +package terminal
 +
 +import (
@@ -23,6 +23,7 @@ index 0000000..82fdb18
 +	Underline  bool
 +	OverrideFG bool
 +	OverrideBG bool
++	Dim        bool
 +}
 +
 +// HighlightSpan is a half-open column range [StartCol, EndCol) to style on a row.
@@ -85,6 +86,7 @@ index 0000000..82fdb18
 +				Underline:  flags&4 != 0,
 +				OverrideFG: flags&8 != 0,
 +				OverrideBG: flags&16 != 0,
++				Dim:        flags&32 != 0,
 +			},
 +		})
 +	})
@@ -119,22 +121,20 @@ index 0000000..82fdb18
 +	t.redraw()
 +}
 +
-+func (v *view) prepareRowHighlight(cells []vt.Cell, cols int, hl RowHighlighter) bool {
-+	if hl == nil {
-+		return false
-+	}
-+	n := min(len(cells), cols)
-+	for n > 0 && cells[n-1] == (vt.Cell{}) {
-+		n--
-+	}
-+	if n == 0 {
-+		return false
-+	}
++const maxLogicalHighlightBytes = 2048
 +
-+	text := v.hlText[:0]
-+	colOfByte := v.hlColOfByte[:0]
++func encodeRowHighlightText(cells []vt.Cell, cols, colOffset int, trimTrailing bool, text []byte, colOfByte []int) ([]byte, []int) {
++	n := min(len(cells), cols)
++	if trimTrailing {
++		for n > 0 && cells[n-1] == (vt.Cell{}) {
++			n--
++		}
++	}
 +	var enc [utf8.UTFMax]byte
 +	for x := 0; x < n; x++ {
++		if len(text) >= maxLogicalHighlightBytes {
++			break
++		}
 +		c := cells[x]
 +		if c.Wide == vt.SpacerTail || c.Wide == vt.SpacerHead {
 +			continue
@@ -144,22 +144,134 @@ index 0000000..82fdb18
 +			cp = ' '
 +		}
 +		sz := utf8.EncodeRune(enc[:], cp)
++		if len(text)+sz > maxLogicalHighlightBytes {
++			break
++		}
 +		text = append(text, enc[:sz]...)
++		logicalCol := colOffset + x
 +		for range sz {
-+			colOfByte = append(colOfByte, x)
++			colOfByte = append(colOfByte, logicalCol)
++		}
++	}
++	return text, colOfByte
++}
++
++// prepareViewportHighlights pre-scans consecutive soft-wrapped viewport rows as
++// a single logical line so tokens spanning soft wrap boundaries highlight
++// continuously. Non-wrapped single rows are left untouched for the fast path.
++func (v *view) prepareViewportHighlights(rs *vt.RenderState, cols, rows int) {
++	if cap(v.hlRowGroup) < rows {
++		v.hlRowGroup = make([]bool, rows)
++	}
++	v.hlRowGroup = v.hlRowGroup[:rows]
++	clear(v.hlRowGroup)
++
++	if cap(v.hlRowSpans) < rows {
++		v.hlRowSpans = make([][]HighlightSpan, rows)
++	}
++	v.hlRowSpans = v.hlRowSpans[:rows]
++
++	if v.hl == nil || cols <= 0 || rows <= 0 {
++		return
++	}
++
++	groupStart := -1
++	text := v.hlText[:0]
++	colOfByte := v.hlColOfByte[:0]
++
++	flushGroup := func(groupEnd int) {
++		for r := groupStart; r <= groupEnd; r++ {
++			v.hlRowGroup[r] = true
++			v.hlRowSpans[r] = v.hlRowSpans[r][:0]
++		}
++		if len(text) > 0 {
++			v.hlSpans = v.hl.HighlightRow(string(text), colOfByte, v.hlSpans[:0])
++			for _, sp := range v.hlSpans {
++				if sp.StartCol >= sp.EndCol || sp.EndCol <= 0 {
++					continue
++				}
++				start := max(sp.StartCol, 0)
++				end := sp.EndCol
++				firstOff := start / cols
++				lastOff := (end - 1) / cols
++				for off := firstOff; off <= lastOff; off++ {
++					r := groupStart + off
++					if r < groupStart || r > groupEnd {
++						continue
++					}
++					rsCol := max(0, start-off*cols)
++					reCol := min(cols, end-off*cols)
++					if rsCol < reCol {
++						v.hlRowSpans[r] = append(v.hlRowSpans[r], HighlightSpan{
++							StartCol: rsCol,
++							EndCol:   reCol,
++							Style:    sp.Style,
++						})
++					}
++				}
++			}
++		}
++		groupStart = -1
++		text = text[:0]
++		colOfByte = colOfByte[:0]
++	}
++
++	y := 0
++	for rs.Rows(); y < rows && rs.NextRow(); y++ {
++		wrapped := rs.RowWrapped()
++		if !wrapped && groupStart < 0 {
++			continue
++		}
++		if groupStart < 0 {
++			groupStart = y
++			text = text[:0]
++			colOfByte = colOfByte[:0]
++		}
++		cells := rs.RowCells()
++		text, colOfByte = encodeRowHighlightText(cells, cols, (y-groupStart)*cols, !wrapped, text, colOfByte)
++		if !wrapped || y == rows-1 {
++			flushGroup(y)
 +		}
 +	}
 +	v.hlText = text
 +	v.hlColOfByte = colOfByte
-+	if len(text) == 0 {
++}
++
++func appendHighlightSpansKey(key []byte, spans []HighlightSpan) []byte {
++	key = append(key, 0xfe, byte(len(spans)>>8), byte(len(spans)))
++	for _, sp := range spans {
++		var flags byte
++		if sp.Style.Bold {
++			flags |= 1
++		}
++		if sp.Style.Italic {
++			flags |= 2
++		}
++		if sp.Style.Underline {
++			flags |= 4
++		}
++		if sp.Style.OverrideFG {
++			flags |= 8
++		}
++		if sp.Style.OverrideBG {
++			flags |= 16
++		}
++		if sp.Style.Dim {
++			flags |= 32
++		}
++		key = append(key,
++			byte(sp.StartCol>>8), byte(sp.StartCol),
++			byte(sp.EndCol>>8), byte(sp.EndCol),
++			sp.Style.ColorSlot, sp.Style.BgSlot, flags,
++		)
++	}
++	return key
++}
++
++func (v *view) applyRowHighlightSpans(cols int, spans []HighlightSpan) bool {
++	if len(spans) == 0 {
 +		return false
 +	}
-+
-+	v.hlSpans = hl.HighlightRow(string(text), colOfByte, v.hlSpans[:0])
-+	if len(v.hlSpans) == 0 {
-+		return false
-+	}
-+
 +	if cap(v.hlCells) < cols {
 +		v.hlCells = make([]HighlightStyle, cols)
 +		v.hlHas = make([]bool, cols)
@@ -169,7 +281,7 @@ index 0000000..82fdb18
 +	clear(v.hlHas)
 +
 +	applied := false
-+	for _, sp := range v.hlSpans {
++	for _, sp := range spans {
 +		s := max(sp.StartCol, 0)
 +		e := min(sp.EndCol, cols)
 +		if s >= e {
@@ -182,6 +294,24 @@ index 0000000..82fdb18
 +		}
 +	}
 +	return applied
++}
++
++func (v *view) prepareRowHighlight(cells []vt.Cell, cols int, hl RowHighlighter, rowIdx int) bool {
++	if hl == nil {
++		return false
++	}
++	if rowIdx >= 0 && rowIdx < len(v.hlRowGroup) && v.hlRowGroup[rowIdx] {
++		return v.applyRowHighlightSpans(cols, v.hlRowSpans[rowIdx])
++	}
++	text, colOfByte := encodeRowHighlightText(cells, cols, 0, true, v.hlText[:0], v.hlColOfByte[:0])
++	v.hlText = text
++	v.hlColOfByte = colOfByte
++	if len(text) == 0 {
++		return false
++	}
++
++	v.hlSpans = hl.HighlightRow(string(text), colOfByte, v.hlSpans[:0])
++	return v.applyRowHighlightSpans(cols, v.hlSpans)
 +}
 +
 +func applyHighlight(st resolved, hl HighlightStyle, pal *[256]vt.RGB, contrast float32) resolved {
@@ -204,6 +334,9 @@ index 0000000..82fdb18
 +	if (fgChanged || bgChanged) && contrast > 1 {
 +		st.fg = contrasted(st.fg, st.bg, contrast)
 +	}
++	if hl.Dim {
++		st.fg, st.shapeFg = st.fg.Alpha(0.55), st.shapeFg.Alpha(0.55)
++	}
 +	if hl.Bold {
 +		st.variant |= 1
 +	}
@@ -217,10 +350,10 @@ index 0000000..82fdb18
 +}
 diff --git a/plugins/terminal/highlight_test.go b/plugins/terminal/highlight_test.go
 new file mode 100644
-index 0000000..ad6039a
+index 0000000..714e1e9
 --- /dev/null
 +++ b/plugins/terminal/highlight_test.go
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,250 @@
 +package terminal
 +
 +import (
@@ -382,8 +515,97 @@ index 0000000..ad6039a
 +		t.Fatalf("alt screen with AllowAltScreen=true: got %v (ok=%v), want red %v", got, ok, palRed)
 +	}
 +}
++
++func TestSSHGuardHighlightSoftWrapAndHardBreak(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe(), Scrollback: 64 * 1024})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++
++	// Narrow viewport so a single long token soft-wraps across row 0 and row 1.
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 220, 160)
++	tester.Frame()
++	cols := term.v.cols
++	if cols < 10 {
++		t.Fatalf("unexpected narrow cols=%d", cols)
++	}
++
++	prefixLen := cols - 4
++	token := "WRAPTOKEN1234"
++	line := strings.Repeat("a", prefixLen) + token + " ok\r\n"
++	// Rows 2-3: same token split by a hard newline must NOT match.
++	hardSplit := strings.Repeat("b", prefixLen) + "WRAP" + "\r\n" + "TOKEN1234\r\n"
++	term.Feed([]byte(line + hardSplit))
++	tester.Frame()
++
++	hl := &testRowHighlighter{
++		needle: token,
++		style:  HighlightStyle{ColorSlot: 2},
++	}
++	hl.version.Store(1)
++	term.SetHighlighter(hl)
++	tester.Frame()
++
++	defFG := color(term.v.colors.Foreground)
++	palRed := color(term.v.colors.Palette[1])
++
++	// Row 0 tail (last 4 cols) and Row 1 head (first 9 cols) both belong to WRAPTOKEN1234.
++	if got, ok := runColorAtCol(&term.v.lines[0], int16(prefixLen)); !ok || got != palRed {
++		t.Fatalf("wrapped row 0 start of token: got %v (ok=%v), want red %v", got, ok, palRed)
++	}
++	if got, ok := runColorAtCol(&term.v.lines[1], 0); !ok || got != palRed {
++		t.Fatalf("wrapped row 1 continuation col 0: got %v (ok=%v), want red %v", got, ok, palRed)
++	}
++	if got, ok := runColorAtCol(&term.v.lines[1], int16(len(token)-4+1)); !ok || got != defFG {
++		t.Fatalf("wrapped row 1 after token: got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++
++	// Hard-newline split across rows 2 and 3 must NOT highlight.
++	if got, ok := runColorAtCol(&term.v.lines[2], int16(prefixLen)); !ok || got != defFG {
++		t.Fatalf("hard-break row 2 col %d: got %v (ok=%v), want default %v", prefixLen, got, ok, defFG)
++	}
++	if got, ok := runColorAtCol(&term.v.lines[3], 0); !ok || got != defFG {
++		t.Fatalf("hard-break row 3 col 0: got %v (ok=%v), want default %v", got, ok, defFG)
++	}
++}
++
++func TestSSHGuardHighlightDimStyle(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe(), Scrollback: 64 * 1024})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++
++	tester := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 600, 160)
++	tester.Frame()
++
++	term.Feed([]byte("DEBUG ready\r\n"))
++	tester.Frame()
++
++	// Test through SetHighlightFunc bit 32 (Dim) + muted slot 9 (ANSI index 8).
++	var ver atomic.Uint64
++	ver.Store(1)
++	term.SetHighlightFunc(
++		func() uint64 { return ver.Load() },
++		func() bool { return false },
++		func(text string, colOfByte []int, emit func(startCol, endCol int, colorSlot, bgSlot, flags uint8)) {
++			if idx := strings.Index(text, "DEBUG"); idx >= 0 {
++				emit(colOfByte[idx], colOfByte[idx]+5, 9, 0, 32)
++			}
++		},
++	)
++	tester.Frame()
++
++	want := color(term.v.colors.Palette[8]).Alpha(0.55)
++	if got, ok := runColorAtCol(&term.v.lines[0], 0); !ok || got != want {
++		t.Fatalf("dimmed token col 0: got %v (ok=%v), want %v", got, ok, want)
++	}
++}
 diff --git a/plugins/terminal/paint.go b/plugins/terminal/paint.go
-index b7a629d..cd69770 100644
+index b7a629d..e2d5991 100644
 --- a/plugins/terminal/paint.go
 +++ b/plugins/terminal/paint.go
 @@ -148,8 +148,14 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
@@ -427,7 +649,42 @@ index b7a629d..cd69770 100644
  	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
  	v.updateRows(rs, prev, all, cols, rows)
  	rs.Clean()
-@@ -317,6 +333,7 @@ func bit(b bool) byte {
+@@ -201,24 +217,31 @@ func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, r
+ 		*line, prev[j] = prev[j], *line
+ 		v.taken[j] = true
+ 	}
++	v.prepareViewportHighlights(rs, cols, rows)
+ 	y := 0
+ 	for rs.Rows(); y < rows && rs.NextRow(); y++ {
+ 		line := &next[y]
++		inWrappedHL := y < len(v.hlRowGroup) && v.hlRowGroup[y]
+ 		// A row the render state left as it was keeps its place, unless a
+ 		// row above showing the same took it: that row's slot then holds
+-		// one from an older frame.
+-		if !all && prev[y].ok && !v.taken[y] && !rs.RowDirty() {
++		// one from an older frame. Wrapped rows with active highlighting skip
++		// this shortcut so edits on an earlier wrapped row can update spans
++		// on continuation rows via the rowKey cache check below.
++		if !all && !inWrappedHL && prev[y].ok && !v.taken[y] && !rs.RowDirty() {
+ 			take(line, y)
+ 			continue
+ 		}
+ 		cells := rs.RowCells()
+ 		v.key = v.rowKey(v.key[:0], rs, cells, cols)
++		if inWrappedHL {
++			v.key = appendHighlightSpansKey(v.key, v.hlRowSpans[y])
++		}
+ 		h := maphash.Bytes(rowSeed, v.key)
+ 		if j := v.sameRow(prev, y, h, v.key); j >= 0 {
+ 			take(line, j)
+ 			continue
+ 		}
+-		v.buildRow(line, rs, cells, cols)
++		v.buildRow(line, rs, cells, cols, y)
+ 		line.key, line.hash = append(line.key[:0], v.key...), h
+ 	}
+ 	for ; y < rows; y++ {
+@@ -317,6 +340,7 @@ func bit(b bool) byte {
  type resolved struct {
  	fg, bg, ul       ui.Color
  	shapeFg          ui.Color // fg without the minimum contrast (noMinContrast)
@@ -435,7 +692,7 @@ index b7a629d..cd69770 100644
  	hasBg, hasUl     bool
  	variant          int // 1 bold, 2 italic
  	inverse          bool
-@@ -337,7 +354,7 @@ func (v *view) resolve(s vt.Style) resolved {
+@@ -337,7 +361,7 @@ func (v *view) resolve(s vt.Style) resolved {
  		return color(def), false
  	}
  	var r resolved
@@ -444,15 +701,24 @@ index b7a629d..cd69770 100644
  	r.bg, r.hasBg = col(s.BG, v.colors.Background)
  	r.ul, r.hasUl = col(s.UnderlineColor, v.colors.Foreground)
  	if s.Inverse {
-@@ -450,6 +467,7 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
+@@ -413,7 +437,7 @@ func contrast(a, b float32) float32 {
+ 
+ // buildRow makes the cache of the render state's current row, whose
+ // cells RowCells returned.
+-func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
++func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols, rowIdx int) {
+ 	line.clear()
+ 	line.ok, line.filled = true, true
+ 	line.selA, line.selB, line.sel = rs.RowSelection()
+@@ -450,6 +474,7 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
  		v.shapeRun(line, run.text, run.cols, run.widths, run.fg, run.variant)
  		run.text, run.cols, run.widths = run.text[:0], run.cols[:0], run.widths[:0]
  	}
-+	hasHL := v.prepareRowHighlight(cells, cols, v.hl)
++	hasHL := v.prepareRowHighlight(cells, cols, v.hl, rowIdx)
  	var buf []rune
  	for x := 0; x < len(cells) && x < cols; x++ {
  		c := cells[x]
-@@ -469,6 +487,9 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
+@@ -469,6 +494,9 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
  			}
  			st.bg, st.hasBg = color(bg), true
  		}
@@ -986,10 +1252,10 @@ index 2153893..9f55b82 100644
  	// program starts, from launch, its options.
  	src    io.ReadWriteCloser
 diff --git a/plugins/terminal/view.go b/plugins/terminal/view.go
-index 967e1a7..fef228a 100644
+index 967e1a7..2fd853e 100644
 --- a/plugins/terminal/view.go
 +++ b/plugins/terminal/view.go
-@@ -171,6 +171,14 @@ type view struct {
+@@ -171,6 +171,16 @@ type view struct {
  	scrollbar vt.Scrollbar
  	lines     []rowCache
  	shaped    lru
@@ -1001,6 +1267,8 @@ index 967e1a7..fef228a 100644
 +	hlSpans     []HighlightSpan
 +	hlCells     []HighlightStyle
 +	hlHas       []bool
++	hlRowGroup  []bool
++	hlRowSpans  [][]HighlightSpan
  	// spare holds the rows of the frame before, whose slices the next
  	// frame's rows take (updateRows); taken marks the rows of the last
  	// frame the next has taken, and key, keyStyles and graphemes hold a

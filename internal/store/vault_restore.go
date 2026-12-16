@@ -282,10 +282,10 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO highlight_rules (
 				id, name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
-				bold, italic, underline, override_fg, priority, enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				bold, italic, underline, dim, override_fg, priority, enabled
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, rule.ID, rule.Name, rule.Pattern, rule.MatchMode, boolToInt(rule.IgnoreCase), rule.SchemeScope, rule.ColorSlot,
-			boolToInt(rule.Bold), boolToInt(rule.Italic), boolToInt(rule.Underline), boolToInt(rule.OverrideFG),
+			boolToInt(rule.Bold), boolToInt(rule.Italic), boolToInt(rule.Underline), boolToInt(rule.Dim), boolToInt(rule.OverrideFG),
 			rule.Priority, boolToInt(rule.Enabled))
 		return err
 	default:

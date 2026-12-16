@@ -51,6 +51,7 @@ const (
 	menuIDVaultRotate       = "security.rotate_vault"
 	menuIDSSHKeys           = "security.ssh_keys"
 	menuIDGuardRules        = "security.guard_rules"
+	menuIDRecordToggle      = "security.record_toggle"
 	menuIDRecordings        = "security.recordings"
 	menuIDAuditLogs         = "security.audit_logs"
 	menuIDHelpAbout         = "help.about"
@@ -82,6 +83,8 @@ type menuState struct {
 	canResetZoom    bool
 	canHighlight    bool
 	highlightScheme string
+	canRecord       bool
+	recordingOn     bool
 }
 
 func isDarwinGOOS(goos string) bool {
@@ -564,6 +567,18 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(func() { a.openGuardRules() }) },
 		},
 		{
+			ID:    menuIDRecordToggle,
+			Label: "录制当前会话",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() {
+					if !a.unlocked {
+						return
+					}
+					a.toggleActiveRecording()
+				})
+			},
+		},
+		{
 			ID:          menuIDRecordings,
 			Label:       "会话录像列表…",
 			Accelerator: menuShortcut(goos, "Cmd+Shift+R", "Ctrl+Alt+R"),
@@ -669,6 +684,12 @@ func (a *App) computeMenuState() menuState {
 	hasTabs := unlocked && len(a.tabs) > 0
 	blocking := a.hasBlockingModal(active)
 	canReconnect := unlocked && !blocking && active != nil && !active.closing && (active.status == "idle" || active.status == "error")
+	canRecord, recordingOn := false, false
+	if unlocked && !blocking {
+		if live := a.activeRecordingSession(); live != nil {
+			canRecord, recordingOn = true, !live.RecordingPaused()
+		}
+	}
 	fontSize := a.terminalFontSize()
 
 	return menuState{
@@ -693,6 +714,8 @@ func (a *App) computeMenuState() menuState {
 		canResetZoom:    unlocked && fontSize != DefaultTerminalFontSize,
 		canHighlight:    hasTabs && !blocking,
 		highlightScheme: a.resolveTabHighlightScheme(active),
+		canRecord:       canRecord,
+		recordingOn:     recordingOn,
 	}
 }
 
@@ -772,6 +795,10 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDVaultRotate, next.unlocked)
 	setEnabled(menuIDSSHKeys, next.unlocked)
 	setEnabled(menuIDGuardRules, next.unlocked)
+	if it := a.appMenu.ItemByID(menuIDRecordToggle); it != nil {
+		it.SetEnabled(next.canRecord)
+		it.SetChecked(next.canRecord && next.recordingOn)
+	}
 	setEnabled(menuIDRecordings, next.unlocked)
 	setEnabled(menuIDAuditLogs, next.unlocked)
 

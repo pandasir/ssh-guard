@@ -176,6 +176,12 @@ func (a *App) renderWorkspace(c *ui.Context) {
 						}
 					}
 					if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
+						if live := recordingSession(active); live != nil && live.RecordingPaused() {
+							if subtleButton(c, "录制已暂停", 5, 11).Label("录制已暂停，点击恢复").
+								Tooltip("本会话的终端输出当前不写入录像").Clicked() {
+								a.toggleActiveRecording()
+							}
+						}
 						if active.status == "connected" {
 							fwdLabel := "端口转发"
 							fwdCount := 0
@@ -327,16 +333,40 @@ func (a *App) renderWorkspace(c *ui.Context) {
 	})
 }
 
+func (a *App) isInactiveSplitPane(pane *SessionTab) bool {
+	if pane == nil || pane.workspace == nil {
+		return false
+	}
+	if pane.workspace.root.count() < 2 || pane.workspace.zoomed != nil {
+		return false
+	}
+	return pane != a.activeSessionTab()
+}
+
+func (a *App) inactivePaneDimColor() ui.Color {
+	if a.termPrefs.ColorScheme == "light" {
+		return ui.RGBA(0, 0, 0, 0.12)
+	}
+	return ui.RGBA(0, 0, 0, 0.24)
+}
+
 func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 	if active == nil || active.term == nil {
 		a.renderEmptyWorkspaceHero(c)
 		return
 	}
-	ui.Box(c).Grow(1).Fill().Padding(6).Background(colCanvasBg).ObserveInput(func(ev ui.InputEvent) {
+	box := ui.Box(c).Grow(1).Fill().Padding(6).Background(colCanvasBg).ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputPointerDown && active != a.activeSessionTab() {
 			a.activatePane(active)
 		}
-	}).Children(func() {
+	})
+	if a.isInactiveSplitPane(active) {
+		dimColor := a.inactivePaneDimColor()
+		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, dimColor, 0)
+		})
+	}
+	box.Children(func() {
 		tv := terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill()
 		if tv.Focused() && active != a.activeSessionTab() && a.terminalFocus == nil && !a.hasOtherBlockingModal(a.activeSessionTab()) {
 			a.activatePane(active)

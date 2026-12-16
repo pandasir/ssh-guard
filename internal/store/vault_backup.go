@@ -271,7 +271,7 @@ func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *cr
 		return err
 	}
 	return visitSnapshotRows(ctx, tx, `SELECT id, name, pattern, match_mode, ignore_case, scheme_scope, color_slot,
-		bold, italic, underline, override_fg, priority, enabled FROM highlight_rules ORDER BY id`, func(r *sql.Rows) error {
+		bold, italic, underline, dim, override_fg, priority, enabled FROM highlight_rules ORDER BY id`, func(r *sql.Rows) error {
 		rule, err := scanHighlightRule(r)
 		if err != nil {
 			return err

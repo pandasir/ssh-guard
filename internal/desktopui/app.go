@@ -667,9 +667,12 @@ type uiPrefs struct {
 	TermCopyOnSelect bool    `json:"term_copy_on_select,omitempty"`
 	TermRightClick   string  `json:"term_right_click,omitempty"`
 	TermColorScheme  string  `json:"term_color_scheme,omitempty"`
-	TermFontFamily   string  `json:"term_font_family,omitempty"`
-	TermLineHeight   float32 `json:"term_line_height,omitempty"`
-	TermCursorStyle  string  `json:"term_cursor_style,omitempty"`
+	TermFontFamily         string  `json:"term_font_family,omitempty"`
+	TermLineHeight         float32 `json:"term_line_height,omitempty"`
+	TermMinContrast        float32 `json:"term_min_contrast,omitempty"`
+	TermFontThicken        bool    `json:"term_font_thicken,omitempty"`
+	TermFontLigatures      *bool   `json:"term_font_ligatures,omitempty"`
+	TermCursorStyle        string  `json:"term_cursor_style,omitempty"`
 	TermScrollbackKB       int     `json:"term_scrollback_kb,omitempty"`
 	TermNotifyLong         *bool   `json:"term_notify_long_cmd,omitempty"`
 	TermHighlightScheme    string  `json:"term_highlight_scheme,omitempty"`
@@ -713,12 +716,19 @@ func (a *App) loadUIPrefs() {
 	if prefs.TermNotifyLong != nil {
 		notifyLong = *prefs.TermNotifyLong
 	}
+	fontLigatures := true
+	if prefs.TermFontLigatures != nil {
+		fontLigatures = *prefs.TermFontLigatures
+	}
 	a.termPrefs = normalizeTerminalPreferences(terminalPreferences{
 		CopyOnSelect:       prefs.TermCopyOnSelect,
 		RightClick:         prefs.TermRightClick,
 		ColorScheme:        prefs.TermColorScheme,
 		FontFamily:         prefs.TermFontFamily,
 		LineHeight:         prefs.TermLineHeight,
+		MinimumContrast:    prefs.TermMinContrast,
+		FontThicken:        prefs.TermFontThicken,
+		FontLigatures:      fontLigatures,
 		CursorStyle:        prefs.TermCursorStyle,
 		ScrollbackKB:       prefs.TermScrollbackKB,
 		NotifyLongCmd:      notifyLong,
@@ -734,15 +744,19 @@ func (a *App) saveUIPrefs() {
 	_ = os.MkdirAll(a.dataDir, 0o700)
 	tp := normalizeTerminalPreferences(a.termPrefs)
 	notifyLong := tp.NotifyLongCmd
+	fontLigatures := tp.FontLigatures
 	payload, err := json.Marshal(uiPrefs{
-		TermFontSize:     a.terminalFontSize(),
-		SidebarHidden:    a.sidebarHidden,
-		TermCopyOnSelect: tp.CopyOnSelect,
-		TermRightClick:   tp.RightClick,
-		TermColorScheme:  tp.ColorScheme,
-		TermFontFamily:   tp.FontFamily,
-		TermLineHeight:   tp.LineHeight,
-		TermCursorStyle:  tp.CursorStyle,
+		TermFontSize:           a.terminalFontSize(),
+		SidebarHidden:          a.sidebarHidden,
+		TermCopyOnSelect:       tp.CopyOnSelect,
+		TermRightClick:         tp.RightClick,
+		TermColorScheme:        tp.ColorScheme,
+		TermFontFamily:         tp.FontFamily,
+		TermLineHeight:         tp.LineHeight,
+		TermMinContrast:        tp.MinimumContrast,
+		TermFontThicken:        tp.FontThicken,
+		TermFontLigatures:      &fontLigatures,
+		TermCursorStyle:        tp.CursorStyle,
 		TermScrollbackKB:       tp.ScrollbackKB,
 		TermNotifyLong:         &notifyLong,
 		TermHighlightScheme:    tp.HighlightScheme,

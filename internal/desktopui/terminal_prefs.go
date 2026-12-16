@@ -19,6 +19,7 @@ const (
 	defaultTermLineHeight   = float32(1.0)
 	minTermLineHeight       = float32(1.0)
 	maxTermLineHeight       = float32(1.5)
+	defaultTermMinContrast  = float32(1.0)
 	defaultTermScrollbackKB = 256
 )
 
@@ -28,6 +29,9 @@ type terminalPreferences struct {
 	ColorScheme        string // "default" | "light" | "high-contrast" | "solarized-dark" | "catppuccin-mocha" | "tokyo-night"
 	FontFamily         string
 	LineHeight         float32
+	MinimumContrast    float32 // 1.0 (off) | 3.0 | 4.5 | 7.0
+	FontThicken        bool
+	FontLigatures      bool
 	CursorStyle        string // "block" | "bar" | "underline"
 	ScrollbackKB       int    // 256 | 1024 | 2048
 	NotifyLongCmd      bool
@@ -78,6 +82,18 @@ var terminalScrollbackOptions = []termScrollbackOption{
 	{kb: 2048, label: "2 MiB（约 4,000 行）"},
 }
 
+type termContrastOption struct {
+	ratio float32
+	label string
+}
+
+var terminalContrastOptions = []termContrastOption{
+	{ratio: 1.0, label: "关闭（保持原色）"},
+	{ratio: 3.0, label: "轻度（3.0）"},
+	{ratio: 4.5, label: "标准 WCAG AA（4.5）"},
+	{ratio: 7.0, label: "高对比度 AAA（7.0）"},
+}
+
 func defaultTerminalPreferences() terminalPreferences {
 	return terminalPreferences{
 		CopyOnSelect:       false,
@@ -85,6 +101,9 @@ func defaultTerminalPreferences() terminalPreferences {
 		ColorScheme:        defaultTermColorScheme,
 		FontFamily:         "",
 		LineHeight:         defaultTermLineHeight,
+		MinimumContrast:    defaultTermMinContrast,
+		FontThicken:        false,
+		FontLigatures:      true,
 		CursorStyle:        defaultTermCursorStyle,
 		ScrollbackKB:       defaultTermScrollbackKB,
 		NotifyLongCmd:      true,
@@ -121,6 +140,18 @@ func normalizeTerminalPreferences(p terminalPreferences) terminalPreferences {
 		p.LineHeight = maxTermLineHeight
 	} else {
 		p.LineHeight = float32(math.Round(float64(p.LineHeight)*20) / 20)
+	}
+	validContrast := false
+	if !math.IsNaN(float64(p.MinimumContrast)) && !math.IsInf(float64(p.MinimumContrast), 0) {
+		for _, opt := range terminalContrastOptions {
+			if p.MinimumContrast == opt.ratio {
+				validContrast = true
+				break
+			}
+		}
+	}
+	if !validContrast {
+		p.MinimumContrast = defaultTermMinContrast
 	}
 	switch p.CursorStyle {
 	case "block", "bar", "underline":
@@ -189,11 +220,25 @@ func (a *App) terminalTheme() *terminal.Theme {
 
 func (a *App) terminalFont() terminal.Font {
 	tp := normalizeTerminalPreferences(a.termPrefs)
+	var features []string
+	if !tp.FontLigatures {
+		features = []string{"-calt", "-liga"}
+	}
 	return terminal.Font{
 		Family:     tp.FontFamily,
 		Size:       a.terminalFontSize(),
+		Features:   features,
 		LineHeight: tp.LineHeight,
+		Thicken:    tp.FontThicken,
 	}
+}
+
+func (a *App) terminalMinimumContrast() float32 {
+	tp := normalizeTerminalPreferences(a.termPrefs)
+	if tp.MinimumContrast <= 1.0 {
+		return 0
+	}
+	return tp.MinimumContrast
 }
 
 func (a *App) effectiveScrollbackBytes() int {
@@ -208,11 +253,13 @@ func (a *App) applyTerminalPreferences() {
 	font := a.terminalFont()
 	theme := a.terminalTheme()
 	copyOnSelect := a.terminalCopyOnSelect()
+	minContrast := a.terminalMinimumContrast()
 	for _, tab := range a.tabs {
 		if tab != nil && tab.term != nil {
 			tab.term.SetFont(font)
 			tab.term.SetTheme(theme, theme)
 			tab.term.SetCopyOnSelect(copyOnSelect)
+			tab.term.SetMinimumContrast(minContrast)
 		}
 	}
 	a.refreshAllTabHighlighters()
@@ -225,6 +272,9 @@ type terminalPrefsDialog struct {
 	colorScheme        string
 	fontFamily         string
 	lineHeight         string
+	minimumContrast    float32
+	fontThicken        bool
+	fontLigatures      bool
 	cursorStyle        string
 	scrollbackKB       int
 	notifyLongCmd      bool
@@ -247,6 +297,9 @@ func (a *App) openTerminalPrefsModal() {
 		colorScheme:        tp.ColorScheme,
 		fontFamily:         tp.FontFamily,
 		lineHeight:         fmt.Sprintf("%.2g", tp.LineHeight),
+		minimumContrast:    tp.MinimumContrast,
+		fontThicken:        tp.FontThicken,
+		fontLigatures:      tp.FontLigatures,
 		cursorStyle:        tp.CursorStyle,
 		scrollbackKB:       tp.ScrollbackKB,
 		notifyLongCmd:      tp.NotifyLongCmd,
@@ -276,6 +329,9 @@ func (a *App) saveTerminalPrefsModal(d *terminalPrefsDialog) {
 		ColorScheme:        d.colorScheme,
 		FontFamily:         d.fontFamily,
 		LineHeight:         lh,
+		MinimumContrast:    d.minimumContrast,
+		FontThicken:        d.fontThicken,
+		FontLigatures:      d.fontLigatures,
 		CursorStyle:        d.cursorStyle,
 		ScrollbackKB:       d.scrollbackKB,
 		NotifyLongCmd:      d.notifyLongCmd,
@@ -351,6 +407,24 @@ func scrollbackKBByLabel(label string) int {
 	return defaultTermScrollbackKB
 }
 
+func contrastLabel(ratio float32) string {
+	for _, item := range terminalContrastOptions {
+		if item.ratio == ratio {
+			return item.label
+		}
+	}
+	return terminalContrastOptions[0].label
+}
+
+func contrastRatioByLabel(label string) float32 {
+	for _, item := range terminalContrastOptions {
+		if item.label == label {
+			return item.ratio
+		}
+	}
+	return defaultTermMinContrast
+}
+
 func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 	d := a.termPrefsModal
 	if d == nil {
@@ -365,10 +439,30 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 			schemeLabels[i] = item.label
 		}
 		curScheme := schemeLabel(d.colorScheme)
-		ui.Field(c, "终端配色方案", func() {
-			if ui.Select(c.Key("term-pref-scheme"), &curScheme, schemeLabels).Changed() {
-				d.colorScheme = schemeIDByLabel(curScheme)
-			}
+
+		contrastLabels := make([]string, len(terminalContrastOptions))
+		for i, item := range terminalContrastOptions {
+			contrastLabels[i] = item.label
+		}
+		curContrast := contrastLabel(d.minimumContrast)
+
+		ui.Row(c).Gap(10).Children(func() {
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "终端配色方案", func() {
+					if ui.Select(c.Key("term-pref-scheme"), &curScheme, schemeLabels).Changed() {
+						d.colorScheme = schemeIDByLabel(curScheme)
+					}
+				})
+			})
+			ui.Box(c).Grow(1).Shrink(1).Children(func() {
+				ui.Field(c, "最小对比度保护", func() {
+					sel := ui.Select(c.Key("term-pref-contrast"), &curContrast, contrastLabels).
+						Tooltip("自动微调低对比度前景色（WCAG），改善暗灰或深蓝文字可读性")
+					if sel.Changed() {
+						d.minimumContrast = contrastRatioByLabel(curContrast)
+					}
+				})
+			})
 		})
 
 		ui.Row(c).Gap(10).Children(func() {
@@ -443,6 +537,15 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 			})
 			if subtleButton(c.Key("term-pref-highlight-rules"), "自定义规则与标签绑定…", 6, 10).Clicked() {
 				a.openHighlightRulesModal()
+			}
+		})
+
+		ui.Row(c).Gap(16).Children(func() {
+			ui.Checkbox(c.Key("term-pref-ligatures"), &d.fontLigatures, "启用字体连字（calt / liga）").
+				Tooltip("关闭后禁用编程字体连字，逐字符精确对齐")
+			if a.isDarwin() {
+				ui.Checkbox(c.Key("term-pref-thicken"), &d.fontThicken, "字体描边加粗（macOS）").
+					Tooltip("增强高分屏暗色背景下的字体笔画清晰度")
 			}
 		})
 

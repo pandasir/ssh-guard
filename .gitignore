@@ -33,3 +33,6 @@ coverage.txt
 *.swp
 *.swo
 *~
+
+# Local Go build cache for sandboxed runs
+/.gocache/

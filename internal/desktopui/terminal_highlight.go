@@ -95,6 +95,9 @@ func (h *paneHighlighter) bind(term *terminal.Terminal) {
 				if sp.Style.OverrideBG {
 					flags |= 16
 				}
+				if sp.Style.Dim {
+					flags |= 32
+				}
 				emit(sp.StartCol, sp.EndCol, sp.Style.ColorSlot, sp.Style.BgSlot, flags)
 			}
 		},
@@ -283,6 +286,7 @@ type highlightRulesDialog struct {
 	bold       bool
 	italic     bool
 	underline  bool
+	dim        bool
 	overrideFG bool
 	priority   string
 	enabled    bool
@@ -318,6 +322,7 @@ func (d *highlightRulesDialog) resetEditor() {
 	d.bold = false
 	d.italic = false
 	d.underline = false
+	d.dim = false
 	d.overrideFG = false
 	d.priority = "10"
 	d.enabled = true
@@ -335,6 +340,7 @@ func (d *highlightRulesDialog) loadRule(r termhighlight.CustomRule) {
 	d.bold = r.Bold
 	d.italic = r.Italic
 	d.underline = r.Underline
+	d.dim = r.Dim
 	d.overrideFG = r.OverrideFG
 	d.priority = strconv.Itoa(r.Priority)
 	d.enabled = r.Enabled
@@ -367,6 +373,7 @@ func (a *App) saveHighlightRuleModal(d *highlightRulesDialog) {
 		Bold:        d.bold,
 		Italic:      d.italic,
 		Underline:   d.underline,
+		Dim:         d.dim,
 		OverrideFG:  d.overrideFG,
 		Priority:    prio,
 		Enabled:     d.enabled,
@@ -703,6 +710,7 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 			ui.Checkbox(c.Key("hl-form-icase"), &d.ignoreCase, "忽略大小写")
 			ui.Checkbox(c.Key("hl-form-bold"), &d.bold, "粗体")
 			ui.Checkbox(c.Key("hl-form-ul"), &d.underline, "下划线")
+			ui.Checkbox(c.Key("hl-form-dim"), &d.dim, "淡化")
 			ui.Checkbox(c.Key("hl-form-override"), &d.overrideFG, "覆盖原生 ANSI 颜色").
 				Tooltip("默认仅对无自定义前景色的字符生效；勾选后将强制覆盖程序原有配色")
 		})

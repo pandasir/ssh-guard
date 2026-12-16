@@ -70,6 +70,7 @@ type Style struct {
 	Bold       bool
 	Italic     bool
 	Underline  bool
+	Dim        bool
 	OverrideFG bool
 	OverrideBG bool
 }
@@ -93,6 +94,7 @@ type CustomRule struct {
 	Bold        bool   `json:"bold"`
 	Italic      bool   `json:"italic"`
 	Underline   bool   `json:"underline"`
+	Dim         bool   `json:"dim,omitempty"`
 	OverrideFG  bool   `json:"override_fg"`
 	Priority    int    `json:"priority"`
 	Enabled     bool   `json:"enabled"`

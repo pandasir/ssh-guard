@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.6
+
+- 终端渲染与可读性增强：在终端偏好设置中新增最小对比度保护（WCAG 3.0 / 4.5 / 7.0）、字体连字开关（`calt`/`liga`）与 macOS 字体描边加粗，支持背景边缘延展填充、多窗格分屏非焦点窗格暗化，以及 RFC 4254 像素级 PTY `window-change` 尺寸同步。
+- 语法高亮跨行与淡化支持：渲染层支持连续软换行逻辑行拼接扫描，避免长 URL 与文件路径在换行处高亮断裂；新增 `Dim`（淡化）属性弱化内置时间戳及 `DEBUG`/`TRACE` 标记，并支持在自定义高亮规则中配置及随保险库备份恢复。
+- 会话录制细粒度控制：新增主机级「录制会话」开关（默认开启，关闭后不生成录像并写入 `RECORDING_OFF` 审计日志）；活跃 SSH 会话支持通过应用菜单与工作区按钮随时暂停/恢复录制，保持同一加密录像文件连续并记录 `RECORDING_PAUSE` / `RECORDING_RESUME` 审计事件。
+
 ## 1.3.5
 
 - 终端语法高亮引擎（WindTerm 风格）：在 MyGo 渲染层脏行缓存中新增无损行高亮钩子，内置 `Linux / Shell`、`日志（Logs）`、`网络设备（Network）` 与 `关闭` 四套方案，自动识别日志级别、否定/失败词、IPv4/IPv6、MAC、URL、路径、时间戳、UUID、数值/十六进制、引号字符串与 CLI 参数，不改写 PTY 字节流、剪贴板与审计录屏。

@@ -64,7 +64,7 @@ func TestVaultDesktopActionsAndCancellation(t *testing.T) {
 	d = app.vaultDialog
 	d.current, d.next, d.confirm = "initial-fixture", "rotated-fixture", "rotated-fixture"
 	app.startVaultAction(d)
-	waitVaultDialog(t, app)
+	waitVaultRotation(t, app)
 	if app.unlocked || app.vault.IsUnlocked() {
 		t.Fatal("password rotation did not return to the locked state")
 	}
@@ -118,7 +118,7 @@ func TestRotationDrainsPendingDialBeforeClearingVault(t *testing.T) {
 	}
 	d.current, d.next, d.confirm = "initial-fixture", "rotated-fixture", "rotated-fixture"
 	app.startVaultAction(d)
-	waitVaultDialog(t, app)
+	waitVaultRotation(t, app)
 	if !<-vaultUnlockedAtDrain {
 		t.Fatal("vault was cleared before pending dial drained")
 	}
@@ -138,6 +138,22 @@ func waitVaultDialog(t *testing.T, app *App) {
 		}
 		return d == nil
 	}, "vault action completion")
+}
+
+// waitVaultRotation waits for both dialog closure and LockVault completion.
+// In headless tests LockVault temporarily releases uiMu while draining
+// teardowns after closeVaultDialog clears app.vaultDialog.
+func waitVaultRotation(t *testing.T, app *App) {
+	t.Helper()
+	waitCond(t, 8*time.Second, func() bool {
+		app.uiMu.Lock()
+		defer app.uiMu.Unlock()
+		d := app.vaultDialog
+		if d != nil && d.err != "" {
+			t.Fatal(d.err)
+		}
+		return d == nil && !app.unlocked && !app.vault.IsUnlocked()
+	}, "vault rotation completion")
 }
 
 func TestLockVaultWaitsForActiveVaultDialogBeforeZeroizingKEK(t *testing.T) {

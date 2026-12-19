@@ -66,13 +66,13 @@ func (a *App) renderInventoryFilters(c *ui.Context) {
 	ui.Row(c).Padding(2, 12, 4, 12).Gap(5).AlignItems(ui.Center).Children(func() {
 		if len(a.hostTags) > 0 {
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				if labelPicker(c.Key("tag-filter"), &a.tagFilter, []store.HostLabel{{Name: "所有标签"}}, a.hostTags) {
+				if labelPicker(c.Key("tag-filter"), &a.tagFilter, []store.HostLabel{{Name: a.tr("所有标签", "All Tags")}}, a.hostTags) {
 					a.touchActivity()
 				}
 			})
 		}
 		if hasFilter {
-			if subtleButton(c, "清除筛选", 4, 8).Clicked() {
+			if subtleButton(c, a.tr("清除筛选", "Clear"), 4, 8).Clicked() {
 				a.touchActivity()
 				a.groupFilter = 0
 				a.tagFilter = 0
@@ -84,14 +84,14 @@ func (a *App) renderInventoryFilters(c *ui.Context) {
 
 func (a *App) renderHostFormLabels(c *ui.Context, form *hostFormState) {
 	if len(a.hostGroups) > 0 {
-		ui.Field(c, "分组", func() {
-			labelPicker(c.Key("host-group"), &form.groupID, []store.HostLabel{{Name: "未分组"}}, a.hostGroups)
+		ui.Field(c, a.tr("分组", "Group"), func() {
+			labelPicker(c.Key("host-group"), &form.groupID, []store.HostLabel{{Name: a.tr("未分组", "Ungrouped")}}, a.hostGroups)
 		})
 	} else {
-		ui.Text(c, "暂无分组，可在侧边栏筛选栏中管理分组和标签。").FontSize(12).TextColor(colTextDim)
+		ui.Text(c, a.tr("暂无分组，可在侧边栏筛选栏中管理分组和标签。", "No groups yet. Manage groups & tags from the sidebar.")).FontSize(12).TextColor(colTextDim)
 	}
 	if len(a.hostTags) > 0 {
-		ui.Field(c, "标签", func() {
+		ui.Field(c, a.tr("标签", "Tags"), func() {
 			ui.Row(c).Wrap().Gap(6).Children(func() {
 				for _, tag := range a.hostTags {
 					selected := slices.Contains(form.tagIDs, tag.ID)
@@ -165,20 +165,20 @@ func (a *App) renderHostLabels(c *ui.Context) {
 	ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 440)
 		panel.MaxHeight(560)
-		modalHeader(c, "分组和标签", func() { d.open = false })
+		modalHeader(c, a.tr("分组和标签", "Groups & Tags"), func() { d.open = false })
 		previous := d.kind
 		ui.RadioGroup(c, func() {
-			ui.Radio(c, &d.kind, store.GroupLabel, "分组")
-			ui.Radio(c, &d.kind, store.TagLabel, "标签")
+			ui.Radio(c, &d.kind, store.GroupLabel, a.tr("分组", "Groups"))
+			ui.Radio(c, &d.kind, store.TagLabel, a.tr("标签", "Tags"))
 		}).Row().Gap(12)
 		if d.kind != previous {
 			d.selectLabel(0, "")
 		}
 		labels := a.hostGroups
-		emptyMsg := "暂无分组，可在下方新增。"
+		emptyMsg := a.tr("暂无分组，可在下方新增。", "No groups yet. Add one below.")
 		if d.kind == store.TagLabel {
 			labels = a.hostTags
-			emptyMsg = "暂无标签，可在下方新增。"
+			emptyMsg = a.tr("暂无标签，可在下方新增。", "No tags yet. Add one below.")
 		}
 		ui.Scroll(c.Key("labels-list")).MaxHeight(240).Gap(5).Children(func() {
 			if len(labels) == 0 {
@@ -197,48 +197,48 @@ func (a *App) renderHostLabels(c *ui.Context) {
 				}
 				ui.Row(c.Key(label.ID)).AlignItems(ui.Center).Gap(8).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).Children(func() {
 					ui.Text(c, label.Name).Grow(1).SingleLine().TextColor(colTextPrimary)
-					if subtleButton(c, "重命名", 3, 9).Clicked() {
+					if subtleButton(c, a.tr("重命名", "Rename"), 3, 9).Clicked() {
 						d.selectLabel(label.ID, label.Name)
 					}
-					if dangerActionButton(c, "删除", 3, 9).Clicked() {
+					if dangerActionButton(c, a.tr("删除", "Delete"), 3, 9).Clicked() {
 						d.deleting = label
 					}
 				})
 			}
 		})
 		if d.deleting.ID != 0 {
-			ui.Text(c, fmt.Sprintf("删除 %q？主机和凭据会保留。", d.deleting.Name)).TextColor(colWarn)
+			ui.Text(c, a.trf("删除 %q？主机和凭据会保留。", "Delete %q? Hosts and credentials are kept.", d.deleting.Name)).TextColor(colWarn)
 			ui.Row(c).Gap(5).Children(func() {
-				if subtleButton(c, "取消删除", 4, 10).Clicked() {
+				if subtleButton(c, a.tr("取消删除", "Cancel"), 4, 10).Clicked() {
 					d.deleting = store.HostLabel{}
 				}
-				if dangerActionButton(c, "确认删除", 4, 10).Clicked() {
+				if dangerActionButton(c, a.tr("确认删除", "Delete"), 4, 10).Clicked() {
 					a.deleteHostLabel()
 				}
 			})
 		}
-		title := "新增名称"
+		title := a.tr("新增名称", "New Name")
 		if d.editing != 0 {
-			title = "编辑名称"
+			title = a.tr("编辑名称", "Rename")
 		}
 		ui.Field(c, title, func() {
-			if ui.TextInput(c.Key(d.generation), &d.name).Placeholder("输入名称").Submitted() {
+			if ui.TextInput(c.Key(d.generation), &d.name).Placeholder(a.tr("输入名称", "Enter name")).Submitted() {
 				a.saveHostLabel()
 			}
 		})
 		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			label := "新增"
+			label := a.tr("新增", "Add")
 			if d.editing != 0 {
-				label = "保存名称"
-				if subtleButton(c, "取消编辑", 4, 10).Clicked() {
+				label = a.tr("保存名称", "Save")
+				if subtleButton(c, a.tr("取消编辑", "Cancel"), 4, 10).Clicked() {
 					d.selectLabel(0, "")
 				}
 			}
 			if glowPrimaryButton(c, label, 4, 10).Clicked() {
 				a.saveHostLabel()
 			}
-			if subtleButton(c, "关闭", 4, 10).Clicked() {
+			if subtleButton(c, a.tr("关闭", "Close"), 4, 10).Clicked() {
 				d.open = false
 			}
 		})

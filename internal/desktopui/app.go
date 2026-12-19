@@ -47,6 +47,7 @@ const (
 // Options configures a native SSH-Guard desktop application instance.
 type Options struct {
 	DataDir         string
+	Language        string
 	ScrollbackBytes int
 	IdleGuard       *IdleGuard
 
@@ -69,9 +70,11 @@ type App struct {
 	dataDir         string
 	recordingsDir   string
 	platform        string
+	lang            string
 	scrollbackBytes    int
 	scrollbackOverride bool
 	idle               *IdleGuard
+	autoReconnectDelays []time.Duration
 
 	dialConnFn     func(ctx context.Context, addr string) (net.Conn, error)
 	pickKeyFn      func() (string, error)
@@ -148,10 +151,11 @@ type App struct {
 	snippets      *snippetPanel
 	sidebarHidden bool
 	sftpSplitPct  float32
-	forwardPanel  *forwardPanel
-	splitPicker   splitPickerState
-	aboutOpen     bool
-	update        updateState
+	forwardPanel   *forwardPanel
+	splitPicker    splitPickerState
+	commandPalette *commandPaletteState
+	aboutOpen      bool
+	update         updateState
 
 	// Queued TOFU / MITM verification modal
 	tofuPending *tofuItem
@@ -281,6 +285,9 @@ func NewApp(opts Options) (*App, error) {
 		return nil
 	}
 	app.loadUIPrefs()
+	if opts.Language != "" {
+		app.lang = normalizeLanguage(opts.Language)
+	}
 	return app, nil
 }
 
@@ -415,6 +422,7 @@ func (a *App) LockVault(reason string) {
 	a.closeSSHKeyEditor()
 	a.closeGuardRules()
 	a.closeSnippetPanel()
+	a.commandPalette = nil
 	a.splitPicker = splitPickerState{}
 	a.closeAllTabs()
 	a.awaitTeardownsAndDrain(10 * time.Second)
@@ -606,6 +614,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderSnippetPanel(c)
 	a.renderForwardPanel(c)
 	a.renderSplitPickerModal(c)
+	a.renderCommandPalette(c)
 	a.renderAuditModal(c)
 	a.renderAuditExport(c)
 	a.renderRecordingsModal(c)
@@ -623,6 +632,7 @@ func (a *App) View(c *ui.Context) {
 func (a *App) closeSiblingModals() {
 	a.closeTerminalFind()
 	a.closeSnippetPanel()
+	a.commandPalette = nil
 	a.splitPicker = splitPickerState{}
 	a.closeGuardRules()
 	a.hostOpen = false
@@ -662,11 +672,12 @@ func (a *App) toggleSidebar() {
 }
 
 type uiPrefs struct {
-	TermFontSize     float32 `json:"term_font_size"`
-	SidebarHidden    bool    `json:"sidebar_hidden"`
-	TermCopyOnSelect bool    `json:"term_copy_on_select,omitempty"`
-	TermRightClick   string  `json:"term_right_click,omitempty"`
-	TermColorScheme  string  `json:"term_color_scheme,omitempty"`
+	Language               string  `json:"language,omitempty"`
+	TermFontSize           float32 `json:"term_font_size"`
+	SidebarHidden          bool    `json:"sidebar_hidden"`
+	TermCopyOnSelect       bool    `json:"term_copy_on_select,omitempty"`
+	TermRightClick         string  `json:"term_right_click,omitempty"`
+	TermColorScheme        string  `json:"term_color_scheme,omitempty"`
 	TermFontFamily         string  `json:"term_font_family,omitempty"`
 	TermLineHeight         float32 `json:"term_line_height,omitempty"`
 	TermMinContrast        float32 `json:"term_min_contrast,omitempty"`
@@ -675,6 +686,7 @@ type uiPrefs struct {
 	TermCursorStyle        string  `json:"term_cursor_style,omitempty"`
 	TermScrollbackKB       int     `json:"term_scrollback_kb,omitempty"`
 	TermNotifyLong         *bool   `json:"term_notify_long_cmd,omitempty"`
+	TermAutoReconnect      *bool   `json:"term_auto_reconnect,omitempty"`
 	TermHighlightScheme    string  `json:"term_highlight_scheme,omitempty"`
 	TermHighlightAltScreen bool    `json:"term_highlight_alt_screen,omitempty"`
 }
@@ -686,6 +698,7 @@ func (a *App) uiPrefsPath() string {
 }
 
 func (a *App) loadUIPrefs() {
+	a.lang = LangZhCN
 	a.termFontSize = DefaultTerminalFontSize
 	a.sidebarHidden = false
 	a.termPrefs = defaultTerminalPreferences()
@@ -702,6 +715,9 @@ func (a *App) loadUIPrefs() {
 	if err := json.Unmarshal(data, &prefs); err != nil {
 		return
 	}
+	if prefs.Language != "" {
+		a.lang = normalizeLanguage(prefs.Language)
+	}
 	a.sidebarHidden = prefs.SidebarHidden
 	size := prefs.TermFontSize
 	if size > 0 && !math.IsNaN(float64(size)) && !math.IsInf(float64(size), 0) {
@@ -715,6 +731,10 @@ func (a *App) loadUIPrefs() {
 	notifyLong := true
 	if prefs.TermNotifyLong != nil {
 		notifyLong = *prefs.TermNotifyLong
+	}
+	autoReconnect := true
+	if prefs.TermAutoReconnect != nil {
+		autoReconnect = *prefs.TermAutoReconnect
 	}
 	fontLigatures := true
 	if prefs.TermFontLigatures != nil {
@@ -732,6 +752,7 @@ func (a *App) loadUIPrefs() {
 		CursorStyle:        prefs.TermCursorStyle,
 		ScrollbackKB:       prefs.TermScrollbackKB,
 		NotifyLongCmd:      notifyLong,
+		AutoReconnect:      autoReconnect,
 		HighlightScheme:    prefs.TermHighlightScheme,
 		HighlightAltScreen: prefs.TermHighlightAltScreen,
 	})
@@ -744,8 +765,10 @@ func (a *App) saveUIPrefs() {
 	_ = os.MkdirAll(a.dataDir, 0o700)
 	tp := normalizeTerminalPreferences(a.termPrefs)
 	notifyLong := tp.NotifyLongCmd
+	autoReconnect := tp.AutoReconnect
 	fontLigatures := tp.FontLigatures
 	payload, err := json.Marshal(uiPrefs{
+		Language:               a.language(),
 		TermFontSize:           a.terminalFontSize(),
 		SidebarHidden:          a.sidebarHidden,
 		TermCopyOnSelect:       tp.CopyOnSelect,
@@ -759,6 +782,7 @@ func (a *App) saveUIPrefs() {
 		TermCursorStyle:        tp.CursorStyle,
 		TermScrollbackKB:       tp.ScrollbackKB,
 		TermNotifyLong:         &notifyLong,
+		TermAutoReconnect:      &autoReconnect,
 		TermHighlightScheme:    tp.HighlightScheme,
 		TermHighlightAltScreen: tp.HighlightAltScreen,
 	})

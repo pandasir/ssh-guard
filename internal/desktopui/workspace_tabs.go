@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -67,10 +69,77 @@ func (pane *SessionTab) promptTarget(name string) string {
 }
 
 type terminalWorkspaceTab struct {
-	id     int
-	root   *terminalPaneLayout
-	active *SessionTab
-	zoomed *SessionTab
+	id        int
+	root      *terminalPaneLayout
+	active    *SessionTab
+	zoomed    *SessionTab
+	syncInput atomic.Bool
+	syncMu    sync.RWMutex
+	syncPanes []*SessionTab
+}
+
+func (ws *terminalWorkspaceTab) refreshSyncPanes(tabs []*SessionTab) {
+	if ws == nil {
+		return
+	}
+	var panes []*SessionTab
+	for _, t := range tabs {
+		if t != nil && !t.closing && t.workspace == ws {
+			panes = append(panes, t)
+		}
+	}
+	ws.syncMu.Lock()
+	ws.syncPanes = panes
+	ws.syncMu.Unlock()
+	if len(panes) < 2 {
+		ws.syncInput.Store(false)
+	}
+}
+
+func (ws *terminalWorkspaceTab) snapshotSyncPanes() []*SessionTab {
+	if ws == nil {
+		return nil
+	}
+	ws.syncMu.RLock()
+	defer ws.syncMu.RUnlock()
+	if len(ws.syncPanes) == 0 {
+		return nil
+	}
+	out := make([]*SessionTab, len(ws.syncPanes))
+	copy(out, ws.syncPanes)
+	return out
+}
+
+func (a *App) canToggleSyncInput() bool {
+	active := a.activeSessionTab()
+	return active != nil && active.workspace != nil && active.workspace.root.count() >= 2
+}
+
+func (a *App) isSyncInputActive() bool {
+	active := a.activeSessionTab()
+	return a.canToggleSyncInput() && active.workspace.syncInput.Load()
+}
+
+func (a *App) syncInputPaneCount() int {
+	active := a.activeSessionTab()
+	if active == nil || active.workspace == nil {
+		return 0
+	}
+	return active.workspace.root.count()
+}
+
+func (a *App) toggleWorkspaceSyncInput() {
+	active := a.activeSessionTab()
+	if !a.unlocked || !a.canToggleSyncInput() || a.hasOtherBlockingModal(active) {
+		return
+	}
+	a.touchActivity()
+	active.workspace.refreshSyncPanes(a.tabs)
+	next := !active.workspace.syncInput.Load()
+	active.workspace.syncInput.Store(next)
+	if active.term != nil {
+		a.terminalFocus = active.term
+	}
 }
 
 func (a *App) canZoomActivePane() bool {
@@ -215,6 +284,7 @@ func (a *App) splitTerminalPane(source *SessionTab, hostID int64, vertical bool)
 		after++
 	}
 	a.tabs = slices.Insert(a.tabs, after, pane)
+	group.refreshSyncPanes(a.tabs)
 	a.focusTerminalPane(pane)
 	a.touchActivity()
 	a.startTabDial(pane)
@@ -319,12 +389,16 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 		return
 	}
 	atLimit := pane.workspace.root.count() >= maxWorkspacePanes
-	rightTip, downTip, pickTip := "左右分屏 (⌘D)", "上下分屏 (⌘⇧D)", "选择主机分屏"
+	rightTip := a.tr("左右分屏 (⌘D)", "Split Right (⌘D)")
+	downTip := a.tr("上下分屏 (⌘⇧D)", "Split Down (⌘⇧D)")
+	pickTip := a.tr("选择主机分屏", "Split with Host")
 	if !a.isDarwin() {
-		rightTip, downTip = "左右分屏 (Ctrl+Shift+D)", "上下分屏 (Ctrl+Alt+D)"
+		rightTip = a.tr("左右分屏 (Ctrl+Shift+D)", "Split Right (Ctrl+Shift+D)")
+		downTip = a.tr("上下分屏 (Ctrl+Alt+D)", "Split Down (Ctrl+Alt+D)")
 	}
 	if atLimit {
-		rightTip, downTip, pickTip = "已达 4 窗格上限", "已达 4 窗格上限", "已达 4 窗格上限"
+		limitMsg := a.tr("已达 4 窗格上限", "4-pane limit reached")
+		rightTip, downTip, pickTip = limitMsg, limitMsg, limitMsg
 	}
 
 	ui.Row(c.Key("terminal-split-group")).Height(28).Radius(7).AlignItems(ui.Center).
@@ -347,15 +421,15 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 			return btn.Clicked() && !atLimit
 		}
 
-		if segBtn("split-right", "左右分屏", rightTip, 28, iconSplitRightSVG, 14) {
+		if segBtn("split-right", a.tr("左右分屏", "Split Right"), rightTip, 28, iconSplitRightSVG, 14) {
 			a.splitTerminalPane(pane, pane.host.ID, false)
 		}
 		ui.Box(c).Size(1, 14).Background(colDivider)
-		if segBtn("split-down", "上下分屏", downTip, 28, iconSplitDownSVG, 14) {
+		if segBtn("split-down", a.tr("上下分屏", "Split Down"), downTip, 28, iconSplitDownSVG, 14) {
 			a.splitTerminalPane(pane, pane.host.ID, true)
 		}
 		ui.Box(c).Size(1, 14).Background(colDivider)
-		if segBtn("split-picker", "选择主机分屏", pickTip, 22, iconChevronDownSVG, 12) {
+		if segBtn("split-picker", a.tr("选择主机分屏", "Split with Host"), pickTip, 22, iconChevronDownSVG, 12) {
 			a.openSplitPicker(false)
 		}
 	})
@@ -376,7 +450,7 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 
 		// Header: Title + Direction segmented toggle
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "分屏连接").FontSize(15).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("分屏连接", "Split Pane")).FontSize(15).Bold().TextColor(colTextPrimary)
 			ui.Row(c).Padding(2).Gap(2).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
 				dirBtn := func(key, label string, vertical bool, icon *ui.SVG) {
 					selected := a.splitPicker.vertical == vertical
@@ -400,14 +474,14 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 						a.splitPicker.vertical = vertical
 					}
 				}
-				dirBtn("split-dir-right", "左右分屏", false, iconSplitRightSVG)
-				dirBtn("split-dir-down", "上下分屏", true, iconSplitDownSVG)
+				dirBtn("split-dir-right", a.tr("左右分屏", "Split Right"), false, iconSplitRightSVG)
+				dirBtn("split-dir-down", a.tr("上下分屏", "Split Down"), true, iconSplitDownSVG)
 			})
 		})
 
 		// Search input
 		ui.SearchField(c.Key("split-picker-search"), &a.splitPicker.query).
-			Placeholder("搜索主机名称 / IP / 用户名").
+			Placeholder(a.tr("搜索主机名称 / IP / 用户名", "Search name, IP, or user")).
 			Background(colInputBg).Border(1, colBorder).Radius(7)
 
 		q := strings.ToLower(strings.TrimSpace(a.splitPicker.query))
@@ -452,9 +526,9 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 				}
 
 				shown := 0
-				if matchHost(active.host.Name, active.host.Address, active.host.Username) || strings.Contains("当前主机", q) {
+				if matchHost(active.host.Name, active.host.Address, active.host.Username) || strings.Contains("当前主机", q) || strings.Contains("current", q) {
 					shown++
-					renderRow("split-current-host", "连接当前主机", formatHostEndpoint(active.host), "当前", func() {
+					renderRow("split-current-host", a.tr("连接当前主机", "Duplicate Current Host"), formatHostEndpoint(active.host), a.tr("当前", "Current"), func() {
 						a.splitTerminalPane(active, active.host.ID, a.splitPicker.vertical)
 					})
 				}
@@ -473,7 +547,7 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 				}
 				if shown == 0 {
 					ui.Box(c).Padding(20, 0).Center().Children(func() {
-						ui.Text(c, "未找到匹配的主机").FontSize(12).TextColor(colTextDim)
+						ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(colTextDim)
 					})
 				}
 			})
@@ -538,13 +612,13 @@ func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 			header.Children(func() {
 				label := pane.displayName()
 				if pane.authPrompt != nil {
-					label += " · 待认证"
+					label += a.tr(" · 待认证", " · Auth")
 				}
 				if pane.guardPrompt != nil {
-					label += " · 待确认"
+					label += a.tr(" · 待确认", " · Confirm")
 				}
 				titleBtn := ui.ButtonBase(c.Key("activate-pane")).
-					Label(fmt.Sprintf("切换窗格 %d %s", pane.id, pane.displayName())).
+					Label(a.trf("切换窗格 %d %s", "Focus pane %d %s", pane.id, pane.displayName())).
 					Padding(2, 4).Radius(5).Cursor(ui.CursorPointer)
 				if titleBtn.Hovered() {
 					titleBtn.Background(colSurfaceBtnHover)
@@ -580,11 +654,11 @@ func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 								a.splitTerminalPane(pane, pane.host.ID, vertical)
 							}
 						}
-						miniSplit("pane-split-right", "向右分屏", iconSplitRightSVG, false)
-						miniSplit("pane-split-down", "向下分屏", iconSplitDownSVG, true)
+						miniSplit("pane-split-right", a.tr("向右分屏", "Split Right"), iconSplitRightSVG, false)
+						miniSplit("pane-split-down", a.tr("向下分屏", "Split Down"), iconSplitDownSVG, true)
 					}
 					closeBtn := ui.ButtonBase(c.Key("close-pane")).
-						Label(fmt.Sprintf("关闭窗格 %d", pane.id)).Tooltip("关闭窗格").
+						Label(a.trf("关闭窗格 %d", "Close pane %d", pane.id)).Tooltip(a.tr("关闭窗格", "Close Pane")).
 						Size(20, 20).Center().Radius(4).Cursor(ui.CursorPointer)
 					if closeBtn.Hovered() {
 						closeBtn.Background(colSurfaceBtnHover)
@@ -611,10 +685,12 @@ func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 }
 
 func (a *App) addWorkspaceTab(pane *SessionTab) {
-	pane.workspace = &terminalWorkspaceTab{
+	ws := &terminalWorkspaceTab{
 		id: pane.id, root: &terminalPaneLayout{pane: pane}, active: pane,
 	}
+	pane.workspace = ws
 	a.tabs = append(a.tabs, pane)
+	ws.refreshSyncPanes(a.tabs)
 	a.selectSessionTab(len(a.tabs) - 1)
 }
 

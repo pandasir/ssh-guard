@@ -83,13 +83,13 @@ func (a *App) renderGuardRules(c *ui.Context) {
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 760)
 		panel.MaxHeight(620)
-		modalHeader(c, "命令守卫规则", a.closeGuardRules)
-		ui.Text(c, "策略修改在下次连接生效。硬阻断优先于确认放行。").FontSize(12).TextColor(colTextMuted)
+		modalHeader(c, a.tr("命令守卫规则", "Command Guard Rules"), a.closeGuardRules)
+		ui.Text(c, a.tr("策略修改在下次连接生效。硬阻断优先于确认放行。", "Changes apply to new connections. Hard blocks take precedence over confirmation.")).FontSize(12).TextColor(colTextMuted)
 		ui.Scroll(c.Key("guard-rules-scroll")).MaxHeight(410).Gap(7).Children(func() {
-			ui.Text(c, "内置规则").Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("内置规则", "Built-in Rules")).Bold().TextColor(colTextPrimary)
 			for _, rule := range sshproxy.BuiltinGuardRules {
 				selected := d.actions[rule.ID] == "confirm"
-				if ui.Checkbox(c.Key("builtin-"+rule.ID), &selected, rule.Name+" · 允许确认放行").Changed() {
+				if ui.Checkbox(c.Key("builtin-"+rule.ID), &selected, rule.Name+a.tr(" · 允许确认放行", " · Allow confirmation")).Changed() {
 					action := "block"
 					if selected {
 						action = "confirm"
@@ -101,15 +101,15 @@ func (a *App) renderGuardRules(c *ui.Context) {
 					}
 				}
 			}
-			ui.Text(c, "自定义规则").Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("自定义规则", "Custom Rules")).Bold().TextColor(colTextPrimary)
 			for _, rule := range d.rules {
 				rule := rule
 				ui.Row(c.Key(fmt.Sprintf("custom-%d", rule.ID))).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, rule.Name).Grow(1).SingleLine()
-					if subtleButton(c, "编辑", 3, 8).Clicked() {
+					if subtleButton(c, a.tr("编辑", "Edit"), 3, 8).Clicked() {
 						d.editingID, d.name, d.pattern, d.confirm = rule.ID, rule.Name, rule.Pattern, rule.Action == "confirm"
 					}
-					if dangerActionButton(c, "删除", 3, 8).Clicked() {
+					if dangerActionButton(c, a.tr("删除", "Delete"), 3, 8).Clicked() {
 						if err := a.store.DeleteGuardRule(context.Background(), a.vault, rule.ID); err != nil {
 							d.err = err.Error()
 						} else {
@@ -118,23 +118,23 @@ func (a *App) renderGuardRules(c *ui.Context) {
 					}
 				})
 			}
-			ui.Field(c, "规则名称", func() { ui.TextInput(c.Key("guard-rule-name"), &d.name) })
-			ui.Field(c, "正则表达式", func() { ui.TextInput(c.Key("guard-rule-pattern"), &d.pattern) })
-			ui.Checkbox(c.Key("guard-rule-confirm"), &d.confirm, "命中时允许确认放行")
+			ui.Field(c, a.tr("规则名称", "Rule Name"), func() { ui.TextInput(c.Key("guard-rule-name"), &d.name) })
+			ui.Field(c, a.tr("正则表达式", "Regex Pattern"), func() { ui.TextInput(c.Key("guard-rule-pattern"), &d.pattern) })
+			ui.Checkbox(c.Key("guard-rule-confirm"), &d.confirm, a.tr("命中时允许确认放行", "Allow one-time confirmation on match"))
 			ui.Row(c).Gap(8).Children(func() {
-				if glowPrimaryButton(c, "保存规则", 4, 10).Clicked() {
+				if glowPrimaryButton(c, a.tr("保存规则", "Save Rule"), 4, 10).Clicked() {
 					a.saveGuardRule(d)
 				}
-				if d.editingID != 0 && subtleButton(c, "取消编辑", 4, 10).Clicked() {
+				if d.editingID != 0 && subtleButton(c, a.tr("取消编辑", "Cancel"), 4, 10).Clicked() {
 					d.editingID, d.name, d.pattern, d.confirm = 0, "", "", false
 				}
 			})
-			ui.Text(c, "按主机豁免规则").Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("按主机豁免规则", "Host Exceptions")).Bold().TextColor(colTextPrimary)
 			hosts := make([]store.HostLabel, 0, len(a.hosts))
 			for _, host := range a.hosts {
 				hosts = append(hosts, store.HostLabel{ID: host.ID, Name: host.Name})
 			}
-			if labelPicker(c.Key("guard-exempt-host"), &d.hostID, []store.HostLabel{{Name: "选择主机"}}, hosts) {
+			if labelPicker(c.Key("guard-exempt-host"), &d.hostID, []store.HostLabel{{Name: a.tr("选择主机", "Select Host")}}, hosts) {
 				a.reloadGuardRules(d)
 			}
 			if d.hostID != 0 {

@@ -723,13 +723,13 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				canMutate := canBrowse && panel.list.Path != ""
-				if applyDisabledButton(glowPrimaryButton(c, "上传", 4, 10), !canMutate).Clicked() {
+				if applyDisabledButton(glowPrimaryButton(c, a.tr("上传", "Upload"), 4, 10), !canMutate).Clicked() {
 					a.chooseRemoteTransfer(tab, panel, nil)
 				}
-				if iconToolButton(c, iconNewFolderSVG, "新建文件夹", false, !canMutate).Clicked() && canMutate {
+				if iconToolButton(c, iconNewFolderSVG, a.tr("新建文件夹", "New Folder"), false, !canMutate).Clicked() && canMutate {
 					a.openNewFolderModal(panel)
 				}
-				batchBtn := subtleButton(c, "批量", 4, 10)
+				batchBtn := subtleButton(c, a.tr("批量", "Batch"), 4, 10)
 				if panel.batchMode {
 					batchBtn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
 				}
@@ -737,7 +737,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 					panel.batchMode = !panel.batchMode
 					panel.batchSelected = nil
 				}
-				closeBtn := ui.ButtonBase(c).Label("关闭文件抽屉").Tooltip("关闭文件抽屉").
+				closeBtn := ui.ButtonBase(c).Label(a.tr("关闭文件抽屉", "Close SFTP drawer")).Tooltip(a.tr("关闭文件抽屉", "Close SFTP drawer")).
 					Size(26, 26).Center().Radius(6).Cursor(ui.CursorPointer)
 				closeFg := colTextMuted
 				if closeBtn.Hovered() {
@@ -754,8 +754,8 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 
 		if !connected {
 			ui.Column(c).Grow(1).FillWidth().Center().Padding(24).Gap(8).Children(func() {
-				ui.Text(c, "SSH 已断开").FontSize(13).Bold().TextColor(colTextSecondary)
-				ui.Text(c, "请重连会话后重新打开远程文件。").FontSize(12).TextColor(colTextMuted).TextAlign(ui.Center)
+				ui.Text(c, a.tr("SSH 已断开", "SSH Disconnected")).FontSize(13).Bold().TextColor(colTextSecondary)
+				ui.Text(c, a.tr("请重连会话后重新打开远程文件。", "Reconnect to browse remote files.")).FontSize(12).TextColor(colTextMuted).TextAlign(ui.Center)
 			})
 			return
 		}
@@ -778,16 +778,16 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 			ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).Background(bg).
 				BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
 				ui.Text(c, panel.status).FontSize(11.5).TextColor(fg).Grow(1)
-				if panel.cancel != nil && subtleButton(c, "取消", 2, 8).Clicked() {
+				if panel.cancel != nil && subtleButton(c, a.tr("取消", "Cancel"), 2, 8).Clicked() {
 					panel.cancel()
-					panel.status = "正在取消…"
+					panel.status = a.tr("正在取消…", "Canceling...")
 				}
 			})
 		}
 		if panel.list.Truncated {
 			ui.Box(c).FillWidth().Padding(5, 12).Background(colWarnBg).
 				BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
-				ui.Text(c, "目录过大，仅显示服务器返回的前 2000 项。").FontSize(11).TextColor(colWarn)
+				ui.Text(c, a.tr("目录过大，仅显示服务器返回的前 2000 项。", "Directory truncated to first 2,000 entries.")).FontSize(11).TextColor(colWarn)
 			})
 		}
 
@@ -810,7 +810,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 						Background(ui.RGBA(37, 99, 235, 0.14)).
 						Border(1.5, colAccentLight).Children(func() {
 						ui.Icon(c, iconUploadSVG).Size(26, 26).TextColor(colAccentText)
-						ui.Text(c, "松开以上传到当前目录").FontSize(13).Bold().TextColor(colTextPrimary)
+						ui.Text(c, a.tr("松开以上传到当前目录", "Drop to upload here")).FontSize(13).Bold().TextColor(colTextPrimary)
 						ui.Text(c, panel.list.Path).FontSize(11.5).TextColor(colAccentText).SingleLine()
 					})
 				})
@@ -838,20 +838,20 @@ func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFil
 	ui.Row(c).FillWidth().Padding(6, 10).Gap(4).AlignItems(ui.Center).
 		Background(colTopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
 		canParent := canBrowse && panel.list.Path != "" && panel.list.Path != "/"
-		if iconToolButton(c, iconParentDirSVG, "上一级", false, !canParent).Clicked() && canParent {
+		if iconToolButton(c, iconParentDirSVG, a.tr("上一级", "Parent"), false, !canParent).Clicked() && canParent {
 			a.loadRemoteFiles(tab, panel, path.Dir(panel.list.Path))
 		}
 		canHome := canBrowse && panel.homeDir != ""
-		if iconToolButton(c, iconHomeSVG, "回到初始目录 (~)", panel.list.Path == panel.homeDir && canHome, !canHome).Clicked() && canHome {
+		if iconToolButton(c, iconHomeSVG, a.tr("回到初始目录 (~)", "Home (~)"), panel.list.Path == panel.homeDir && canHome, !canHome).Clicked() && canHome {
 			a.loadRemoteFiles(tab, panel, panel.homeDir)
 		}
-		if iconToolButton(c, iconRefreshSVG, "刷新目录", false, !canBrowse).Clicked() && canBrowse {
+		if iconToolButton(c, iconRefreshSVG, a.tr("刷新目录", "Refresh"), false, !canBrowse).Clicked() && canBrowse {
 			a.loadRemoteFiles(tab, panel, panel.list.Path)
 		}
 
 		if panel.editingPath {
 			inp := ui.TextInput(c.Key("sftp-path-input"), &panel.pathDraft).
-				Placeholder("输入绝对路径后回车…").Height(26).Grow(1).AutoFocus()
+				Placeholder(a.tr("输入绝对路径后回车…", "Enter absolute path...")).Height(26).Grow(1).AutoFocus()
 			if inp.Submitted() {
 				target := strings.TrimSpace(panel.pathDraft)
 				panel.editingPath = false

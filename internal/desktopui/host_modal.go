@@ -543,9 +543,9 @@ func (a *App) renderHostModal(c *ui.Context) {
 			idx   int
 			label string
 		}{
-			{0, "连接与认证"},
-			{1, "路由与网络" + routeBadge},
-			{2, "分组与备注" + metaBadge},
+			{0, a.tr("连接与认证", "Connection & Auth")},
+			{1, a.tr("路由与网络", "Routing & Network") + routeBadge},
+			{2, a.tr("分组与备注", "Group & Notes") + metaBadge},
 		}
 		ui.Row(c).Gap(6).Padding(4).Radius(9).Background(colInputBg).Border(1, colBorder).Children(func() {
 			for _, item := range tabItems {
@@ -583,10 +583,10 @@ func (a *App) renderHostModal(c *ui.Context) {
 		errorBanner(c, f.errMsg)
 
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if subtleButton(c, "取消", 6, 14).Clicked() {
+			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeHostModal()
 			}
-			if glowPrimaryButton(c, "保存", 6, 16).Clicked() {
+			if glowPrimaryButton(c, a.tr("保存", "Save"), 6, 16).Clicked() {
 				a.saveHostForm()
 			}
 		})
@@ -602,28 +602,28 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 
 	// Card 1: Basic connection (2 clean rows: Name, then Address + Port + Username)
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(8).Children(func() {
-		ui.Field(c, "主机名称 *", func() {
-			if ui.TextInput(c.Key("host-name"), &f.name).Placeholder("例如：生产-Web-01").AutoFocus().Submitted() {
+		ui.Field(c, a.tr("主机名称 *", "Name *"), func() {
+			if ui.TextInput(c.Key("host-name"), &f.name).Placeholder(a.tr("例如：生产-Web-01", "e.g. prod-web-01")).AutoFocus().Submitted() {
 				a.saveHostForm()
 			}
 		})
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Column(c).Grow(3).Children(func() {
-				ui.Field(c, "主机地址 *", func() {
-					if ui.TextInput(c.Key("host-addr"), &f.address).Placeholder("10.0.0.12 或域名").Submitted() {
+				ui.Field(c, a.tr("主机地址 *", "Host / IP *"), func() {
+					if ui.TextInput(c.Key("host-addr"), &f.address).Placeholder(a.tr("10.0.0.12 或域名", "10.0.0.12 or hostname")).Submitted() {
 						a.saveHostForm()
 					}
 				})
 			})
 			ui.Column(c).Width(78).Children(func() {
-				ui.Field(c, "端口", func() {
+				ui.Field(c, a.tr("端口", "Port"), func() {
 					if ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22").Submitted() {
 						a.saveHostForm()
 					}
 				})
 			})
 			ui.Column(c).Grow(2).Children(func() {
-				ui.Field(c, "用户名 *", func() {
+				ui.Field(c, a.tr("用户名 *", "Username *"), func() {
 					if ui.TextInput(c.Key("host-user"), &f.username).Placeholder("root").Submitted() {
 						a.saveHostForm()
 					}
@@ -638,10 +638,10 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			kind  store.AuthType
 			label string
 		}{
-			{store.AuthPrivateKey, "公私钥"},
-			{store.AuthPassword, "密码"},
+			{store.AuthPrivateKey, a.tr("公私钥", "Private Key")},
+			{store.AuthPassword, a.tr("密码", "Password")},
 			{store.AuthAgent, "Agent"},
-			{store.AuthInteractive, "交互认证"},
+			{store.AuthInteractive, a.tr("交互认证", "Interactive")},
 		}
 		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
 			for _, opt := range authChoices {
@@ -668,11 +668,11 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		case store.AuthAgent:
 			a.renderAgentFields(c, f)
 		case store.AuthInteractive:
-			ui.Text(c, "连接时按服务端提示动态输入口令或一次性验证码。").FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, a.tr("连接时按服务端提示动态输入口令或一次性验证码。", "Prompts dynamically for server challenges or OTP codes.")).FontSize(12).TextColor(colTextMuted)
 		case store.AuthPassword:
-			ui.Field(c, "SSH 密码"+secretHint, func() {
+			ui.Field(c, a.tr("SSH 密码", "SSH Password")+secretHint, func() {
 				if ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
-					Password().Placeholder("输入登录密码").Submitted() {
+					Password().Placeholder(a.tr("输入登录密码", "Enter password")).Submitted() {
 					a.saveHostForm()
 				}
 			})
@@ -680,11 +680,11 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			if len(a.sshKeys) > 0 {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Grow(1).Children(func() {
-						if labelPicker(c.Key("host-shared-key"), &f.sshKeyID, []store.HostLabel{{Name: "使用单独私钥"}}, a.sshKeys) {
+						if labelPicker(c.Key("host-shared-key"), &f.sshKeyID, []store.HostLabel{{Name: a.tr("使用单独私钥", "Use inline key")}}, a.sshKeys) {
 							f.clearSecrets()
 						}
 					})
-					if subtleButton(c, "密钥库", 5, 10).Clicked() {
+					if subtleButton(c, a.tr("密钥库", "Keys"), 5, 10).Clicked() {
 						a.openSSHKeyEditorOverlay()
 					}
 				})
@@ -692,23 +692,23 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			if f.sshKeyID == 0 {
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "私钥内容"+secretHint).FontSize(12).TextColor(colTextMuted)
+						ui.Text(c, a.tr("私钥内容", "Private Key")+secretHint).FontSize(12).TextColor(colTextMuted)
 						ui.Row(c).Gap(6).Children(func() {
-							if applyDisabledButton(subtleButton(c, "从文件导入", 3, 9), f.pickingKey).Clicked() {
+							if applyDisabledButton(subtleButton(c, a.tr("从文件导入", "Import File"), 3, 9), f.pickingKey).Clicked() {
 								a.triggerPickPrivateKey()
 							}
 							if len(a.sshKeys) == 0 {
-								if subtleButton(c, "密钥库", 3, 9).Clicked() {
+								if subtleButton(c, a.tr("密钥库", "Keys"), 3, 9).Clicked() {
 									a.openSSHKeyEditorOverlay()
 								}
 							}
 						})
 					})
 					ui.TextArea(c.Key(fmt.Sprintf("host-key-%d", f.secretGen)), &f.privateKey).
-						Height(84).Placeholder("粘贴 PEM / OpenSSH 私钥，或点击右上角从文件导入")
+						Height(84).Placeholder(a.tr("粘贴 PEM / OpenSSH 私钥，或点击右上角从文件导入", "Paste PEM / OpenSSH private key, or import from file"))
 				})
 				if ui.TextInput(c.Key(fmt.Sprintf("host-pass-%d", f.secretGen)), &f.passphrase).
-					Password().Placeholder("私钥口令 Passphrase（未加密可留空）").Submitted() {
+					Password().Placeholder(a.tr("私钥口令 Passphrase（未加密可留空）", "Key passphrase (optional)")).Submitted() {
 					a.saveHostForm()
 				}
 			}
@@ -718,28 +718,28 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 	// Compact single-row security, OTP and recording toggles
 	ui.Row(c).Padding(9, 12).Radius(8).Background(ui.RGBA(15, 23, 42, 0.42)).Border(1, colBorder).
 		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, "高危命令守卫").
-			Tooltip("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界")
+		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, a.tr("高危命令守卫", "Command Guard")).
+			Tooltip(a.tr("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界", "Client-side guard against destructive commands like rm -rf /, mkfs, and dd"))
 		if f.authType == store.AuthPassword || f.authType == store.AuthPrivateKey || f.authType == store.AuthAgent {
-			ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, "允许 OTP 二次认证").
-				Tooltip("允许服务端在主认证后追加 Keyboard-Interactive / OTP 挑战")
+			ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, a.tr("允许 OTP 二次认证", "Allow OTP")).
+				Tooltip(a.tr("允许服务端在主认证后追加 Keyboard-Interactive / OTP 挑战", "Allow server Keyboard-Interactive / OTP challenge after primary auth"))
 		}
-		ui.Checkbox(c.Key("host-record"), &f.recordSession, "录制会话").
-			Tooltip("在本机加密录制终端输出（不含输入内容）；关闭后该主机的新会话不生成录像，连接仍写入审计日志")
+		ui.Checkbox(c.Key("host-record"), &f.recordSession, a.tr("录制会话", "Record Session")).
+			Tooltip(a.tr("在本机加密录制终端输出（不含输入内容）；关闭后该主机的新会话不生成录像，连接仍写入审计日志", "Encrypt terminal output locally (output only). Disabled hosts still log connections."))
 	})
 }
 
 func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 	sectionBg := ui.RGBA(15, 23, 42, 0.55)
 	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
-		ui.Field(c, "路由模式", func() {
+		ui.Field(c, a.tr("路由模式", "Route Mode"), func() {
 			modes := []struct {
 				mode  store.RouteMode
 				label string
 			}{
-				{store.RouteTCPJump, "TCP 跳板/直连"},
-				{store.RoutePTYJump, "交互式 PTY 跳板"},
-				{store.RouteProxyCommand, "ProxyCommand 网关"},
+				{store.RouteTCPJump, a.tr("TCP 跳板/直连", "TCP / Direct")},
+				{store.RoutePTYJump, a.tr("交互式 PTY 跳板", "Interactive PTY Jump")},
+				{store.RouteProxyCommand, a.tr("ProxyCommand 网关", "ProxyCommand")},
 			}
 			ui.Row(c).Gap(4).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
 				for _, item := range modes {
@@ -764,26 +764,26 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 		})
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c.Key("host-is-bastion"), &f.isBastion, "标记为跳板机 / 堡垒机角色")
-			ui.Checkbox(c.Key("host-forward-agent"), &f.forwardAgent, "允许 SSH Agent Forwarding")
+			ui.Checkbox(c.Key("host-is-bastion"), &f.isBastion, a.tr("标记为跳板机 / 堡垒机角色", "Mark as Bastion / Jump Host"))
+			ui.Checkbox(c.Key("host-forward-agent"), &f.forwardAgent, a.tr("允许 SSH Agent Forwarding", "Enable Agent Forwarding"))
 		})
 		if f.forwardAgent {
 			ui.Box(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-				ui.Text(c, "安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并写入安全审计日志。").
+				ui.Text(c, a.tr("安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并写入安全审计日志。", "Warning: Agent Forwarding lets the remote host sign using your local SSH Agent during the session. Audited after host key verification.")).
 					FontSize(11).TextColor(colWarn)
 			})
 		}
 
 		if f.routeMode == store.RouteProxyCommand {
-			ui.Field(c, "ProxyCommand 可执行程序路径 *", func() {
-				if ui.TextInput(c.Key("host-proxy-cmd-bin"), &f.proxyCmdBin).Placeholder("例如：aws、cloudflared 或 tsh").Submitted() {
+			ui.Field(c, a.tr("ProxyCommand 可执行程序路径 *", "Executable Path *"), func() {
+				if ui.TextInput(c.Key("host-proxy-cmd-bin"), &f.proxyCmdBin).Placeholder(a.tr("例如：aws、cloudflared 或 tsh", "e.g. aws, cloudflared, or tsh")).Submitted() {
 					a.saveHostForm()
 				}
 			})
-			ui.Field(c, "参数数组", func() {
+			ui.Field(c, a.tr("参数数组", "Arguments (one per line)"), func() {
 				ui.TextArea(c.Key("host-proxy-cmd-args"), &f.proxyCmdArgsText).Height(72).
-					Placeholder("每行一个参数，仅允许 %h / %p / %r，禁止 sh -c\n例如：\naccess\nssh\n--hostname\n%h").
-					Tooltip("每行一个参数，仅支持 %h / %p / %r 占位符，禁止 shell 包装")
+					Placeholder(a.tr("每行一个参数，仅允许 %h / %p / %r，禁止 sh -c\n例如：\naccess\nssh\n--hostname\n%h", "One arg per line; only %h / %p / %r allowed\ne.g.\naccess\nssh\n--hostname\n%h")).
+					Tooltip(a.tr("每行一个参数，仅支持 %h / %p / %r 占位符，禁止 shell 包装", "One argument per line. Placeholders: %h / %p / %r. No shell wrappers."))
 			})
 		} else {
 			a.renderJumpChain(c, f)
@@ -853,27 +853,27 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 		}
 
 		if f.routeMode != store.RouteProxyCommand {
-			ui.Field(c, "首跳代理", func() {
+			ui.Field(c, a.tr("首跳代理", "Upstream Proxy"), func() {
 				ui.RadioGroup(c, func() {
-					ui.Radio(c, &f.proxyKind, store.ProxyDirect, "不使用代理")
+					ui.Radio(c, &f.proxyKind, store.ProxyDirect, a.tr("不使用代理", "None"))
 					ui.Radio(c, &f.proxyKind, store.ProxyHTTP, "HTTP CONNECT")
 					ui.Radio(c, &f.proxyKind, store.ProxySOCKS5, "SOCKS5")
 				}).Row().Gap(10)
 				if f.proxyKind != store.ProxyDirect {
-					if ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder("主机:端口").Submitted() {
+					if ui.TextInput(c.Key("upstream-proxy"), &f.proxyAddress).Placeholder(a.tr("主机:端口", "host:port")).Submitted() {
 						a.saveHostForm()
 					}
 				}
 			})
 		}
 
-		ui.Field(c, "SSH 心跳间隔（秒）", func() {
-			if ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder("0 表示关闭").Submitted() {
+		ui.Field(c, a.tr("SSH 心跳间隔（秒）", "Keep-Alive Interval (sec)"), func() {
+			if ui.TextInput(c.Key("host-ssh-keepalive"), &f.keepAliveSeconds).Placeholder(a.tr("0 表示关闭", "0 to disable")).Submitted() {
 				a.saveHostForm()
 			}
 		})
 		if f.routePending && len(f.jumpIDs) == 0 && f.routeMode != store.RouteProxyCommand {
-			ui.Checkbox(c.Key("host-confirm-direct"), &f.confirmDirect, "导入的路由待配置，我已确认改为直连")
+			ui.Checkbox(c.Key("host-confirm-direct"), &f.confirmDirect, a.tr("导入的路由待配置，我已确认改为直连", "Confirm direct connection (skip pending route)"))
 		}
 	})
 }
@@ -884,13 +884,13 @@ func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
 		a.renderHostFormLabels(c, f)
 		hlOpts := hostHighlightOptions()
 		curHL := hostHighlightLabel(f.highlightScheme)
-		ui.Field(c, "语法高亮", func() {
+		ui.Field(c, a.tr("语法高亮", "Syntax Highlighting"), func() {
 			if ui.Select(c.Key("host-highlight-scheme"), &curHL, hlOpts).Changed() {
 				f.highlightScheme = hostHighlightIDByLabel(curHL)
 			}
 		})
-		ui.Field(c, "备注", func() {
-			if ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder("可选备注信息").Submitted() {
+		ui.Field(c, a.tr("备注", "Notes"), func() {
+			if ui.TextInput(c.Key("host-notes"), &f.notes).Placeholder(a.tr("可选备注信息", "Optional notes")).Submitted() {
 				a.saveHostForm()
 			}
 		})
@@ -923,9 +923,9 @@ func (a *App) renderDeleteHostDialog(c *ui.Context) {
 	}
 	target := *a.deleteTarget
 	res := ui.AlertDialog(c, &a.deleteAsk,
-		"删除主机 "+target.Name+"？",
-		"确认删除该主机及其加密凭据？该主机已打开的终端会话将被同步关闭。",
-		"取消", "确认删除")
+		a.trf("删除主机 %s？", "Delete Host %s?", target.Name),
+		a.tr("确认删除该主机及其加密凭据？该主机已打开的终端会话将被同步关闭。", "Delete this host and its encrypted credentials? Active sessions will be closed."),
+		a.tr("取消", "Cancel"), a.tr("确认删除", "Delete"))
 	if res == 1 {
 		a.deleteHost(target)
 		a.deleteTarget = nil

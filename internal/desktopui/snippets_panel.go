@@ -227,7 +227,7 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 	dialog := ui.DialogBase(c.Key(p), &p.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 680)
 		panel.MaxHeight(610)
-		modalHeader(c, "命令片段", func() { p.open = false })
+		modalHeader(c, a.tr("命令片段", "Snippets"), func() { p.open = false })
 		errorBanner(c, p.err)
 		if p.form != nil {
 			a.renderSnippetForm(c, p)
@@ -236,15 +236,15 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 		ready := p.live != nil && p.live.SnippetReady()
 		if p.live != nil {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "目标："+p.pane.promptTarget(p.pane.host.Name)).FontSize(12).TextColor(colTextSecondary).SingleLine().Shrink(1)
+				ui.Text(c, a.tr("目标：", "Target: ")+p.pane.promptTarget(p.pane.host.Name)).FontSize(12).TextColor(colTextSecondary).SingleLine().Shrink(1)
 				if !ready {
-					ui.Text(c, "Shell 尚未就绪").FontSize(11.5).TextColor(colWarn).
-						Tooltip("请在远端 Bash 或 Zsh 启用 shell 集成，重连后回到空闲提示符即可插入或执行。")
+					ui.Text(c, a.tr("Shell 尚未就绪", "Shell not ready")).FontSize(11.5).TextColor(colWarn).
+						Tooltip(a.tr("请在远端 Bash 或 Zsh 启用 shell 集成，重连后回到空闲提示符即可插入或执行。", "Enable shell integration (OSC 133) in remote Bash/Zsh to insert or run snippets at an idle prompt."))
 					c.After(200 * time.Millisecond)
 				}
 			})
 		} else {
-			ui.Text(c, "当前无已连接的 SSH 窗格，仅支持管理片段。").FontSize(12).TextColor(colTextDim)
+			ui.Text(c, a.tr("当前无已连接的 SSH 窗格，仅支持管理片段。", "No connected SSH pane. Managing snippets only.")).FontSize(12).TextColor(colTextDim)
 		}
 
 		filtered := a.filteredSnippets(p)
@@ -283,7 +283,7 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 			OnShortcut(0, ui.KeyUp, func() { moveSelection(-1) })
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			inp := ui.TextInput(c.Key("snippet-query"), &p.query).Label("查找片段").Placeholder("搜索标题、标签、主机或分组").Grow(1).AutoFocus()
+			inp := ui.TextInput(c.Key("snippet-query"), &p.query).Label(a.tr("查找片段", "Find snippets")).Placeholder(a.tr("搜索标题、标签、主机或分组", "Search title, tags, host, or group")).Grow(1).AutoFocus()
 			if inp.Changed() && len(filtered) > 0 {
 				p.selectedID = filtered[0].ID
 				if p.live != nil {
@@ -298,14 +298,14 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 					}
 				}
 			}
-			if glowPrimaryButton(c, "新建片段", 5, 10).Clicked() {
+			if glowPrimaryButton(c, a.tr("新建片段", "New Snippet"), 5, 10).Clicked() {
 				p.clearPreview()
 				p.form = &snippetForm{item: store.Snippet{Scope: store.SnippetGlobal}}
 				p.err = ""
 			}
 		})
 		if p.live != nil {
-			ui.Checkbox(c.Key("snippet-applicable"), &p.applicable, "仅显示当前目标可用的片段")
+			ui.Checkbox(c.Key("snippet-applicable"), &p.applicable, a.tr("仅显示当前目标可用的片段", "Only show snippets for current host"))
 		}
 		ui.Scroll(c.Key("snippet-list")).MaxHeight(370).Gap(5).Children(func() {
 			for _, item := range filtered {
@@ -314,9 +314,9 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 				a.renderSnippetRow(c.Key(item.ID), p, item, scope, ready && applies)
 			}
 			if len(filtered) == 0 {
-				emptyMsg := "没有匹配的片段"
+				emptyMsg := a.tr("没有匹配的片段", "No matching snippets")
 				if len(p.entries) == 0 {
-					emptyMsg = "暂无命令片段，点击右上角「新建片段」添加"
+					emptyMsg = a.tr("暂无命令片段，点击右上角「新建片段」添加", "No snippets yet. Click \"New Snippet\" to add one.")
 				}
 				ui.Box(c).Padding(18, 12).Center().Children(func() {
 					ui.Text(c, emptyMsg).FontSize(12).TextColor(colTextMuted)
@@ -356,18 +356,18 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 			}
 
 			if p.previewID != item.ID {
-				if subtleButton(c, "预览", 4, 7).Clicked() {
+				if subtleButton(c, a.tr("预览", "Preview"), 4, 7).Clicked() {
 					p.selectedID = item.ID
 					a.loadSnippetPreview(p, item.ID)
 				}
 			}
-			if applyDisabledButton(subtleButton(c, "填入", 4, 8), !canApply).Tooltip("插入命令草稿到终端提示符（需手动回车）").Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("填入", "Insert"), 4, 8), !canApply).Tooltip(a.tr("插入命令草稿到终端提示符（需手动回车）", "Insert command draft at prompt (manual Enter)")).Clicked() {
 				a.startPaneSnippet(p, item, false)
 			}
-			if applyDisabledButton(glowPrimaryButton(c, "执行", 4, 8), !canApply).Tooltip("立即发送并执行命令").Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, a.tr("执行", "Run"), 4, 8), !canApply).Tooltip(a.tr("立即发送并执行命令", "Send and execute immediately")).Clicked() {
 				a.startPaneSnippet(p, item, true)
 			}
-			if subtleButton(c, "编辑", 4, 7).Clicked() {
+			if subtleButton(c, a.tr("编辑", "Edit"), 4, 7).Clicked() {
 				meta, command, err := a.store.ReadSnippet(context.Background(), a.vault, item.ID)
 				if err != nil {
 					p.err = err.Error()
@@ -379,7 +379,7 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 				crypto.Zeroize(command)
 			}
 			if p.deleteID == item.ID {
-				if dangerActionButton(c, "确认删除", 4, 7).Clicked() {
+				if dangerActionButton(c, a.tr("确认删除", "Delete"), 4, 7).Clicked() {
 					p.deleteID = 0
 					if err := a.store.DeleteSnippet(context.Background(), a.vault, item.ID); err != nil {
 						p.err = err.Error()
@@ -387,10 +387,10 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 						a.reloadSnippets(p)
 					}
 				}
-				if subtleButton(c, "取消", 4, 7).Clicked() {
+				if subtleButton(c, a.tr("取消", "Cancel"), 4, 7).Clicked() {
 					p.deleteID = 0
 				}
-			} else if subtleButton(c, "删除", 4, 7).Clicked() {
+			} else if subtleButton(c, a.tr("删除", "Delete"), 4, 7).Clicked() {
 				p.deleteID = item.ID
 			}
 		})
@@ -404,38 +404,38 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 
 func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 	form := p.form
-	heading := "新建片段"
+	heading := a.tr("新建片段", "New Snippet")
 	if form.item.ID != 0 {
-		heading = "编辑片段"
+		heading = a.tr("编辑片段", "Edit Snippet")
 	}
 	ui.Column(c).Gap(8).OnShortcut(0, ui.KeyEscape, func() {
 		p.closeForm()
 		p.err = ""
 	}).Children(func() {
 		ui.Text(c, heading).FontSize(13).Bold().TextColor(colTextSecondary)
-		ui.Field(c, "标题 *", func() {
-			if ui.TextInput(c.Key("snippet-title"), &form.item.Title).Label("片段标题").Placeholder("例如：查看磁盘占用").FillWidth().AutoFocus().Submitted() {
+		ui.Field(c, a.tr("标题 *", "Title *"), func() {
+			if ui.TextInput(c.Key("snippet-title"), &form.item.Title).Label(a.tr("片段标题", "Title")).Placeholder(a.tr("例如：查看磁盘占用", "e.g. Check disk usage")).FillWidth().AutoFocus().Submitted() {
 				a.saveSnippetForm(p)
 			}
 		})
-		ui.Field(c, "标签（逗号分隔）", func() {
-			if ui.TextInput(c.Key("snippet-tags"), &form.tags).Label("片段标签").Placeholder("例如：ops, disk").FillWidth().Submitted() {
+		ui.Field(c, a.tr("标签（逗号分隔）", "Tags (comma-separated)"), func() {
+			if ui.TextInput(c.Key("snippet-tags"), &form.tags).Label(a.tr("片段标签", "Tags")).Placeholder(a.tr("例如：ops, disk", "e.g. ops, disk")).FillWidth().Submitted() {
 				a.saveSnippetForm(p)
 			}
 		})
-		ui.Field(c, "命令 *", func() {
-			if ui.TextInput(c.Key("snippet-command"), &form.command).Label("片段命令").Placeholder("单行命令，如 df -h").FillWidth().Submitted() {
+		ui.Field(c, a.tr("命令 *", "Command *"), func() {
+			if ui.TextInput(c.Key("snippet-command"), &form.command).Label(a.tr("片段命令", "Command")).Placeholder(a.tr("单行命令，如 df -h", "Single-line command, e.g. df -h")).FillWidth().Submitted() {
 				a.saveSnippetForm(p)
 			}
 		})
-		ui.Field(c, "适用范围", func() {
+		ui.Field(c, a.tr("适用范围", "Scope"), func() {
 			ui.PopoverMenuButton(c.Key("snippet-scope"), a.snippetScopeLabel(form.item), func(menu *ui.Menu) {
-				if menu.Item("所有主机").Chosen() {
+				if menu.Item(a.tr("所有主机", "All Hosts")).Chosen() {
 					form.item.Scope, form.item.HostID, form.item.GroupID = store.SnippetGlobal, 0, 0
 				}
-				menu.Submenu("限定主机", func(sub *ui.Menu) {
+				menu.Submenu(a.tr("限定主机", "Specific Host"), func(sub *ui.Menu) {
 					if len(a.hosts) == 0 {
-						sub.Item("暂无主机").Disabled(true)
+						sub.Item(a.tr("暂无主机", "No hosts")).Disabled(true)
 						return
 					}
 					for _, host := range a.hosts {
@@ -444,9 +444,9 @@ func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 						}
 					}
 				})
-				menu.Submenu("限定分组", func(sub *ui.Menu) {
+				menu.Submenu(a.tr("限定分组", "Specific Group"), func(sub *ui.Menu) {
 					if len(a.hostGroups) == 0 {
-						sub.Item("暂无分组").Disabled(true)
+						sub.Item(a.tr("暂无分组", "No groups")).Disabled(true)
 						return
 					}
 					for _, group := range a.hostGroups {
@@ -458,10 +458,10 @@ func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 			})
 		})
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if subtleButton(c, "取消编辑", 5, 9).Clicked() {
+			if subtleButton(c, a.tr("取消编辑", "Cancel"), 5, 9).Clicked() {
 				p.closeForm()
 				p.err = ""
-			} else if glowPrimaryButton(c, "保存片段", 5, 10).Clicked() {
+			} else if glowPrimaryButton(c, a.tr("保存片段", "Save"), 5, 10).Clicked() {
 				a.saveSnippetForm(p)
 			}
 		})
@@ -471,19 +471,19 @@ func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 func (a *App) snippetScopeLabel(item store.Snippet) string {
 	switch item.Scope {
 	case store.SnippetGlobal:
-		return "所有主机"
+		return a.tr("所有主机", "All Hosts")
 	case store.SnippetHost:
 		for _, host := range a.hosts {
 			if item.HostID == host.ID {
-				return "主机：" + host.Name
+				return a.tr("主机：", "Host: ") + host.Name
 			}
 		}
 	case store.SnippetGroup:
 		for _, group := range a.hostGroups {
 			if item.GroupID == group.ID {
-				return "分组：" + group.Name
+				return a.tr("分组：", "Group: ") + group.Name
 			}
 		}
 	}
-	return "待重新关联"
+	return a.tr("待重新关联", "Unlinked")
 }

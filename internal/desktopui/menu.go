@@ -22,7 +22,9 @@ const (
 	menuIDOpenDataDir       = "session.open_data_dir"
 	menuIDSessionQuit       = "session.quit"
 	menuIDTerminalFind      = "terminal.find"
+	menuIDCommandPalette    = "view.command_palette"
 	menuIDSnippets          = "terminal.snippets"
+	menuIDSyncInput         = "terminal.sync_input"
 	menuIDClearScreen       = "terminal.clear_screen"
 	menuIDClearScrollback   = "terminal.clear_scrollback"
 	menuIDSplitRight        = "terminal.split_right"
@@ -45,6 +47,8 @@ const (
 	menuIDToggleSidebar     = "view.toggle_sidebar"
 	menuIDPrevTab           = "view.prev_tab"
 	menuIDNextTab           = "view.next_tab"
+	menuIDLangZhCN          = "view.lang_zh_cn"
+	menuIDLangEn            = "view.lang_en"
 	menuIDLockVault         = "security.lock_vault"
 	menuIDVaultExport       = "security.export_vault"
 	menuIDVaultRestore      = "security.restore_vault"
@@ -73,6 +77,7 @@ type menuState struct {
 	canSplit       bool
 	canCyclePane   bool
 	paneZoomed     bool
+	syncInputOn    bool
 	canCycleTab    bool
 	canForward     bool
 	canSFTP        bool
@@ -85,6 +90,8 @@ type menuState struct {
 	highlightScheme string
 	canRecord       bool
 	recordingOn     bool
+	canPalette      bool
+	lang            string
 }
 
 func isDarwinGOOS(goos string) bool {
@@ -108,7 +115,7 @@ func (a *App) openDataDirAsync() {
 	go func() {
 		if err := openFn(dir); err != nil {
 			a.runUI(func() {
-				a.pushToast("无法打开数据目录", err.Error(), "error")
+				a.pushToast(a.tr("无法打开数据目录", "Failed to open data directory"), err.Error(), "error")
 			})
 		}
 	}()
@@ -120,7 +127,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	sessionItems := []*mygo.MenuItem{
 		{
 			ID:          menuIDNewLocal,
-			Label:       "新建本地终端",
+			Label:       a.tr("新建本地终端", "New Local Terminal"),
 			Accelerator: menuShortcut(goos, "Cmd+T", "Ctrl+Shift+T"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -131,7 +138,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDNewHost,
-			Label:       "新建 SSH 主机…",
+			Label:       a.tr("新建 SSH 主机…", "New SSH Host..."),
 			Accelerator: menuShortcut(goos, "Cmd+N", "Ctrl+Shift+N"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -146,7 +153,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDQuickJump,
-			Label:       "跳板临时直连…",
+			Label:       a.tr("跳板临时直连…", "Quick Jump..."),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+J", "Ctrl+Shift+J"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -161,7 +168,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:    menuIDImportConfig,
-			Label: "导入 OpenSSH 配置…",
+			Label: a.tr("导入 OpenSSH 配置…", "Import OpenSSH Config..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openHostImport)
 			},
@@ -169,7 +176,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:          menuIDReconnect,
-			Label:       "重连 / 重启当前会话",
+			Label:       a.tr("重连 / 重启当前会话", "Reconnect / Restart Session"),
 			Accelerator: menuShortcut(goos, "Cmd+R", "Ctrl+Shift+R"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -180,7 +187,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDCloseTab,
-			Label:       "关闭当前窗格",
+			Label:       a.tr("关闭当前窗格", "Close Pane"),
 			Accelerator: menuShortcut(goos, "Cmd+W", "Ctrl+Shift+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -191,7 +198,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDCloseWorkspaceTab,
-			Label:       "关闭当前标签页",
+			Label:       a.tr("关闭当前标签页", "Close Tab"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+W", "Ctrl+Alt+Shift+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -202,7 +209,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDCloseAllTabs,
-			Label:       "关闭所有会话…",
+			Label:       a.tr("关闭所有会话…", "Close All Sessions..."),
 			Accelerator: menuShortcut(goos, "Cmd+Alt+W", "Ctrl+Alt+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -214,7 +221,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    menuIDOpenDataDir,
-			Label: "打开数据目录…",
+			Label: a.tr("打开数据目录…", "Open Data Directory..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					a.openDataDirAsync()
@@ -227,7 +234,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			mygo.Separator(),
 			&mygo.MenuItem{
 				ID:    menuIDSessionQuit,
-				Label: "退出",
+				Label: a.tr("退出", "Quit"),
 				Role:  mygo.RoleQuit,
 			},
 		)
@@ -236,7 +243,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	terminalItems := []*mygo.MenuItem{
 		{
 			ID:          menuIDTerminalFind,
-			Label:       "查找终端内容…",
+			Label:       a.tr("查找终端内容…", "Find..."),
 			Accelerator: menuShortcut(goos, "Cmd+F", "Ctrl+Shift+F"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openTerminalFind)
@@ -244,7 +251,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDSnippets,
-			Label:       "命令片段…",
+			Label:       a.tr("命令片段…", "Snippets..."),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+P", "Ctrl+Shift+P"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openSnippetPanel)
@@ -252,7 +259,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:    menuIDForwardPanel,
-			Label: "端口转发…",
+			Label: a.tr("端口转发…", "Port Forwarding..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					if active := a.activeSessionTab(); active != nil && active.kind == tabKindSSH && active.status == "connected" && !a.hasBlockingModal(active) {
@@ -263,7 +270,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:    menuIDSFTPDrawer,
-			Label: "切换远程文件面板",
+			Label: a.tr("切换远程文件面板", "Toggle SFTP Drawer"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					if active := a.activeSessionTab(); active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) && !a.hasBlockingModal(active) {
@@ -275,7 +282,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:          menuIDSplitRight,
-			Label:       "向右分屏",
+			Label:       a.tr("向右分屏", "Split Right"),
 			Accelerator: menuShortcut(goos, "Cmd+D", "Ctrl+Shift+D"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -288,7 +295,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDSplitDown,
-			Label:       "向下分屏",
+			Label:       a.tr("向下分屏", "Split Down"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+D", "Ctrl+Alt+D"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -301,7 +308,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDPrevPane,
-			Label:       "上一个窗格",
+			Label:       a.tr("上一个窗格", "Previous Pane"),
 			Accelerator: menuShortcut(goos, "Cmd+Alt+Left", "Ctrl+Alt+Left"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -314,7 +321,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDNextPane,
-			Label:       "下一个窗格",
+			Label:       a.tr("下一个窗格", "Next Pane"),
 			Accelerator: menuShortcut(goos, "Cmd+Alt+Right", "Ctrl+Alt+Right"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -327,7 +334,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDPaneZoom,
-			Label:       "缩放当前窗格",
+			Label:       a.tr("缩放当前窗格", "Zoom Active Pane"),
 			Type:        mygo.MenuItemCheckbox,
 			Accelerator: menuShortcut(goos, "Cmd+Shift+Enter", "Ctrl+Shift+Enter"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
@@ -339,11 +346,25 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				})
 			},
 		},
+		{
+			ID:          menuIDSyncInput,
+			Label:       a.tr("同步输入到所有窗格", "Sync Input Across Panes"),
+			Type:        mygo.MenuItemCheckbox,
+			Accelerator: menuShortcut(goos, "Cmd+Shift+I", "Ctrl+Shift+I"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() {
+					if !a.hasBlockingModal(a.activeSessionTab()) {
+						a.toggleWorkspaceSyncInput()
+						a.syncAppMenu()
+					}
+				})
+			},
+		},
 		mygo.Separator(),
 		{
 			ID:          menuIDClearScreen,
-			Label:       "清屏",
-			Accelerator: menuShortcut(goos, "Cmd+K", "Ctrl+Shift+K"),
+			Label:       a.tr("清屏", "Clear Screen"),
+			Accelerator: menuShortcut(goos, "Cmd+Shift+K", "Ctrl+Alt+K"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					if !a.hasBlockingModal(a.activeSessionTab()) {
@@ -354,7 +375,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:    menuIDClearScrollback,
-			Label: "清除回滚历史",
+			Label: a.tr("清除回滚历史", "Clear Scrollback"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					if !a.hasBlockingModal(a.activeSessionTab()) {
@@ -365,11 +386,11 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
-			Label: "语法高亮",
+			Label: a.tr("语法高亮", "Syntax Highlighting"),
 			Submenu: []*mygo.MenuItem{
 				{
 					ID:          menuIDHighlightToggle,
-					Label:       "切换当前窗格高亮",
+					Label:       a.tr("切换当前窗格高亮", "Toggle Pane Highlighting"),
 					Accelerator: menuShortcut(goos, "Cmd+Shift+H", "Ctrl+Shift+H"),
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(a.toggleActiveTabHighlight)
@@ -386,7 +407,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				},
 				{
 					ID:    menuIDHighlightLogs,
-					Label: "日志（Logs）",
+					Label: a.tr("日志（Logs）", "Logs"),
 					Type:  mygo.MenuItemCheckbox,
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeLogs) })
@@ -394,7 +415,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				},
 				{
 					ID:    menuIDHighlightNetwork,
-					Label: "网络设备（Network）",
+					Label: a.tr("网络设备（Network）", "Network"),
 					Type:  mygo.MenuItemCheckbox,
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeNetwork) })
@@ -402,7 +423,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				},
 				{
 					ID:    menuIDHighlightOff,
-					Label: "关闭",
+					Label: a.tr("关闭", "Off"),
 					Type:  mygo.MenuItemCheckbox,
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() { a.setActiveTabHighlightScheme(termhighlight.SchemeOff) })
@@ -411,7 +432,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				mygo.Separator(),
 				{
 					ID:    menuIDHighlightRules,
-					Label: "自定义规则与标签绑定…",
+					Label: a.tr("自定义规则与标签绑定…", "Custom Rules & Tag Bindings..."),
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() {
 							a.openHighlightRulesModal()
@@ -424,7 +445,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:          menuIDZoomIn,
-			Label:       "增大字号",
+			Label:       a.tr("增大字号", "Increase Font Size"),
 			Accelerator: menuShortcut(goos, "Cmd+=", "Ctrl+="),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -435,7 +456,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDZoomOut,
-			Label:       "减小字号",
+			Label:       a.tr("减小字号", "Decrease Font Size"),
 			Accelerator: menuShortcut(goos, "Cmd+-", "Ctrl+-"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -446,7 +467,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDZoomReset,
-			Label:       "重置字号",
+			Label:       a.tr("重置字号", "Reset Font Size"),
 			Accelerator: menuShortcut(goos, "Cmd+0", "Ctrl+0"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -458,7 +479,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    menuIDTerminalPrefs,
-			Label: "终端偏好设置...",
+			Label: a.tr("终端偏好设置...", "Terminal Preferences..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					a.openTerminalPrefsModal()
@@ -470,8 +491,20 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 
 	viewItems := []*mygo.MenuItem{
 		{
+			ID:          menuIDCommandPalette,
+			Label:       a.tr("命令面板…", "Command Palette..."),
+			Accelerator: menuShortcut(goos, "Cmd+K", "Ctrl+Shift+K"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() {
+					a.toggleCommandPalette()
+					a.syncAppMenu()
+				})
+			},
+		},
+		mygo.Separator(),
+		{
 			ID:          menuIDToggleSidebar,
-			Label:       "显示主机侧边栏",
+			Label:       a.tr("显示主机侧边栏", "Show Host Sidebar"),
 			Type:        mygo.MenuItemCheckbox,
 			Checked:     !a.sidebarHidden,
 			Accelerator: menuShortcut(goos, "Cmd+B", "Ctrl+Shift+B"),
@@ -482,10 +515,31 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				})
 			},
 		},
+		{
+			Label: a.tr("语言 / Language", "Language / 语言"),
+			Submenu: []*mygo.MenuItem{
+				{
+					ID:    menuIDLangZhCN,
+					Label: "简体中文",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setLanguage(LangZhCN) })
+					},
+				},
+				{
+					ID:    menuIDLangEn,
+					Label: "English",
+					Type:  mygo.MenuItemCheckbox,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.runUI(func() { a.setLanguage(LangEn) })
+					},
+				},
+			},
+		},
 		mygo.Separator(),
 		{
 			ID:          menuIDPrevTab,
-			Label:       "上一个标签页",
+			Label:       a.tr("上一个标签页", "Previous Tab"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+[", "Ctrl+Shift+PageUp"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -498,7 +552,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDNextTab,
-			Label:       "下一个标签页",
+			Label:       a.tr("下一个标签页", "Next Tab"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+]", "Ctrl+Shift+PageDown"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -511,7 +565,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
-			Label: "切换全屏",
+			Label: a.tr("切换全屏", "Toggle Full Screen"),
 			Role:  mygo.RoleToggleFullScreen,
 		},
 	}
@@ -519,21 +573,21 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	securityItems := []*mygo.MenuItem{
 		{
 			ID:    menuIDVaultExport,
-			Label: "导出加密备份…",
+			Label: a.tr("导出加密备份…", "Export Encrypted Backup..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() { a.openVaultDialog(vaultExport) })
 			},
 		},
 		{
 			ID:    menuIDVaultRestore,
-			Label: "从加密备份恢复…",
+			Label: a.tr("从加密备份恢复…", "Restore from Backup..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() { a.openVaultDialog(vaultRestore) })
 			},
 		},
 		{
 			ID:    menuIDVaultRotate,
-			Label: "更换主密码…",
+			Label: a.tr("更换主密码…", "Change Master Password..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() { a.openVaultDialog(vaultRotate) })
 			},
@@ -541,14 +595,14 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    menuIDSSHKeys,
-			Label: "SSH 密钥库…",
+			Label: a.tr("SSH 密钥库…", "SSH Key Library..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openSSHKeyEditor)
 			},
 		},
 		{
 			ID:          menuIDLockVault,
-			Label:       "立即锁定凭证库",
+			Label:       a.tr("立即锁定凭证库", "Lock Vault"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+L", "Ctrl+Shift+L"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -563,12 +617,12 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    menuIDGuardRules,
-			Label: "命令守卫规则…",
+			Label: a.tr("命令守卫规则…", "Command Guard Rules..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(func() { a.openGuardRules() }) },
 		},
 		{
 			ID:    menuIDRecordToggle,
-			Label: "录制当前会话",
+			Label: a.tr("录制当前会话", "Record Active Session"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					if !a.unlocked {
@@ -580,7 +634,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDRecordings,
-			Label:       "会话录像列表…",
+			Label:       a.tr("会话录像列表…", "Session Recordings..."),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+R", "Ctrl+Alt+R"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -594,7 +648,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDAuditLogs,
-			Label:       "安全审计日志…",
+			Label:       a.tr("安全审计日志…", "Audit Logs..."),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+A", "Ctrl+Shift+A"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -611,7 +665,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	helpItems := []*mygo.MenuItem{
 		{
 			ID:    menuIDHelpAbout,
-			Label: "关于 SSH-Guard",
+			Label: a.tr("关于 SSH-Guard", "About SSH-Guard"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					a.openAboutModal()
@@ -620,7 +674,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:    menuIDHelpCheckUpdates,
-			Label: "检查更新…",
+			Label: a.tr("检查更新…", "Check for Updates..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
 					a.openAboutAndCheckUpdates()
@@ -636,7 +690,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Submenu: []*mygo.MenuItem{
 				{
 					ID:    menuIDAppAbout,
-					Label: "关于 SSH-Guard",
+					Label: a.tr("关于 SSH-Guard", "About SSH-Guard"),
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() {
 							a.openAboutModal()
@@ -645,7 +699,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				},
 				{
 					ID:    menuIDAppCheckUpdates,
-					Label: "检查更新…",
+					Label: a.tr("检查更新…", "Check for Updates..."),
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						a.runUI(func() {
 							a.openAboutAndCheckUpdates()
@@ -663,17 +717,17 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	}
 
 	top = append(top,
-		&mygo.MenuItem{Label: "会话", Submenu: sessionItems},
-		&mygo.MenuItem{Label: "编辑", Role: mygo.RoleEditMenu},
-		&mygo.MenuItem{Label: "终端", Submenu: terminalItems},
-		&mygo.MenuItem{Label: "视图", Submenu: viewItems},
-		&mygo.MenuItem{Label: "安全", Submenu: securityItems},
+		&mygo.MenuItem{Label: a.tr("会话", "Session"), Submenu: sessionItems},
+		&mygo.MenuItem{Label: a.tr("编辑", "Edit"), Role: mygo.RoleEditMenu},
+		&mygo.MenuItem{Label: a.tr("终端", "Terminal"), Submenu: terminalItems},
+		&mygo.MenuItem{Label: a.tr("视图", "View"), Submenu: viewItems},
+		&mygo.MenuItem{Label: a.tr("安全", "Security"), Submenu: securityItems},
 	)
 
 	if isDarwinGOOS(goos) {
-		top = append(top, &mygo.MenuItem{Label: "窗口", Role: mygo.RoleWindowMenu})
+		top = append(top, &mygo.MenuItem{Label: a.tr("窗口", "Window"), Role: mygo.RoleWindowMenu})
 	} else {
-		top = append(top, &mygo.MenuItem{Label: "帮助", Submenu: helpItems})
+		top = append(top, &mygo.MenuItem{Label: a.tr("帮助", "Help"), Submenu: helpItems})
 	}
 	return mygo.NewMenu(top)
 }
@@ -704,6 +758,7 @@ func (a *App) computeMenuState() menuState {
 		canSplit:       unlocked && !blocking && a.canSplitActiveSSH(),
 		canCyclePane:   unlocked && !blocking && active != nil && active.workspace != nil && active.workspace.root.count() >= 2,
 		paneZoomed:     unlocked && a.isActivePaneZoomed(),
+		syncInputOn:    unlocked && a.isSyncInputActive(),
 		canCycleTab:    unlocked && !blocking && len(a.workspaceTabs()) >= 2,
 		canForward:     unlocked && !blocking && active != nil && active.kind == tabKindSSH && active.status == "connected",
 		canSFTP:        unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
@@ -716,6 +771,8 @@ func (a *App) computeMenuState() menuState {
 		highlightScheme: a.resolveTabHighlightScheme(active),
 		canRecord:       canRecord,
 		recordingOn:     recordingOn,
+		canPalette:      unlocked && !a.hasSecurityPromptOpen(active),
+		lang:            a.language(),
 	}
 }
 
@@ -759,6 +816,10 @@ func (a *App) syncAppMenu() bool {
 		it.SetEnabled(next.canCyclePane)
 		it.SetChecked(next.paneZoomed)
 	}
+	if it := a.appMenu.ItemByID(menuIDSyncInput); it != nil {
+		it.SetEnabled(next.canCyclePane)
+		it.SetChecked(next.canCyclePane && next.syncInputOn)
+	}
 	setEnabled(menuIDClearScreen, next.canClear)
 	setEnabled(menuIDClearScrollback, next.canClear)
 	setEnabled(menuIDZoomIn, next.canZoomIn)
@@ -782,9 +843,18 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDHighlightRules, next.unlocked)
 	setEnabled(menuIDTerminalPrefs, next.unlocked)
 
+	setEnabled(menuIDCommandPalette, next.canPalette)
 	if it := a.appMenu.ItemByID(menuIDToggleSidebar); it != nil {
 		it.SetEnabled(next.unlocked)
 		it.SetChecked(next.sidebarVisible)
+	}
+	if it := a.appMenu.ItemByID(menuIDLangZhCN); it != nil {
+		it.SetEnabled(true)
+		it.SetChecked(next.lang == LangZhCN)
+	}
+	if it := a.appMenu.ItemByID(menuIDLangEn); it != nil {
+		it.SetEnabled(true)
+		it.SetChecked(next.lang == LangEn)
 	}
 	setEnabled(menuIDPrevTab, next.canCycleTab)
 	setEnabled(menuIDNextTab, next.canCycleTab)

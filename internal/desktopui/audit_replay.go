@@ -310,12 +310,12 @@ func (a *App) renderAuditModal(c *ui.Context) {
 		return
 	}
 	cols := []ui.TableColumn{
-		{Title: "时间", Width: 155},
-		{Title: "级别", Width: 82},
-		{Title: "事件", Width: 145},
-		{Title: "主机", Width: 120},
-		{Title: "来源", Width: 110},
-		{Title: "详情"},
+		{Title: a.tr("时间", "Time"), Width: 155},
+		{Title: a.tr("级别", "Level"), Width: 82},
+		{Title: a.tr("事件", "Event"), Width: 145},
+		{Title: a.tr("主机", "Host"), Width: 120},
+		{Title: a.tr("来源", "Source"), Width: 110},
+		{Title: a.tr("详情", "Detail")},
 	}
 
 	m := ui.DialogBase(c, &a.auditOpen, func(backdrop, panel ui.Element) {
@@ -323,8 +323,8 @@ func (a *App) renderAuditModal(c *ui.Context) {
 		panel.Height(560)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("安全审计日志 (%d 条)", len(a.auditLogs))).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+			ui.Text(c, a.trf("安全审计日志 (%d 条)", "Audit Logs (%d)", len(a.auditLogs))).FontSize(16).Bold().TextColor(colTextPrimary)
+			if subtleButton(c, "×", 2, 8).Label(a.tr("关闭", "Close")).Tooltip(a.tr("关闭", "Close")).Clicked() {
 				a.auditOpen = false
 				a.auditLogs = nil
 				debug.FreeOSMemory()
@@ -336,38 +336,38 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				hosts = append(hosts, store.HostLabel{ID: host.ID, Name: host.Name})
 			}
 			ui.Box(c).Width(155).Children(func() {
-				if labelPicker(c.Key("audit-host"), &a.auditSearch.hostID, []store.HostLabel{{Name: "所有主机"}}, hosts) {
+				if labelPicker(c.Key("audit-host"), &a.auditSearch.hostID, []store.HostLabel{{Name: a.tr("所有主机", "All Hosts")}}, hosts) {
 					a.applyAuditSearch()
 				}
 			})
 			ui.Box(c).Width(135).Children(func() {
-				if ui.TextInput(c.Key("audit-event"), &a.auditSearch.event).Placeholder("事件类型").Submitted() {
+				if ui.TextInput(c.Key("audit-event"), &a.auditSearch.event).Placeholder(a.tr("事件类型", "Event type")).Submitted() {
 					a.applyAuditSearch()
 				}
 			})
 			ui.Box(c).Width(130).Children(func() {
-				if ui.TextInput(c.Key("audit-from"), &a.auditSearch.from).Placeholder("起始 YYYY-MM-DD").Submitted() {
+				if ui.TextInput(c.Key("audit-from"), &a.auditSearch.from).Placeholder(a.tr("起始 YYYY-MM-DD", "From YYYY-MM-DD")).Submitted() {
 					a.applyAuditSearch()
 				}
 			})
 			ui.Box(c).Width(130).Children(func() {
-				if ui.TextInput(c.Key("audit-until"), &a.auditSearch.until).Placeholder("结束 YYYY-MM-DD").Submitted() {
+				if ui.TextInput(c.Key("audit-until"), &a.auditSearch.until).Placeholder(a.tr("结束 YYYY-MM-DD", "Until YYYY-MM-DD")).Submitted() {
 					a.applyAuditSearch()
 				}
 			})
 			ui.Box(c).Grow(1).Children(func() {
-				if ui.TextInput(c.Key("audit-keyword"), &a.auditSearch.keyword).Placeholder("关键词").Submitted() {
+				if ui.TextInput(c.Key("audit-keyword"), &a.auditSearch.keyword).Placeholder(a.tr("关键词", "Keyword")).Submitted() {
 					a.applyAuditSearch()
 				}
 			})
-			if glowPrimaryButton(c, "筛选", 4, 10).Clicked() {
+			if glowPrimaryButton(c, a.tr("筛选", "Filter"), 4, 10).Clicked() {
 				a.applyAuditSearch()
 			}
 			hasFilter := a.auditSearch.hostID != 0 || a.auditSearch.event != "" ||
 				a.auditSearch.from != "" || a.auditSearch.until != "" || a.auditSearch.keyword != "" ||
 				a.auditSearch.applied != (store.AuditFilter{})
 			if hasFilter {
-				if subtleButton(c, "重置", 4, 9).Clicked() {
+				if subtleButton(c, a.tr("重置", "Reset"), 4, 9).Clicked() {
 					a.auditSearch = auditSearchState{}
 					a.loadAuditPage(nil)
 				}
@@ -377,7 +377,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 
 		if len(a.auditLogs) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "暂无审计日志").FontSize(13).TextColor(colTextMuted)
+				ui.Text(c, a.tr("暂无审计日志", "No audit logs")).FontSize(13).TextColor(colTextMuted)
 			})
 		} else {
 			a.auditState.RowHeight = 30
@@ -419,15 +419,15 @@ func (a *App) renderAuditModal(c *ui.Context) {
 			}).Grow(1)
 		}
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("第 %d 页", len(a.auditSearch.previous)+1)).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, a.trf("第 %d 页", "Page %d", len(a.auditSearch.previous)+1)).FontSize(12).TextColor(colTextMuted)
 			ui.Row(c).Gap(8).Children(func() {
-				if applyDisabledButton(subtleButton(c, "上一页", 4, 10), len(a.auditSearch.previous) == 0).Clicked() {
+				if applyDisabledButton(subtleButton(c, a.tr("上一页", "Previous"), 4, 10), len(a.auditSearch.previous) == 0).Clicked() {
 					a.previousAuditPage()
 				}
-				if applyDisabledButton(subtleButton(c, "下一页", 4, 10), a.auditSearch.next == nil).Clicked() {
+				if applyDisabledButton(subtleButton(c, a.tr("下一页", "Next"), 4, 10), a.auditSearch.next == nil).Clicked() {
 					a.nextAuditPage()
 				}
-				if glowPrimaryButton(c, "导出", 4, 10).Clicked() {
+				if glowPrimaryButton(c, a.tr("导出", "Export"), 4, 10).Clicked() {
 					a.beginAuditExport()
 				}
 			})
@@ -445,12 +445,12 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		return
 	}
 	cols := []ui.TableColumn{
-		{Title: "会话 ID", Width: 135},
-		{Title: "主机", Width: 135},
-		{Title: "开始时间", Width: 155},
-		{Title: "大小", Width: 85, Align: ui.End},
-		{Title: "状态", Width: 125},
-		{Title: "操作", Width: 165},
+		{Title: a.tr("会话 ID", "Session ID"), Width: 135},
+		{Title: a.tr("主机", "Host"), Width: 135},
+		{Title: a.tr("开始时间", "Started"), Width: 155},
+		{Title: a.tr("大小", "Size"), Width: 85, Align: ui.End},
+		{Title: a.tr("状态", "Status"), Width: 125},
+		{Title: a.tr("操作", "Actions"), Width: 165},
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
@@ -458,12 +458,12 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		panel.Height(520)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("终端会话录像 (%d 条)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.trf("终端会话录像 (%d 条)", "Session Recordings (%d)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if subtleButton(c, "保留策略", 4, 10).Clicked() {
+				if subtleButton(c, a.tr("保留策略", "Retention"), 4, 10).Clicked() {
 					a.openRecordingRetention()
 				}
-				if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+				if subtleButton(c, "×", 2, 8).Label(a.tr("关闭", "Close")).Tooltip(a.tr("关闭", "Close")).Clicked() {
 					a.recordingsOpen = false
 					a.recordings = nil
 					a.recordingCleanup = nil
@@ -474,7 +474,7 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 
 		if len(a.recordings) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, "暂无会话录像").FontSize(13).TextColor(colTextMuted)
+				ui.Text(c, a.tr("暂无会话录像", "No recordings")).FontSize(13).TextColor(colTextMuted)
 			})
 		} else {
 			a.recState.RowHeight = 34
@@ -490,19 +490,19 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 				case 3:
 					ui.Text(c, formatByteSize(r.SizeBytes)).FontSize(12).SingleLine()
 				case 4:
-					status := "已完成"
+					status := a.tr("已完成", "Complete")
 					switch r.State {
 					case "writing":
-						status = "录制中或待检查"
+						status = a.tr("录制中或待检查", "Writing / Pending")
 					case store.RecordingStateFailed:
-						status = "待重试恢复"
+						status = a.tr("待重试恢复", "Recovery pending")
 					case store.RecordingStateDamaged:
-						status = "损坏或缺失"
+						status = a.tr("损坏或缺失", "Damaged / Missing")
 					case "deleting":
-						status = "待清理"
+						status = a.tr("待清理", "Deleting")
 					}
 					if r.Format == "cast" || r.Format == "" {
-						status = "明文 · " + status
+						status = a.tr("明文 · ", "Plain · ") + status
 					}
 					ui.Text(c, status).FontSize(11).SingleLine()
 				case 5:
@@ -510,10 +510,10 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 					ui.Row(c).Gap(5).Children(func() {
 						switch rec.State {
 						case "", "complete":
-							glowPrimaryButton(c, "回放", 3, 10).OnClick(func() { a.startReplay(rec) })
-							subtleButton(c, "导出", 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
+							glowPrimaryButton(c, a.tr("回放", "Replay"), 3, 10).OnClick(func() { a.startReplay(rec) })
+							subtleButton(c, a.tr("导出", "Export"), 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
 						case store.RecordingStateDamaged:
-							subtleButton(c, "清理", 3, 10).OnClick(func() {
+							subtleButton(c, a.tr("清理", "Clean up"), 3, 10).OnClick(func() {
 								a.recordingCleanup = &recordingCleanupDialog{recording: rec, open: true}
 							})
 						}
@@ -546,37 +546,37 @@ func (a *App) renderReplayModal(c *ui.Context) {
 			}
 		})
 
-		title := "会话回放"
+		title := a.tr("会话回放", "Session Replay")
 		if rc.hostName != "" {
 			title += " · " + rc.hostName
 		}
 		modalHeader(c, title, a.stopReplay)
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			toggleLabel := "暂停"
+			toggleLabel := a.tr("暂停", "Pause")
 			if paused {
-				toggleLabel = "继续"
+				toggleLabel = a.tr("继续", "Resume")
 			}
-			if applyDisabledButton(glowPrimaryButton(c, toggleLabel, 5, 13), finished || replayErr != nil).Tooltip("空格键暂停/继续").Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, toggleLabel, 5, 13), finished || replayErr != nil).Tooltip(a.tr("空格键暂停/继续", "Space to pause/resume")).Clicked() {
 				rc.togglePaused()
 			}
 			if finished || replayErr != nil {
-				if subtleButton(c, "重播", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("重播", "Restart"), 5, 12).Clicked() {
 					a.startReplay(rc.recording)
 				}
 			}
 			curSpeed := speedStr
-			if ui.Select(c.Key("replay-speed"), &curSpeed, []string{"1x", "2x", "4x"}).Label("回放倍速").Changed() {
+			if ui.Select(c.Key("replay-speed"), &curSpeed, []string{"1x", "2x", "4x"}).Label(a.tr("回放倍速", "Playback speed")).Changed() {
 				rc.setSpeedLabel(curSpeed)
 			}
 			progText := fmt.Sprintf("%.1fs", progress)
 			if finished {
-				progText += " · 已播完"
+				progText += a.tr(" · 已播完", " · Finished")
 			}
 			ui.Text(c, progText).FontSize(12).TextColor(colTextMuted)
 		})
 		if replayErr != nil {
-			errorBanner(c, fmt.Sprintf("录像回放失败：%v", replayErr))
+			errorBanner(c, a.trf("录像回放失败：%v", "Replay failed: %v", replayErr))
 		}
 
 		current := a.replay

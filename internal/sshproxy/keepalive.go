@@ -55,6 +55,7 @@ func (s *LiveSession) handleKeepAliveFailure(endpoint HostEndpoint, poolKey Jump
 		if s.jumpPool != nil && poolKey.HostID != 0 {
 			s.jumpPool.EvictKey(poolKey)
 		}
+		s.transportDropped.Store(true)
 		s.Close()
 	})
 }

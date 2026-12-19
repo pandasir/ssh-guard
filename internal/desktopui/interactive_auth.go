@@ -40,7 +40,7 @@ func (a *App) promptSSHAuthentication(ctx context.Context, tabID int, attempt ui
 			return
 		}
 		tab.authPrompt = dialog
-		tab.statusText = "等待 SSH 交互认证 · " + challenge.HostName
+		tab.statusText = a.tr("等待 SSH 交互认证 · ", "Awaiting SSH auth · ") + challenge.HostName
 	})
 	defer func() {
 		go a.runUI(func() {
@@ -74,7 +74,7 @@ func (a *App) finishSSHAuthPrompt(tab *SessionTab, dialog *authChallengeDialog, 
 		answers := make([]string, len(dialog.answers))
 		copy(answers, dialog.answers)
 		dialog.result <- answers
-		tab.statusText = "正在验证 SSH 应答"
+		tab.statusText = a.tr("正在验证 SSH 应答", "Verifying SSH response")
 	}
 	tab.clearAuthPrompt()
 	close(dialog.result)
@@ -90,7 +90,7 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 	modal := ui.DialogBase(c.Key(d), &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 520)
 		panel.MaxHeight(620)
-		modalHeader(c, "SSH 交互认证", func() { a.finishSSHAuthPrompt(tab, d, false) })
+		modalHeader(c, a.tr("SSH 交互认证", "SSH Interactive Auth"), func() { a.finishSSHAuthPrompt(tab, d, false) })
 		ui.Text(c, tab.promptTarget(challenge.HostName+" · "+challenge.Endpoint)).TextColor(colTextMuted)
 		ui.Scroll(c.Key("ssh-auth-fields")).MaxHeight(410).Gap(8).Children(func() {
 			if challenge.Instruction != "" {
@@ -114,12 +114,12 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 				})
 			}
 		})
-		submitLabel := "提交应答"
+		submitLabel := a.tr("提交应答", "Submit")
 		if len(challenge.Questions) == 0 {
-			submitLabel = "继续"
+			submitLabel = a.tr("继续", "Continue")
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if subtleButton(c, "取消连接", 6, 12).Clicked() {
+			if subtleButton(c, a.tr("取消连接", "Cancel"), 6, 12).Clicked() {
 				a.finishSSHAuthPrompt(tab, d, false)
 			}
 			if glowPrimaryButton(c, submitLabel, 6, 12).Clicked() {

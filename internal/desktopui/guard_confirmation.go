@@ -1,7 +1,6 @@
 package desktopui
 
 import (
-	"fmt"
 	"time"
 
 	"ssh-guard/internal/sshproxy"
@@ -88,11 +87,11 @@ func (a *App) renderGuardConfirmation(c *ui.Context) {
 		if remaining > 0 {
 			c.After(500 * time.Millisecond)
 		}
-		modalHeader(c, "确认执行命令", func() { a.resolveGuardPrompt(tab, d, false) }, d.busy)
+		modalHeader(c, a.tr("确认执行命令", "Confirm Command"), func() { a.resolveGuardPrompt(tab, d, false) }, d.busy)
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+d.request.RuleName).TextColor(colWarn).SingleLine().Shrink(1)
 			ui.Box(c).Padding(2, 8).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-				ui.Text(c, fmt.Sprintf("剩余 %ds", remaining)).FontSize(11).Bold().TextColor(colWarn).SingleLine()
+				ui.Text(c, a.trf("剩余 %ds", "%ds left", remaining)).FontSize(11).Bold().TextColor(colWarn).SingleLine()
 			})
 		})
 		ui.Box(c).FillWidth().Padding(10).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
@@ -100,12 +99,12 @@ func (a *App) renderGuardConfirmation(c *ui.Context) {
 				ui.Text(c, d.request.Command).FontSize(12).TextColor(colTextPrimary)
 			})
 		})
-		ui.Text(c, "确认仅允许本次提交，超时或取消将丢弃命令。").FontSize(12).TextColor(colTextMuted)
+		ui.Text(c, a.tr("确认仅允许本次提交，超时或取消将丢弃命令。", "Approval applies to this submission only. Timeout or cancel discards it.")).FontSize(12).TextColor(colTextMuted)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if applyDisabledButton(subtleButton(c, "取消", 6, 12), d.busy).Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("取消", "Cancel"), 6, 12), d.busy).Clicked() {
 				a.resolveGuardPrompt(tab, d, false)
 			}
-			if applyDisabledButton(dangerActionButton(c, "确认执行", 6, 15), d.busy).Clicked() {
+			if applyDisabledButton(dangerActionButton(c, a.tr("确认执行", "Run Command"), 6, 15), d.busy).Clicked() {
 				a.resolveGuardPrompt(tab, d, true)
 			}
 		})

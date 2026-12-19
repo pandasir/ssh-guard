@@ -190,16 +190,16 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 500)
 
-		modalHeader(c, "通过跳板机临时直连", a.closeQuickJumpModal)
+		modalHeader(c, a.tr("通过跳板机临时直连", "Quick Jump"), a.closeQuickJumpModal)
 
-		ui.Text(c, "不写入主机列表，关闭标签后自动清除临时凭据。").
+		ui.Text(c, a.tr("不写入主机列表，关闭标签后自动清除临时凭据。", "Credentials are cleared when the tab closes and never saved.")).
 			FontSize(11).TextColor(colTextMuted)
 
-		ui.Field(c, "跳板机 *", func() {
+		ui.Field(c, a.tr("跳板机 *", "Bastion *"), func() {
 			if len(bastionChoices) == 0 {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "暂无已标记为跳板机的主机").FontSize(12).TextColor(colWarn).Grow(1)
-					if subtleButton(c, "去添加跳板机", 3, 9).Clicked() {
+					ui.Text(c, a.tr("暂无已标记为跳板机的主机", "No bastion hosts configured")).FontSize(12).TextColor(colWarn).Grow(1)
+					if subtleButton(c, a.tr("去添加跳板机", "Add Bastion"), 3, 9).Clicked() {
 						a.openAddHostModal()
 						a.hostModal.isBastion = true
 						a.hostModal.activeTab = 1
@@ -210,30 +210,30 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			}
 		})
 
-		ui.Field(c, "临时目标 (user@内网IP[:port]) *", func() {
-			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder("例如：ops@10.20.1.18 或 root@10.20.1.18:2222").AutoFocus().Submitted() {
+		ui.Field(c, a.tr("临时目标 (user@内网IP[:port]) *", "Target (user@host[:port]) *"), func() {
+			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder(a.tr("例如：ops@10.20.1.18 或 root@10.20.1.18:2222", "e.g. ops@10.20.1.18 or root@10.20.1.18:2222")).AutoFocus().Submitted() {
 				a.submitQuickJump()
 			}
 		})
 
-		ui.Field(c, "认证方式", func() {
+		ui.Field(c, a.tr("认证方式", "Authentication"), func() {
 			ui.RadioGroup(c, func() {
 				if len(a.sshKeys) > 0 {
-					ui.Radio(c, &q.authType, store.AuthPrivateKey, "复用共享密钥")
+					ui.Radio(c, &q.authType, store.AuthPrivateKey, a.tr("复用共享密钥", "Shared Key"))
 				}
-				ui.Radio(c, &q.authType, store.AuthAgent, "本机 SSH Agent")
-				ui.Radio(c, &q.authType, store.AuthPassword, "临时密码")
+				ui.Radio(c, &q.authType, store.AuthAgent, a.tr("本机 SSH Agent", "SSH Agent"))
+				ui.Radio(c, &q.authType, store.AuthPassword, a.tr("临时密码", "Password"))
 			}).Row().Gap(10)
 		})
 
 		if q.authType == store.AuthPrivateKey && len(a.sshKeys) > 0 {
-			ui.Field(c, "共享密钥", func() {
+			ui.Field(c, a.tr("共享密钥", "Shared Key"), func() {
 				labelPicker(c.Key("quick-jump-sshkey"), &q.sshKeyID, nil, a.sshKeys)
 			})
 		}
 		if q.authType == store.AuthPassword {
-			ui.Field(c, "临时密码", func() {
-				if ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder("输入临时密码（关闭标签即销毁）").Submitted() {
+			ui.Field(c, a.tr("临时密码", "Temporary Password"), func() {
+				if ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder(a.tr("输入临时密码（关闭标签即销毁）", "Cleared when tab closes")).Submitted() {
 					a.submitQuickJump()
 				}
 			})
@@ -242,10 +242,10 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 		errorBanner(c, q.errMsg)
 
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if subtleButton(c, "取消", 6, 14).Clicked() {
+			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeQuickJumpModal()
 			}
-			if applyDisabledButton(glowPrimaryButton(c, "立即直连", 6, 16), len(bastionChoices) == 0).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, a.tr("立即直连", "Connect"), 6, 16), len(bastionChoices) == 0).Clicked() {
 				a.submitQuickJump()
 			}
 		})

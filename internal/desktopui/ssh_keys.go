@@ -212,11 +212,11 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 	dialog := ui.DialogBase(c, &e.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 515)
 		panel.MaxHeight(640)
-		modalHeader(c, "SSH 密钥库", a.closeSSHKeyEditor)
+		modalHeader(c, a.tr("SSH 密钥库", "SSH Key Library"), a.closeSSHKeyEditor)
 		ui.Scroll(c.Key("key-list")).MaxHeight(130).Gap(4).Children(func() {
 			if len(a.sshKeys) == 0 {
 				ui.Box(c).Padding(12, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, "暂无共享密钥，可在下方添加。").FontSize(12).TextColor(colTextDim)
+					ui.Text(c, a.tr("暂无共享密钥，可在下方添加。", "No shared keys yet. Add one below.")).FontSize(12).TextColor(colTextDim)
 				})
 				return
 			}
@@ -230,7 +230,7 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 				}
 				ui.Row(c.Key(key.ID)).Gap(6).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, key.Name).Grow(1).SingleLine().TextColor(colTextPrimary)
-					if subtleButton(c, "管理", 4, 8).Clicked() {
+					if subtleButton(c, a.tr("管理", "Edit"), 4, 8).Clicked() {
 						a.selectEditorSSHKey(e, key)
 					}
 				})
@@ -244,31 +244,31 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 				}
 			}
 			if len(names) != 0 {
-				ui.Text(c, "引用主机："+strings.Join(names, "、")).TextColor(colTextMuted)
-				ui.Text(c, "替换后，这些主机的下一次连接会使用新密钥。").TextColor(colWarn)
+				ui.Text(c, a.tr("引用主机：", "Used by: ")+strings.Join(names, ", ")).TextColor(colTextMuted)
+				ui.Text(c, a.tr("替换后，这些主机的下一次连接会使用新密钥。", "Replacing this key affects the next connection for these hosts.")).TextColor(colWarn)
 			}
 		}
-		ui.Field(c, "密钥名称", func() {
-			ui.TextInput(c.Key(fmt.Sprintf("name-%d", e.generation)), &e.name).Placeholder("输入密钥名称")
+		ui.Field(c, a.tr("密钥名称", "Key Name"), func() {
+			ui.TextInput(c.Key(fmt.Sprintf("name-%d", e.generation)), &e.name).Placeholder(a.tr("输入密钥名称", "Enter key name"))
 		})
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			title := "私钥"
+			title := a.tr("私钥", "Private Key")
 			if e.key.ID != 0 {
-				title = "新私钥（留空只改名称）"
+				title = a.tr("新私钥（留空只改名称）", "New Private Key (leave empty to rename only)")
 			}
 			ui.Text(c, title)
-			if applyDisabledButton(subtleButton(c, "选择私钥文件", 4, 9), e.picking).Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("选择私钥文件", "Import Key File"), 4, 9), e.picking).Clicked() {
 				a.pickEditorSSHKey(e)
 			}
 		})
 		ui.TextArea(c.Key(fmt.Sprintf("private-key-%d", e.generation)), &e.privateKey).Height(100)
-		ui.TextInput(c.Key(fmt.Sprintf("key-phrase-%d", e.generation)), &e.phrase).Password().Placeholder("加密私钥口令（如有）")
+		ui.TextInput(c.Key(fmt.Sprintf("key-phrase-%d", e.generation)), &e.phrase).Password().Placeholder(a.tr("加密私钥口令（如有）", "Passphrase (optional)"))
 		ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "OpenSSH 用户证书（可选）")
-			if applyDisabledButton(subtleButton(c, "导入证书文件", 4, 9), e.picking).Clicked() {
+			ui.Text(c, a.tr("OpenSSH 用户证书（可选）", "OpenSSH User Certificate (optional)"))
+			if applyDisabledButton(subtleButton(c, a.tr("导入证书文件", "Import Cert"), 4, 9), e.picking).Clicked() {
 				a.pickEditorCertificate(e)
 			}
-			if e.certificate != "" && subtleButton(c, "移除证书", 4, 9).Clicked() {
+			if e.certificate != "" && subtleButton(c, a.tr("移除证书", "Remove"), 4, 9).Clicked() {
 				e.certificate = ""
 			}
 		})
@@ -284,12 +284,12 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 		errorBanner(c, e.err)
 		ui.Row(c).Justify(ui.End).Gap(7).Children(func() {
 			if e.key.ID != 0 {
-				if subtleButton(c, "新增密钥", 4, 10).Clicked() {
+				if subtleButton(c, a.tr("新增密钥", "New Key"), 4, 10).Clicked() {
 					e.selectKey(store.HostLabel{})
 				}
-				label := "删除"
+				label := a.tr("删除", "Delete")
 				if e.deleting {
-					label = "确认删除"
+					label = a.tr("确认删除", "Confirm Delete")
 				}
 				if applyDisabledButton(dangerActionButton(c, label, 4, 10), len(names) > 0).Clicked() {
 					if e.deleting {
@@ -299,14 +299,14 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 					}
 				}
 			}
-			save := "保存密钥"
+			save := a.tr("保存密钥", "Save Key")
 			if e.key.ID != 0 && e.privateKey != "" {
-				save = "确认替换"
+				save = a.tr("确认替换", "Replace Key")
 			}
 			if applyDisabledButton(glowPrimaryButton(c, save, 4, 12), e.picking).Clicked() {
 				a.saveEditorSSHKey(e)
 			}
-			if subtleButton(c, "关闭", 4, 9).Clicked() {
+			if subtleButton(c, a.tr("关闭", "Close"), 4, 9).Clicked() {
 				a.closeSSHKeyEditor()
 			}
 		})

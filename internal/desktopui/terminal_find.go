@@ -94,7 +94,7 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 		OnShortcut(0, ui.KeyEscape, a.dismissTerminalFind)
 	bar.Children(func() {
 		input := ui.TextInput(c.Key("terminal-find-input"), &f.query).
-			Label("查找终端内容").Placeholder("查找…").Height(28).MinWidth(130).Grow(1).AutoFocus()
+			Label(a.tr("查找终端内容", "Find in terminal")).Placeholder(a.tr("查找…", "Find...")).Height(28).MinWidth(130).Grow(1).AutoFocus()
 		if f.refocus {
 			f.refocus = false
 			input.Focus()
@@ -115,14 +115,14 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 				input.Focus()
 			}
 		}
-		toggleMode("literal", "Aa", "区分大小写", "区分大小写", "literal")
-		toggleMode("regex", ".*", "正则", "正则表达式", "regex")
+		toggleMode("literal", "Aa", a.tr("区分大小写", "Match Case"), a.tr("区分大小写", "Match Case"), "literal")
+		toggleMode("regex", ".*", a.tr("正则", "Regex"), a.tr("正则表达式", "Regular Expression"), "regex")
 
 		if f.query != f.sentQuery || f.mode != f.sentMode {
 			a.touchActivity()
 			f.sentQuery, f.sentMode, f.err = f.query, f.mode, ""
 			if err := f.searcher.SearchWithMode(f.query, f.mode); err != nil {
-				f.err = "无效正则"
+				f.err = a.tr("无效正则", "Invalid regex")
 			}
 			c.After(20 * time.Millisecond)
 		}
@@ -136,10 +136,10 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 			resultColor = colDanger
 		case f.query == "":
 		case status.Searching:
-			result = "搜索中…"
+			result = a.tr("搜索中…", "Searching...")
 			c.After(20 * time.Millisecond)
 		case status.Total == 0:
-			result = "无匹配"
+			result = a.tr("无匹配", "No matches")
 			resultColor = colTextMuted
 		default:
 			result = fmt.Sprintf("%d / %d", status.Selected, status.Total)
@@ -149,21 +149,21 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 		}
 
 		noMatches := f.query == "" || f.err != "" || status.Total == 0
-		prevBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-previous"), "↑", 3, 6).Label("上一处").Tooltip("上一处"+prevTipSuffix), noMatches)
+		prevBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-previous"), "↑", 3, 6).Label(a.tr("上一处", "Previous")).Tooltip(a.tr("上一处", "Previous")+prevTipSuffix), noMatches)
 		if (prevBtn.Clicked() || input.Shortcut(ui.Shift, ui.KeyEnter) || bar.Shortcut(navMod|ui.Shift, ui.KeyG)) && !noMatches {
 			f.term.SearchPrevious()
 			input.Focus()
 			a.touchActivity()
 			c.After(20 * time.Millisecond)
 		}
-		nextBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-next"), "↓", 3, 6).Label("下一处").Tooltip("下一处"+navTipSuffix), noMatches)
+		nextBtn := applyDisabledButton(subtleButton(c.Key("terminal-find-next"), "↓", 3, 6).Label(a.tr("下一处", "Next")).Tooltip(a.tr("下一处", "Next")+navTipSuffix), noMatches)
 		if (nextBtn.Clicked() || input.Submitted() || bar.Shortcut(navMod, ui.KeyG)) && !noMatches {
 			f.term.SearchNext()
 			input.Focus()
 			a.touchActivity()
 			c.After(20 * time.Millisecond)
 		}
-		if subtleButton(c.Key("terminal-find-close"), "×", 3, 6).Label("关闭搜索").Tooltip("关闭搜索 (Esc)").Clicked() {
+		if subtleButton(c.Key("terminal-find-close"), "×", 3, 6).Label(a.tr("关闭搜索", "Close")).Tooltip(a.tr("关闭搜索 (Esc)", "Close (Esc)")).Clicked() {
 			a.dismissTerminalFind()
 		}
 	})

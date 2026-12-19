@@ -42,6 +42,7 @@ const (
 // progress renders inline, and supports in-tab reconnect after TOFU/MITM trust.
 type TabConn struct {
 	onActivity func()
+	broadcast  func(p []byte) bool
 
 	outMu     sync.Mutex
 	outCond   *sync.Cond
@@ -188,6 +189,16 @@ func (tc *TabConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if tc.broadcast != nil && tc.broadcast(p) {
+		return len(p), nil
+	}
+	return tc.writeDirect(p)
+}
+
+func (tc *TabConn) writeDirect(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if tc.onActivity != nil {
 		tc.onActivity()
 	}
@@ -279,10 +290,13 @@ type SessionTab struct {
 	notifyState     string // "", "ok", "err", "info"
 	hardwareWaiting bool
 
-	dialCancel     context.CancelFunc
-	dialDone       <-chan struct{}
-	dialAttempt    uint64
-	authPrompt     *authChallengeDialog
+	dialCancel       context.CancelFunc
+	dialDone         <-chan struct{}
+	dialAttempt      uint64
+	autoReconnecting bool
+	reconnectAttempt int
+	reconnectCancel  context.CancelFunc
+	authPrompt       *authChallengeDialog
 	guardPrompt    *guardConfirmationDialog
 	closing         bool
 	remoteFiles     *remoteFilePanel
@@ -436,7 +450,26 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		conn:       tc,
 		term:       term,
 		status:     "connecting",
-		statusText: fmt.Sprintf("正在连接 %s", formatHostEndpoint(host)),
+		statusText: a.trf("正在连接 %s", "Connecting to %s", formatHostEndpoint(host)),
+	}
+	tc.broadcast = func(p []byte) bool {
+		ws := tab.workspace
+		if ws == nil || !ws.syncInput.Load() {
+			return false
+		}
+		panes := ws.snapshotSyncPanes()
+		if len(panes) < 2 {
+			return false
+		}
+		for _, target := range panes {
+			if target == nil || target.conn == nil {
+				continue
+			}
+			cp := make([]byte, len(p))
+			copy(cp, p)
+			_, _ = target.conn.writeDirect(cp)
+		}
+		return true
 	}
 	a.attachTabHighlighter(tab)
 	return tab, nil
@@ -624,16 +657,147 @@ func (a *App) localTerminalExited(tabID int, gen uint64, code int) {
 	debug.FreeOSMemory()
 }
 
+var defaultAutoReconnectDelays = []time.Duration{
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	16 * time.Second,
+	30 * time.Second,
+}
+
+func (a *App) effectiveAutoReconnectDelays() []time.Duration {
+	if len(a.autoReconnectDelays) > 0 {
+		return a.autoReconnectDelays
+	}
+	return defaultAutoReconnectDelays
+}
+
+func (a *App) cancelAutoReconnect(tab *SessionTab) {
+	if tab == nil {
+		return
+	}
+	if tab.reconnectCancel != nil {
+		tab.reconnectCancel()
+		tab.reconnectCancel = nil
+	}
+	tab.autoReconnecting = false
+	tab.reconnectAttempt = 0
+}
+
+func (a *App) cancelAutoReconnectByUser(tab *SessionTab) {
+	if tab == nil || !tab.autoReconnecting {
+		return
+	}
+	a.touchActivity()
+	a.cancelAutoReconnect(tab)
+	if tab.status == "connecting" && tab.dialCancel == nil {
+		tab.status = "idle"
+		tab.statusText = a.tr("已取消自动重连", "Auto-reconnect canceled")
+		if tab.conn != nil {
+			tab.conn.WriteLocal(a.tr("\x1b[36m[SSH-Guard]\x1b[0m 已取消自动重连\r\n", "\x1b[36m[SSH-Guard]\x1b[0m Auto-reconnect canceled\r\n"))
+		}
+	}
+}
+
+func isNonRetryableDialError(err error) bool {
+	if err == nil {
+		return true
+	}
+	var untrusted *sshproxy.HostKeyUntrustedError
+	var mismatch *sshproxy.HostKeyMismatchError
+	if errors.As(err, &untrusted) || errors.As(err, &mismatch) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, store.ErrNotFound) || errors.Is(err, crypto.ErrVaultLocked) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unable to authenticate") ||
+		strings.Contains(msg, "authentication failed") ||
+		strings.Contains(msg, "handshake failed")
+}
+
+func (a *App) scheduleAutoReconnect(tab *SessionTab, nextAttempt int) {
+	if tab == nil || tab.closing || tab.kind != tabKindSSH || !a.unlocked {
+		return
+	}
+	delays := a.effectiveAutoReconnectDelays()
+	if nextAttempt > len(delays) {
+		a.cancelAutoReconnect(tab)
+		tab.status = "error"
+		tab.statusText = a.tr("自动重连失败（已达上限）", "Auto-reconnect failed (limit reached)")
+		if tab.conn != nil {
+			tab.conn.WriteLocal(a.tr("\x1b[33m[SSH-Guard]\x1b[0m 自动重连已达上限，请手动重连。\r\n", "\x1b[33m[SSH-Guard]\x1b[0m Auto-reconnect limit reached. Please reconnect manually.\r\n"))
+		}
+		return
+	}
+	if tab.reconnectCancel != nil {
+		tab.reconnectCancel()
+		tab.reconnectCancel = nil
+	}
+	delay := delays[nextAttempt-1]
+	ctx, cancel := context.WithCancel(context.Background())
+	tab.reconnectCancel = cancel
+	tab.autoReconnecting = true
+	tab.reconnectAttempt = nextAttempt
+	tab.status = "connecting"
+	tab.statusText = a.trf("自动重连中 (%d/%d · %s)…", "Reconnecting (%d/%d · %s)...", nextAttempt, len(delays), delay)
+	if tab.conn != nil {
+		tab.conn.WriteLocal(a.trf(
+			"\x1b[36m[SSH-Guard]\x1b[0m 连接异常断开，%s 后自动重连 (%d/%d)…\r\n",
+			"\x1b[36m[SSH-Guard]\x1b[0m Connection dropped. Reconnecting in %s (%d/%d)...\r\n",
+			delay, nextAttempt, len(delays),
+		))
+	}
+
+	epoch := a.unlockEpoch.Load()
+	tabID := tab.id
+	attempt := tab.dialAttempt
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		a.runUIEpoch(epoch, func() {
+			if ctx.Err() != nil || !a.unlocked {
+				return
+			}
+			cur := a.findTabByID(tabID)
+			if cur == nil || cur.closing || !cur.autoReconnecting || cur.reconnectAttempt != nextAttempt || cur.dialAttempt != attempt {
+				return
+			}
+			cur.reconnectCancel = nil
+			if !cur.ephemeral {
+				fresh, err := a.store.GetHost(cur.host.ID)
+				if err != nil {
+					a.cancelAutoReconnect(cur)
+					cur.status = "error"
+					cur.statusText = a.tr("主机配置不存在", "Host not found")
+					return
+				}
+				cur.host = *fresh
+			}
+			cur.status = "connecting"
+			cur.statusText = a.trf("正在重连 %s (%d/%d)", "Reconnecting to %s (%d/%d)", formatHostEndpoint(cur.host), nextAttempt, len(delays))
+			a.startTabDial(cur)
+		})
+	}()
+}
+
 func (a *App) reconnectTab(tab *SessionTab) {
 	if tab == nil || tab.closing || tab.kind != tabKindSSH {
 		return
 	}
 	a.touchActivity()
+	a.cancelAutoReconnect(tab)
 	if !tab.ephemeral {
 		// Refresh latest host credentials & metadata from SQLite before redialing.
 		fresh, err := a.store.GetHost(tab.host.ID)
 		if err != nil {
-			a.pushToast("无法重连", "找不到当前主机配置。", "error")
+			a.pushToast(a.tr("无法重连", "Cannot Reconnect"), a.tr("找不到当前主机配置。", "Host configuration not found."), "error")
 			return
 		}
 		tab.host = *fresh
@@ -659,7 +823,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		})
 	}
 	tab.status = "connecting"
-	tab.statusText = fmt.Sprintf("正在重连 %s", formatHostEndpoint(tab.host))
+	tab.statusText = a.trf("正在重连 %s", "Reconnecting to %s", formatHostEndpoint(tab.host))
 	tab.conn.WriteLocal("\r\n")
 	if a.activeSessionTab() == tab {
 		a.terminalFocus = tab.term
@@ -798,9 +962,10 @@ func (a *App) startTabDial(tab *SessionTab) {
 						return
 					}
 					cur.hardwareWaiting = false
+					a.cancelAutoReconnect(cur)
 					cur.status = "error"
-				a.clearPastePreviewForTab(cur.id)
-					cur.statusText = "等待首次指纹信任 (TOFU)"
+					a.clearPastePreviewForTab(cur.id)
+					cur.statusText = a.tr("等待首次指纹信任 (TOFU)", "Waiting for host key verification (TOFU)")
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
 						attempt:      attempt,
@@ -823,9 +988,10 @@ func (a *App) startTabDial(tab *SessionTab) {
 						return
 					}
 					cur.hardwareWaiting = false
+					a.cancelAutoReconnect(cur)
 					cur.status = "error"
-				a.clearPastePreviewForTab(cur.id)
-					cur.statusText = "安全阻断：检测到主机公钥变更 (疑似 MITM)"
+					a.clearPastePreviewForTab(cur.id)
+					cur.statusText = a.tr("安全阻断：检测到主机公钥变更 (疑似 MITM)", "Blocked: host key changed (possible MITM)")
 					a.enqueueTofu(&tofuItem{
 						tabID:        tabID,
 						attempt:      attempt,
@@ -840,16 +1006,22 @@ func (a *App) startTabDial(tab *SessionTab) {
 				})
 				return
 			}
-			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[错误]\x1b[0m %s\r\n", err.Error()))
+			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[%s]\x1b[0m %s\r\n", a.tr("错误", "Error"), err.Error()))
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
 				if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 					return
 				}
 				cur.hardwareWaiting = false
-				cur.status = "error"
+				cur.dialCancel = nil
 				a.clearPastePreviewForTab(cur.id)
-				cur.statusText = "连接失败"
+				if cur.autoReconnecting && a.termPrefs.AutoReconnect && !isNonRetryableDialError(err) {
+					a.scheduleAutoReconnect(cur, cur.reconnectAttempt+1)
+					return
+				}
+				a.cancelAutoReconnect(cur)
+				cur.status = "error"
+				cur.statusText = a.tr("连接失败", "Connection failed")
 			})
 			return
 		}
@@ -862,24 +1034,35 @@ func (a *App) startTabDial(tab *SessionTab) {
 		}
 
 		tc.Attach(ctx, live, func() {
-			reconnectKey := "Ctrl+Shift+R"
-			if a.isDarwin() {
-				reconnectKey = "⌘R"
-			}
-			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n\x1b[90m提示：按 %s 或点击顶部「重连」重新连接\x1b[0m\r\n", reconnectKey))
-			a.runUI(func() {
+			unexpected := live.UnexpectedDisconnect()
+			a.runUIEpoch(epoch, func() {
 				cur := a.findTabByID(tabID)
-				if cur == nil || cur.closing || ctx.Err() != nil {
+				if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 					return
 				}
 				cur.clearGuardPrompt()
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
 				a.cancelSFTPFollow(cur.remoteFiles)
+				cur.dialCancel = nil
+				a.clearPastePreviewForTab(cur.id)
+				if unexpected && a.termPrefs.AutoReconnect && cur.kind == tabKindSSH && a.unlocked {
+					tc.WriteLocal("\r\n")
+					a.scheduleAutoReconnect(cur, 1)
+					return
+				}
+				reconnectKey := "Ctrl+Shift+R"
+				if a.isDarwin() {
+					reconnectKey = "⌘R"
+				}
+				tc.WriteLocal(a.trf(
+					"\r\n\x1b[36m[SSH-Guard]\x1b[0m 会话已断开\r\n\x1b[90m提示：按 %s 或点击顶部「重连」重新连接\r\n\x1b[0m",
+					"\r\n\x1b[36m[SSH-Guard]\x1b[0m Session disconnected\r\n\x1b[90mPress %s or click Reconnect to reconnect\r\n\x1b[0m",
+					reconnectKey,
+				))
 				if cur.status != "error" {
 					cur.status = "idle"
-					a.clearPastePreviewForTab(cur.id)
-					cur.statusText = "会话已断开"
+					cur.statusText = a.tr("会话已断开", "Disconnected")
 				}
 			})
 			debug.FreeOSMemory()
@@ -892,6 +1075,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				return
 			}
 			cur.hardwareWaiting = false
+			a.cancelAutoReconnect(cur)
 			cur.status = "connected"
 			cur.statusText = formatHostEndpoint(hostCopy)
 		})
@@ -999,8 +1183,10 @@ func (a *App) closePanes(panes []*SessionTab) {
 		group = active.workspace
 	}
 
+	affectedWS := make(map[*terminalWorkspaceTab]struct{})
 	for _, pane := range panes {
 		pane.closing = true
+		a.cancelAutoReconnect(pane)
 		a.cancelPaneSnippet(pane)
 		a.closeRemoteTextEditor(pane.remoteFiles)
 		a.cancelSFTPFollow(pane.remoteFiles)
@@ -1026,6 +1212,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		pane.ephemeralTrust = nil
 		a.removeTofuForTab(pane.id)
 		if tab := pane.workspace; tab != nil {
+			affectedWS[tab] = struct{}{}
 			tab.root = tab.root.without(pane)
 			if tab.zoomed == pane || tab.root.count() < 2 {
 				tab.zoomed = nil
@@ -1038,6 +1225,9 @@ func (a *App) closePanes(panes []*SessionTab) {
 	}
 
 	a.tabs = slices.DeleteFunc(a.tabs, func(pane *SessionTab) bool { return pane.closing })
+	for ws := range affectedWS {
+		ws.refreshSyncPanes(a.tabs)
+	}
 	a.activeTab = -1
 	switch {
 	case active != nil && !active.closing:
@@ -1158,9 +1348,9 @@ func (a *App) renderCloseAllTabsDialog(c *ui.Context) {
 		return
 	}
 	res := ui.AlertDialog(c, &a.closeAllAsk,
-		"关闭所有会话？",
-		fmt.Sprintf("当前共有 %d 个活跃窗格，关闭后将断开所有 SSH 与本地终端会话。", len(a.tabs)),
-		"取消", "确认关闭")
+		a.tr("关闭所有会话？", "Close All Sessions?"),
+		a.trf("当前共有 %d 个活跃窗格，关闭后将断开所有 SSH 与本地终端会话。", "%d active panes will be closed and disconnected.", len(a.tabs)),
+		a.tr("取消", "Cancel"), a.tr("确认关闭", "Close All"))
 	if res == 1 {
 		a.touchActivity()
 		a.closeAllTabs()

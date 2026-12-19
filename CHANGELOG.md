@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.3.7
+
+- Desktop UI 英文支持：支持 `zh-CN` / `en` 实时切换并持久化（默认 `zh-CN`），覆盖解锁页快捷切换、原生菜单「视图 → 语言 / Language」、终端偏好设置、侧边栏、工作区、SFTP 抽屉及核心安全/运维弹窗。
+- 多窗格同步输入：新增 `⌘⇧I` / `Ctrl+Shift+I` 同标签多窗格广播输入（≥2 窗格可用，缩至单窗格自动关闭），每个窗格仍独立经过高危命令守卫、审计与录屏；开启时显示琥珀色边框提示，并在多行粘贴确认弹窗标明目标窗格数量。
+- 全局命令面板：新增 `⌘K` / `Ctrl+Shift+K` 中英双语模糊检索面板，聚合已打开会话/窗格、已保存主机与上下文操作；「清屏」快捷键同步调整为 `⌘⇧K` / `Ctrl+Alt+K`。
+- 异常断线自动重连：区分正常远端退出（`exit-status`）与异常链路断开/心跳超时，支持可开关的指数退避自动重连（`2s / 4s / 8s / 16s / 30s`），TOFU/MITM/认证失败不循环重试，并支持在顶部栏一键取消重连。
+
 ## 1.3.6
 
 - 终端渲染与可读性增强：在终端偏好设置中新增最小对比度保护（WCAG 3.0 / 4.5 / 7.0）、字体连字开关（`calt`/`liga`）与 macOS 字体描边加粗，支持背景边缘延展填充、多窗格分屏非焦点窗格暗化，以及 RFC 4254 像素级 PTY `window-change` 尺寸同步。

@@ -103,14 +103,14 @@ func (a *App) startVaultAction(d *vaultDialog) {
 	d.err = ""
 	if d.action != vaultExport && current == "" {
 		if d.action == vaultRestore {
-			d.err = "请输入备份密码。"
+			d.err = a.tr("请输入备份密码。", "Enter the backup password.")
 		} else {
-			d.err = "请输入当前主密码。"
+			d.err = a.tr("请输入当前主密码。", "Enter your current master password.")
 		}
 		return
 	}
 	if len(next) < 8 || next != confirm {
-		d.err = "新密码至少需要 8 位，两次输入必须一致。"
+		d.err = a.tr("新密码至少需要 8 位，两次输入必须一致。", "Password must be at least 8 characters and match.")
 		return
 	}
 	d.clearInputs()
@@ -183,9 +183,9 @@ func (a *App) finishVaultAction(d *vaultDialog, err error) {
 		return
 	case errors.Is(err, crypto.ErrInvalidMasterKey):
 		if d.action == vaultRestore {
-			d.err = "备份密码错误。"
+			d.err = a.tr("备份密码错误。", "Incorrect backup password.")
 		} else {
-			d.err = "当前主密码错误。"
+			d.err = a.tr("当前主密码错误。", "Incorrect master password.")
 		}
 		return
 	case err != nil:
@@ -195,13 +195,13 @@ func (a *App) finishVaultAction(d *vaultDialog, err error) {
 	a.closeVaultDialog()
 	switch d.action {
 	case vaultExport:
-		a.pushToast("加密备份已保存", d.path, "success")
+		a.pushToast(a.tr("加密备份已保存", "Backup saved"), d.path, "success")
 	case vaultRestore:
 		a.initialized = true
 		a.unlockErr = ""
-		a.unlockInfo = "已恢复备份，请使用新主密码解锁。"
+		a.unlockInfo = a.tr("已恢复备份，请使用新主密码解锁。", "Vault restored. Unlock with your new master password.")
 	case vaultRotate:
-		a.LockVault("主密码已更换，请使用新主密码解锁。")
+		a.LockVault(a.tr("主密码已更换，请使用新主密码解锁。", "Master password changed. Unlock with your new password."))
 	}
 }
 
@@ -223,29 +223,29 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c.Key("vault-operation"), &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 470)
-		title, nextLabel := "导出加密备份", "备份密码"
+		title, nextLabel := a.tr("导出加密备份", "Export Encrypted Backup"), a.tr("备份密码", "Backup Password")
 		if d.action == vaultRestore {
-			title, nextLabel = "恢复加密备份", "新的主密码"
+			title, nextLabel = a.tr("恢复加密备份", "Restore Encrypted Backup"), a.tr("新的主密码", "New Master Password")
 		} else if d.action == vaultRotate {
-			title, nextLabel = "更换主密码", "新的主密码"
+			title, nextLabel = a.tr("更换主密码", "Change Master Password"), a.tr("新的主密码", "New Master Password")
 		}
 		modalHeader(c, title, func() { a.cancelVaultAction(d) }, d.cancelled)
 		if d.action == vaultExport {
-			ui.Text(c, "请为备份设置独立密码，并选择一个新文件名。").TextColor(colTextMuted)
+			ui.Text(c, a.tr("请为备份设置独立密码，并选择一个新文件名。", "Choose a separate backup password and destination file.")).TextColor(colTextMuted)
 		} else if d.action == vaultRestore {
-			ui.Text(c, "选择离线加密备份文件，并输入备份密码与新的主密码。").TextColor(colTextMuted)
+			ui.Text(c, a.tr("选择离线加密备份文件，并输入备份密码与新的主密码。", "Choose a backup file and enter its password and a new master password.")).TextColor(colTextMuted)
 		} else if d.action == vaultRotate {
 			noteColor := colTextMuted
 			if len(a.tabs) > 0 {
 				noteColor = colWarn
 			}
-			ui.Text(c, "更换成功后会关闭当前会话并锁定保险库。").TextColor(noteColor)
+			ui.Text(c, a.tr("更换成功后会关闭当前会话并锁定保险库。", "Active sessions will close and the vault will lock after changing the password.")).TextColor(noteColor)
 		}
 		busy := d.done != nil || d.picking
 		if d.action != vaultRotate {
-			step1Title, pickLabel := "步骤 1 · 选择备份文件", "选择备份文件"
+			step1Title, pickLabel := a.tr("步骤 1 · 选择备份文件", "Step 1 · Choose Backup File"), a.tr("选择备份文件", "Choose File")
 			if d.action == vaultExport {
-				step1Title, pickLabel = "步骤 1 · 选择保存位置", "选择保存位置"
+				step1Title, pickLabel = a.tr("步骤 1 · 选择保存位置", "Step 1 · Choose Destination"), a.tr("选择保存位置", "Save As")
 			}
 			ui.Column(c).Gap(6).Padding(10).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
 				ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
@@ -257,23 +257,23 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 				if d.path != "" {
 					ui.Text(c, d.path).FontSize(11.5).TextColor(colTextMuted)
 				} else {
-					ui.Text(c, "尚未选择文件").FontSize(11.5).TextColor(colTextDim)
+					ui.Text(c, a.tr("尚未选择文件", "No file selected")).FontSize(11.5).TextColor(colTextDim)
 				}
 			})
 		}
 		if d.path != "" || d.action == vaultRotate {
 			if d.action != vaultRotate {
-				step2Title := "步骤 2 · 设置独立备份密码"
+				step2Title := a.tr("步骤 2 · 设置独立备份密码", "Step 2 · Set Backup Password")
 				if d.action == vaultRestore {
-					step2Title = "步骤 2 · 验证备份密码并设置新主密码"
+					step2Title = a.tr("步骤 2 · 验证备份密码并设置新主密码", "Step 2 · Verify Backup & Set Master Password")
 				}
 				ui.Text(c, step2Title).FontSize(12).Bold().TextColor(colTextSecondary)
 			}
 			fields := c.Key(fmt.Sprintf("passwords-%d", d.inputKey))
 			if d.action != vaultExport {
-				currentLabel := "当前主密码"
+				currentLabel := a.tr("当前主密码", "Current Master Password")
 				if d.action == vaultRestore {
-					currentLabel = "备份密码"
+					currentLabel = a.tr("备份密码", "Backup Password")
 				}
 				ui.Field(fields, currentLabel, func() {
 					ui.TextInput(fields.Key("current"), &d.current).Password().Disabled(busy).AutoFocus()
@@ -285,7 +285,7 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 					inp.AutoFocus()
 				}
 			})
-			ui.Field(fields, "确认"+nextLabel, func() {
+			ui.Field(fields, a.tr("确认", "Confirm ")+nextLabel, func() {
 				if ui.TextInput(fields.Key("confirm"), &d.confirm).Password().Disabled(busy).Submitted() {
 					a.startVaultAction(d)
 				}
@@ -293,14 +293,14 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 		}
 		errorBanner(c, d.err)
 		if d.done != nil {
-			label := "正在处理…"
+			label := a.tr("正在处理…", "Working...")
 			if d.cancelled {
-				label = "正在取消…"
+				label = a.tr("正在取消…", "Canceling...")
 			}
 			ui.Text(c, label).TextColor(colTextMuted)
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if applyDisabledButton(subtleButton(c, "取消", 5, 10), d.cancelled).Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("取消", "Cancel"), 5, 10), d.cancelled).Clicked() {
 				a.cancelVaultAction(d)
 			}
 			if applyDisabledButton(glowPrimaryButton(c, title, 5, 10), busy || (d.path == "" && d.action != vaultRotate)).Clicked() {

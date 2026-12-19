@@ -1,0 +1,555 @@
+package desktopui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const maxPaletteResults = 50
+
+type commandPaletteState struct {
+	open       bool
+	query      string
+	selected   int
+	focusInput bool
+}
+
+type paletteItem struct {
+	id       string
+	category string
+	title    string
+	subtitle string
+	shortcut string
+	keywords string
+	run      func()
+}
+
+func (a *App) openCommandPalette() {
+	if !a.unlocked || a.hasSecurityPromptOpen(a.activeSessionTab()) {
+		return
+	}
+	a.touchActivity()
+	a.closeSiblingModals()
+	a.commandPalette = &commandPaletteState{
+		open:       true,
+		focusInput: true,
+	}
+}
+
+func (a *App) toggleCommandPalette() {
+	if !a.unlocked {
+		return
+	}
+	if a.commandPalette != nil {
+		a.closeCommandPalette()
+		return
+	}
+	a.openCommandPalette()
+}
+
+func (a *App) closeCommandPalette() {
+	if a.commandPalette == nil {
+		return
+	}
+	a.commandPalette = nil
+	if active := a.activeSessionTab(); active != nil && active.term != nil && !a.hasOtherBlockingModal(active) {
+		a.terminalFocus = active.term
+	}
+}
+
+func (a *App) paletteShortcut(macAccel, otherAccel string) string {
+	if a.isDarwin() {
+		return macAccel
+	}
+	return otherAccel
+}
+
+func (a *App) collectPaletteItems() []paletteItem {
+	var items []paletteItem
+	active := a.activeSessionTab()
+	groupNames := make(map[int64]string, len(a.hostGroups))
+	for _, g := range a.hostGroups {
+		groupNames[g.ID] = g.Name
+	}
+	tagNames := make(map[int64]string, len(a.hostTags))
+	for _, t := range a.hostTags {
+		tagNames[t.ID] = t.Name
+	}
+
+	// 1. Open sessions / panes
+	for _, t := range a.tabs {
+		if t == nil || t.closing {
+			continue
+		}
+		pane := t
+		title := pane.displayName()
+		subtitle := pane.statusText
+		if pane.kind == tabKindSSH {
+			if subtitle == "" {
+				subtitle = formatHostEndpoint(pane.host)
+			}
+			title = pane.promptTarget(title)
+		}
+		items = append(items, paletteItem{
+			id:       fmt.Sprintf("tab:%d", pane.id),
+			category: a.tr("会话", "Session"),
+			title:    title,
+			subtitle: subtitle,
+			keywords: strings.Join([]string{"session", "tab", "pane", "switch", "切换", "会话", pane.host.Address, pane.host.Username}, " "),
+			run: func() {
+				a.focusTerminalPane(pane)
+			},
+		})
+	}
+
+	// 2. Saved hosts
+	for _, h := range a.hosts {
+		host := h
+		var kwParts []string
+		kwParts = append(kwParts, "host", "ssh", "connect", "连接", "主机", host.Name, host.Address, host.Username)
+		sub := formatHostEndpoint(host)
+		if g := groupNames[host.GroupID]; g != "" {
+			kwParts = append(kwParts, g)
+			sub = g + " · " + sub
+		}
+		for _, tid := range host.TagIDs {
+			if tn := tagNames[tid]; tn != "" {
+				kwParts = append(kwParts, tn)
+			}
+		}
+		items = append(items, paletteItem{
+			id:       fmt.Sprintf("host:%d", host.ID),
+			category: a.tr("主机", "Host"),
+			title:    host.Name,
+			subtitle: sub,
+			keywords: strings.Join(kwParts, " "),
+			run: func() {
+				a.connectHost(host.ID)
+			},
+		})
+	}
+
+	// 3. Actions
+	actionCat := a.tr("操作", "Action")
+	items = append(items,
+		paletteItem{
+			id:       "action:new_local",
+			category: actionCat,
+			title:    a.tr("新建本地终端", "New Local Terminal"),
+			shortcut: a.paletteShortcut("⌘T", "Ctrl+Shift+T"),
+			keywords: "new local terminal shell 新建 本地 终端",
+			run:      a.openLocalTerminal,
+		},
+		paletteItem{
+			id:       "action:new_host",
+			category: actionCat,
+			title:    a.tr("新建 SSH 主机", "New SSH Host"),
+			shortcut: a.paletteShortcut("⌘N", "Ctrl+Shift+N"),
+			keywords: "new add host ssh 新建 添加 主机",
+			run:      a.openAddHostModal,
+		},
+	)
+	if len(a.bastionHosts()) > 0 {
+		items = append(items, paletteItem{
+			id:       "action:quick_jump",
+			category: actionCat,
+			title:    a.tr("跳板临时直连", "Quick Jump"),
+			shortcut: a.paletteShortcut("⌘⇧J", "Ctrl+Shift+J"),
+			keywords: "quick jump bastion ephemeral 跳板 堡垒机 临时 直连",
+			run:      func() { a.openQuickJumpModal(0) },
+		})
+	}
+	if active != nil && !active.closing && (active.status == "idle" || active.status == "error") {
+		items = append(items, paletteItem{
+			id:       "action:reconnect",
+			category: actionCat,
+			title:    a.tr("重连 / 重启当前会话", "Reconnect / Restart Session"),
+			shortcut: a.paletteShortcut("⌘R", "Ctrl+Shift+R"),
+			keywords: "reconnect restart 重连 重启 会话",
+			run:      a.reconnectOrRestartActiveTab,
+		})
+	}
+	if active != nil && active.autoReconnecting {
+		items = append(items, paletteItem{
+			id:       "action:cancel_reconnect",
+			category: actionCat,
+			title:    a.tr("取消自动重连", "Cancel Auto-Reconnect"),
+			keywords: "cancel stop auto reconnect 取消 自动重连",
+			run:      func() { a.cancelAutoReconnectByUser(active) },
+		})
+	}
+	if a.canSplitActiveSSH() {
+		items = append(items,
+			paletteItem{
+				id:       "action:split_right",
+				category: actionCat,
+				title:    a.tr("向右分屏", "Split Right"),
+				shortcut: a.paletteShortcut("⌘D", "Ctrl+Shift+D"),
+				keywords: "split right horizontal pane 左右 分屏 向右",
+				run: func() {
+					if cur := a.activeSessionTab(); cur != nil && a.canSplitActiveSSH() {
+						a.splitTerminalPane(cur, cur.host.ID, false)
+					}
+				},
+			},
+			paletteItem{
+				id:       "action:split_down",
+				category: actionCat,
+				title:    a.tr("向下分屏", "Split Down"),
+				shortcut: a.paletteShortcut("⌘⇧D", "Ctrl+Alt+D"),
+				keywords: "split down vertical pane 上下 分屏 向下",
+				run: func() {
+					if cur := a.activeSessionTab(); cur != nil && a.canSplitActiveSSH() {
+						a.splitTerminalPane(cur, cur.host.ID, true)
+					}
+				},
+			},
+		)
+	}
+	if a.canToggleSyncInput() {
+		title := a.tr("开启多窗格同步输入", "Enable Sync Input")
+		if a.isSyncInputActive() {
+			title = a.tr("关闭多窗格同步输入", "Disable Sync Input")
+		}
+		items = append(items, paletteItem{
+			id:       "action:sync_input",
+			category: actionCat,
+			title:    title,
+			shortcut: a.paletteShortcut("⌘⇧I", "Ctrl+Shift+I"),
+			keywords: "sync broadcast input panes 同步 输入 广播 多窗格",
+			run:      a.toggleWorkspaceSyncInput,
+		})
+	}
+	if a.canZoomActivePane() {
+		title := a.tr("缩放当前窗格", "Zoom Active Pane")
+		if a.isActivePaneZoomed() {
+			title = a.tr("还原分屏布局", "Unzoom Pane")
+		}
+		items = append(items, paletteItem{
+			id:       "action:pane_zoom",
+			category: actionCat,
+			title:    title,
+			shortcut: a.paletteShortcut("⌘⇧↵", "Ctrl+Shift+Enter"),
+			keywords: "zoom pane maximize restore 缩放 还原 窗格",
+			run:      a.toggleWorkspacePaneZoom,
+		})
+	}
+	if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
+		items = append(items, paletteItem{
+			id:       "action:sftp",
+			category: actionCat,
+			title:    a.tr("切换远程文件面板 (SFTP)", "Toggle SFTP File Drawer"),
+			keywords: "sftp file drawer remote 远程 文件 抽屉",
+			run: func() {
+				if cur := a.activeSessionTab(); cur != nil {
+					a.toggleRemoteFiles(cur)
+				}
+			},
+		})
+	}
+	if active != nil && active.kind == tabKindSSH && active.status == "connected" {
+		items = append(items, paletteItem{
+			id:       "action:forwards",
+			category: actionCat,
+			title:    a.tr("端口转发", "Port Forwarding"),
+			keywords: "port forward tunnel socks 端口 转发 隧道",
+			run: func() {
+				if cur := a.activeSessionTab(); cur != nil {
+					a.openForwardPanel(cur)
+				}
+			},
+		})
+	}
+	if active != nil {
+		items = append(items,
+			paletteItem{
+				id:       "action:snippets",
+				category: actionCat,
+				title:    a.tr("命令片段", "Snippets"),
+				shortcut: a.paletteShortcut("⌘⇧P", "Ctrl+Shift+P"),
+				keywords: "snippet command 命令 片段",
+				run:      a.openSnippetPanel,
+			},
+			paletteItem{
+				id:       "action:find",
+				category: actionCat,
+				title:    a.tr("查找终端内容", "Find in Terminal"),
+				shortcut: a.paletteShortcut("⌘F", "Ctrl+Shift+F"),
+				keywords: "find search terminal 查找 搜索 终端",
+				run:      a.openTerminalFind,
+			},
+			paletteItem{
+				id:       "action:highlight",
+				category: actionCat,
+				title:    a.tr("切换当前窗格语法高亮", "Toggle Syntax Highlighting"),
+				shortcut: a.paletteShortcut("⌘⇧H", "Ctrl+Shift+H"),
+				keywords: "syntax highlight 语法 高亮 切换",
+				run:      a.toggleActiveTabHighlight,
+			},
+			paletteItem{
+				id:       "action:clear_screen",
+				category: actionCat,
+				title:    a.tr("清屏", "Clear Screen"),
+				shortcut: a.paletteShortcut("⌘⇧K", "Ctrl+Alt+K"),
+				keywords: "clear screen 清屏",
+				run:      a.clearActiveTerminalScreen,
+			},
+		)
+	}
+	if live := a.activeRecordingSession(); live != nil {
+		title := a.tr("暂停当前会话录制", "Pause Session Recording")
+		if live.RecordingPaused() {
+			title = a.tr("恢复当前会话录制", "Resume Session Recording")
+		}
+		items = append(items, paletteItem{
+			id:       "action:record_toggle",
+			category: actionCat,
+			title:    title,
+			keywords: "record pause resume 录制 暂停 恢复",
+			run:      a.toggleActiveRecording,
+		})
+	}
+
+	nextLang, langTitle := LangEn, a.tr("切换界面语言为 English", "Switch Language to English")
+	if a.isEnglish() {
+		nextLang, langTitle = LangZhCN, "Switch Language to 简体中文"
+	}
+	items = append(items,
+		paletteItem{
+			id:       "action:toggle_sidebar",
+			category: actionCat,
+			title:    a.tr("切换主机侧边栏", "Toggle Host Sidebar"),
+			shortcut: a.paletteShortcut("⌘B", "Ctrl+Shift+B"),
+			keywords: "sidebar toggle host 侧边栏 显示 隐藏",
+			run:      a.toggleSidebar,
+		},
+		paletteItem{
+			id:       "action:term_prefs",
+			category: actionCat,
+			title:    a.tr("终端偏好设置", "Terminal Preferences"),
+			keywords: "preferences settings font theme 偏好 设置 字体 主题",
+			run:      a.openTerminalPrefsModal,
+		},
+		paletteItem{
+			id:       "action:switch_lang",
+			category: actionCat,
+			title:    langTitle,
+			keywords: "language english chinese zh en 语言 英文 中文",
+			run:      func() { a.setLanguage(nextLang) },
+		},
+		paletteItem{
+			id:       "action:ssh_keys",
+			category: actionCat,
+			title:    a.tr("SSH 密钥库", "SSH Key Library"),
+			keywords: "ssh key library certificate 密钥 证书",
+			run:      a.openSSHKeyEditor,
+		},
+		paletteItem{
+			id:       "action:guard_rules",
+			category: actionCat,
+			title:    a.tr("命令守卫规则", "Command Guard Rules"),
+			keywords: "guard rules safety 命令 守卫 规则",
+			run:      a.openGuardRules,
+		},
+		paletteItem{
+			id:       "action:recordings",
+			category: actionCat,
+			title:    a.tr("会话录像列表", "Session Recordings"),
+			shortcut: a.paletteShortcut("⌘⇧R", "Ctrl+Alt+R"),
+			keywords: "recordings replay cast 录像 回放",
+			run:      a.openRecordingsModal,
+		},
+		paletteItem{
+			id:       "action:audit_logs",
+			category: actionCat,
+			title:    a.tr("安全审计日志", "Audit Logs"),
+			shortcut: a.paletteShortcut("⌘⇧A", "Ctrl+Shift+A"),
+			keywords: "audit log security 审计 日志 安全",
+			run:      a.openAuditModal,
+		},
+		paletteItem{
+			id:       "action:lock_vault",
+			category: actionCat,
+			title:    a.tr("锁定凭证库", "Lock Vault"),
+			shortcut: a.paletteShortcut("⌘⇧L", "Ctrl+Shift+L"),
+			keywords: "lock vault 锁定 保险库 凭证库",
+			run:      func() { a.LockVault("") },
+		},
+	)
+	return items
+}
+
+type scoredPaletteItem struct {
+	item  paletteItem
+	score int
+	order int
+}
+
+func scoreField(field, query string) int {
+	if field == "" {
+		return 0
+	}
+	lower := strings.ToLower(field)
+	if strings.HasPrefix(lower, query) {
+		return 100
+	}
+	if idx := strings.Index(lower, query); idx >= 0 {
+		if idx > 0 && unicode.IsPunct(rune(lower[idx-1])) || idx > 0 && lower[idx-1] == ' ' {
+			return 75
+		}
+		return 55
+	}
+	// Subsequence match
+	qi := 0
+	qr := []rune(query)
+	for _, r := range lower {
+		if r == qr[qi] {
+			qi++
+			if qi == len(qr) {
+				return 20
+			}
+		}
+	}
+	return 0
+}
+
+func filterPaletteItems(items []paletteItem, query string) []paletteItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		if len(items) > maxPaletteResults {
+			return items[:maxPaletteResults]
+		}
+		return items
+	}
+	var scored []scoredPaletteItem
+	for i, it := range items {
+		best := max(
+			scoreField(it.title, q)*2,
+			scoreField(it.subtitle, q),
+			scoreField(it.keywords, q),
+			scoreField(it.category, q),
+		)
+		if best > 0 {
+			scored = append(scored, scoredPaletteItem{item: it, score: best, order: i})
+		}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].order < scored[j].order
+	})
+	limit := min(len(scored), maxPaletteResults)
+	out := make([]paletteItem, limit)
+	for i := 0; i < limit; i++ {
+		out[i] = scored[i].item
+	}
+	return out
+}
+
+func (a *App) executePaletteItem(item paletteItem) {
+	a.commandPalette = nil
+	a.touchActivity()
+	if item.run != nil {
+		item.run()
+	}
+	if active := a.activeSessionTab(); active != nil && active.term != nil && !a.hasOtherBlockingModal(active) {
+		a.terminalFocus = active.term
+	}
+}
+
+func (a *App) renderCommandPalette(c *ui.Context) {
+	p := a.commandPalette
+	if p == nil || !a.unlocked {
+		return
+	}
+	filtered := filterPaletteItems(a.collectPaletteItems(), p.query)
+	if p.selected >= len(filtered) {
+		p.selected = max(0, len(filtered)-1)
+	}
+
+	c.OnWindowShortcut(0, ui.KeyEscape, a.closeCommandPalette)
+	c.OnWindowShortcut(0, ui.KeyDown, func() {
+		if len(filtered) > 0 && p.selected < len(filtered)-1 {
+			p.selected++
+		}
+	})
+	c.OnWindowShortcut(0, ui.KeyUp, func() {
+		if p.selected > 0 {
+			p.selected--
+		}
+	})
+
+	dialog := ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
+		styleModalPanel(backdrop, panel, 560)
+
+		prevQuery := p.query
+		input := ui.SearchField(c.Key("command-palette-input"), &p.query).
+			Placeholder(a.tr("搜索主机、会话或操作…", "Search hosts, sessions, or actions...")).
+			Background(colInputBg).Border(1, colBorderStrong).Radius(8)
+		if p.focusInput {
+			input.Focus()
+			p.focusInput = false
+		}
+		if p.query != prevQuery {
+			p.selected = 0
+		}
+		if input.Submitted() && len(filtered) > 0 && p.selected < len(filtered) {
+			a.executePaletteItem(filtered[p.selected])
+			return
+		}
+
+		ui.Scroll(c.Key("command-palette-list")).MaxHeight(340).Children(func() {
+			ui.Column(c).Gap(3).FillWidth().Children(func() {
+				if len(filtered) == 0 {
+					ui.Box(c).Padding(24, 0).Center().Children(func() {
+						ui.Text(c, a.tr("未找到匹配项", "No matching commands or hosts")).FontSize(12).TextColor(colTextDim)
+					})
+					return
+				}
+				for i, item := range filtered {
+					idx := i
+					it := item
+					selected := idx == p.selected
+					row := ui.ButtonBase(c.Key("cp-"+it.id)).Label(it.title).
+						FillWidth().Padding(8, 10).Radius(7).Cursor(ui.CursorPointer)
+					if selected {
+						row.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.48))
+					} else if row.Hovered() {
+						row.Background(colCardBgHover).Border(1, colBorder)
+					} else {
+						row.Background(ui.Transparent).Border(1, ui.Transparent)
+					}
+					row.Children(func() {
+						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).Children(func() {
+								ui.Box(c).Padding(2, 6).Radius(4).Background(colCardBg).Border(1, colBorder).Children(func() {
+									ui.Text(c, it.category).FontSize(10).TextColor(colTextMuted).SingleLine()
+								})
+								ui.Column(c).Gap(1).Shrink(1).Children(func() {
+									ui.Text(c, it.title).FontSize(12).Bold().TextColor(colTextPrimary).SingleLine()
+									if it.subtitle != "" {
+										ui.Text(c, it.subtitle).FontSize(11).TextColor(colTextMuted).SingleLine()
+									}
+								})
+							})
+							if it.shortcut != "" {
+								ui.Text(c, it.shortcut).Font("monospace").FontSize(11).TextColor(colTextDim).SingleLine()
+							}
+						})
+					})
+					if row.Clicked() {
+						a.executePaletteItem(it)
+					}
+				}
+			})
+		})
+	})
+	if dialog.Dismissed() {
+		a.closeCommandPalette()
+	}
+}

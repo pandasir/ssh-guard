@@ -11,12 +11,13 @@ import (
 )
 
 type pastePreviewDialog struct {
-	open      bool
-	tabID     int
-	localGen  uint64
-	text      string
-	lineCount int
-	preview   string
+	open           bool
+	tabID          int
+	localGen       uint64
+	text           string
+	lineCount      int
+	broadcastCount int
+	preview        string
 }
 
 func summarizeMultilinePaste(text string) (lineCount int, preview string) {
@@ -75,14 +76,21 @@ func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) b
 		return false
 	}
 	lineCount, preview := summarizeMultilinePaste(text)
+	broadcastCount := 0
+	if tab.workspace != nil && tab.workspace.syncInput.Load() {
+		if n := len(tab.workspace.snapshotSyncPanes()); n >= 2 {
+			broadcastCount = n
+		}
+	}
 	a.touchActivity()
 	a.pastePreview = &pastePreviewDialog{
-		open:      true,
-		tabID:     tabID,
-		localGen:  localGen,
-		text:      text,
-		lineCount: lineCount,
-		preview:   preview,
+		open:           true,
+		tabID:          tabID,
+		localGen:       localGen,
+		text:           text,
+		lineCount:      lineCount,
+		broadcastCount: broadcastCount,
+		preview:        preview,
 	}
 	return true
 }
@@ -147,7 +155,15 @@ func (a *App) renderPastePreviewModal(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 520)
-		modalHeader(c, fmt.Sprintf("确认粘贴多行文本（共 %d 行）", d.lineCount), a.cancelPastePreview)
+		title := a.trf("确认粘贴多行文本（共 %d 行）", "Confirm multi-line paste (%d lines)", d.lineCount)
+		if d.broadcastCount >= 2 {
+			title = a.trf(
+				"确认粘贴多行文本（共 %d 行 · 同步至 %d 个窗格）",
+				"Confirm multi-line paste (%d lines · broadcast to %d panes)",
+				d.lineCount, d.broadcastCount,
+			)
+		}
+		modalHeader(c, title, a.cancelPastePreview)
 
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(6).
 			Background(colInputBg).Border(1, colBorderStrong).
@@ -156,10 +172,10 @@ func (a *App) renderPastePreviewModal(c *ui.Context) {
 			})
 
 		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-			if subtleButton(c, "取消", 6, 12).Clicked() {
+			if subtleButton(c, a.tr("取消", "Cancel"), 6, 12).Clicked() {
 				a.cancelPastePreview()
 			}
-			if glowPrimaryButton(c, "确认粘贴", 6, 15).Clicked() {
+			if glowPrimaryButton(c, a.tr("确认粘贴", "Paste"), 6, 15).Clicked() {
 				a.confirmPastePreview()
 			}
 		})
@@ -230,7 +246,7 @@ func (a *App) confirmOpenURLModal() {
 	a.touchActivity()
 	if a.openURLFn != nil {
 		if err := a.openURLFn(target); err != nil {
-			a.pushToast("打开链接失败", err.Error(), "error")
+			a.pushToast(a.tr("打开链接失败", "Failed to open link"), err.Error(), "error")
 		}
 	}
 	if active := a.activeSessionTab(); active != nil && active.id == tabID && active.term != nil {
@@ -257,7 +273,7 @@ func (a *App) renderOpenURLModal(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 480)
-		modalHeader(c, "打开外部链接？", a.cancelOpenURLModal)
+		modalHeader(c, a.tr("打开外部链接？", "Open External Link?"), a.cancelOpenURLModal)
 
 		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).
 			Background(colInputBg).Border(1, colBorderStrong).
@@ -266,10 +282,10 @@ func (a *App) renderOpenURLModal(c *ui.Context) {
 			})
 
 		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-			if subtleButton(c, "取消", 6, 12).Clicked() {
+			if subtleButton(c, a.tr("取消", "Cancel"), 6, 12).Clicked() {
 				a.cancelOpenURLModal()
 			}
-			if glowPrimaryButton(c, "在浏览器中打开", 6, 15).Clicked() {
+			if glowPrimaryButton(c, a.tr("在浏览器中打开", "Open in Browser"), 6, 15).Clicked() {
 				a.confirmOpenURLModal()
 			}
 		})

@@ -33,7 +33,7 @@ func (a *App) renderAboutModal(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 460)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "关于 SSH-Guard").FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("关于 SSH-Guard", "About SSH-Guard")).FontSize(16).Bold().TextColor(colTextPrimary)
 			ui.Box(c).Padding(2, 8).Radius(999).
 				Background(ui.RGBA(59, 130, 246, 0.14)).Border(1, ui.RGBA(96, 165, 250, 0.34)).
 				Children(func() {
@@ -41,12 +41,12 @@ func (a *App) renderAboutModal(c *ui.Context) {
 				})
 		})
 
-		ui.Text(c, "零信任离线 SSH 原生桌面客户端").FontSize(12).TextColor(colTextMuted)
+		ui.Text(c, a.tr("零信任离线 SSH 原生桌面客户端", "Local-first zero-trust SSH desktop client")).FontSize(12).TextColor(colTextMuted)
 
 		ui.Column(c).Padding(10, 12).Gap(5).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
-			ui.Text(c, fmt.Sprintf("环境: %s · %s", renderBackendLabel(), a.platform)).FontSize(12).TextColor(colTextSecondary)
-			ui.Text(c, fmt.Sprintf("数据目录: %s", a.dataDir)).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, a.trf("环境: %s · %s", "Runtime: %s · %s", renderBackendLabel(), a.platform)).FontSize(12).TextColor(colTextSecondary)
+			ui.Text(c, a.trf("数据目录: %s", "Data Dir: %s", a.dataDir)).FontSize(12).TextColor(colTextMuted)
 		})
 
 		a.renderAboutUpdatePanel(c)
@@ -63,15 +63,15 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 	case updateChecking:
 		ui.Row(c).Padding(10, 12).Gap(8).AlignItems(ui.Center).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
-			ui.Spinner(c).Label("正在检查更新")
-			ui.Text(c, "正在检查最新版本...").FontSize(12).TextColor(colTextSecondary)
+			ui.Spinner(c).Label(a.tr("正在检查更新", "Checking for updates"))
+			ui.Text(c, a.tr("正在检查最新版本...", "Checking for updates...")).FontSize(12).TextColor(colTextSecondary)
 		})
 
 	case updateUpToDate:
 		ui.Box(c).Padding(10, 12).Radius(8).
 			Background(colSuccessBg).Border(1, colSuccessBorder).
 			Children(func() {
-				ui.Text(c, fmt.Sprintf("当前已是最新版本 (v%s)", appDisplayVersion())).
+				ui.Text(c, a.trf("当前已是最新版本 (v%s)", "You're up to date (v%s)", appDisplayVersion())).
 					FontSize(12).TextColor(colSuccess)
 			})
 
@@ -83,7 +83,7 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "发现新版本 v"+offer.Version).FontSize(13).Bold().TextColor(colAccentText)
+				ui.Text(c, a.tr("发现新版本 v", "Update available: v")+offer.Version).FontSize(13).Bold().TextColor(colAccentText)
 				if !offer.Date.IsZero() {
 					ui.Text(c, offer.Date.Format("2006-01-02")).FontSize(11).TextColor(colTextMuted)
 				}
@@ -109,7 +109,7 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 			ver = a.update.offer.Version
 		}
 		progressVal := -1.0
-		progressText := "正在连接下载服务器并校验签名..."
+		progressText := a.tr("正在连接下载服务器并校验签名...", "Downloading and verifying signature...")
 		if a.update.total > 0 {
 			progressVal = float64(a.update.downloaded) / float64(a.update.total)
 			if progressVal < 0 {
@@ -121,16 +121,16 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 			pct := int(progressVal * 100)
 			progressText = fmt.Sprintf("%d%% (%s / %s)", pct, formatUpdateBytes(a.update.downloaded), formatUpdateBytes(a.update.total))
 		} else if a.update.downloaded > 0 {
-			progressText = fmt.Sprintf("已下载 %s...", formatUpdateBytes(a.update.downloaded))
+			progressText = a.trf("已下载 %s...", "Downloaded %s...", formatUpdateBytes(a.update.downloaded))
 		}
 
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
 			Background(colInputBg).Border(1, colBorder).Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "正在下载并校验 v"+ver).FontSize(12).Bold().TextColor(colTextPrimary)
+				ui.Text(c, a.tr("正在下载并校验 v", "Downloading & verifying v")+ver).FontSize(12).Bold().TextColor(colTextPrimary)
 				ui.Text(c, progressText).FontSize(11).TextColor(colTextMuted)
 			})
-			ui.Progress(c, progressVal).Label("更新下载进度")
+			ui.Progress(c, progressVal).Label(a.tr("更新下载进度", "Update download progress"))
 		})
 
 	case updateReady:
@@ -141,13 +141,13 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
 			Background(colSuccessBg).Border(1, colSuccessBorder).
 			Children(func() {
-				ui.Text(c, fmt.Sprintf("新版本 v%s 已下载并通过签名校验，重启即可完成更新。", ver)).
+				ui.Text(c, a.trf("新版本 v%s 已下载并通过签名校验，重启即可完成更新。", "Version v%s verified. Restart to install.", ver)).
 					FontSize(12).Bold().TextColor(colSuccess)
 				if active := a.activeSessionCount(); active > 0 {
 					ui.Box(c).Padding(8, 10).Radius(6).
 						Background(colWarnBg).Border(1, colWarnBorder).
 						Children(func() {
-							ui.Text(c, fmt.Sprintf("注意：当前有 %d 个活跃终端会话，重启将断开这些会话并锁定凭证库。", active)).
+							ui.Text(c, a.trf("注意：当前有 %d 个活跃终端会话，重启将断开这些会话并锁定凭证库。", "%d active sessions will be disconnected and the vault locked on restart.", active)).
 								FontSize(11).TextColor(colWarn)
 						})
 				}
@@ -168,25 +168,25 @@ func (a *App) renderAboutFooter(c *ui.Context) {
 		ui.Row(c).Gap(8).Children(func() {
 			switch a.update.phase {
 			case updateIdle:
-				if subtleButton(c, "检查更新", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("检查更新", "Check for Updates"), 5, 12).Clicked() {
 					a.startUpdateCheck()
 				}
 			case updateChecking:
-				applyDisabledButton(subtleButton(c, "检查中...", 5, 12), true)
+				applyDisabledButton(subtleButton(c, a.tr("检查中...", "Checking..."), 5, 12), true)
 			case updateUpToDate:
-				if subtleButton(c, "重新检查", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("重新检查", "Check Again"), 5, 12).Clicked() {
 					a.startUpdateCheck()
 				}
 			case updateAvailable:
-				if subtleButton(c, "重新检查", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("重新检查", "Check Again"), 5, 12).Clicked() {
 					a.startUpdateCheck()
 				}
 			case updateDownloading:
-				if subtleButton(c, "取消下载", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("取消下载", "Cancel"), 5, 12).Clicked() {
 					a.cancelUpdateInstall()
 				}
 			case updateError:
-				if subtleButton(c, "重试", 5, 12).Clicked() {
+				if subtleButton(c, a.tr("重试", "Retry"), 5, 12).Clicked() {
 					if a.update.offer != nil && a.update.offer.CanInstall {
 						a.startUpdateInstall()
 					} else {
@@ -194,7 +194,7 @@ func (a *App) renderAboutFooter(c *ui.Context) {
 					}
 				}
 				if a.update.offer != nil && a.update.offer.CanInstall {
-					if subtleButton(c, "前往 GitHub 下载", 5, 12).Clicked() {
+					if subtleButton(c, a.tr("前往 GitHub 下载", "Download on GitHub"), 5, 12).Clicked() {
 						a.openUpdateReleasePage()
 					}
 				}
@@ -205,27 +205,27 @@ func (a *App) renderAboutFooter(c *ui.Context) {
 		ui.Row(c).Gap(8).Children(func() {
 			switch a.update.phase {
 			case updateAvailable:
-				if subtleButton(c, "关闭", 5, 14).Clicked() {
+				if subtleButton(c, a.tr("关闭", "Close"), 5, 14).Clicked() {
 					a.closeAboutModal()
 				}
 				if a.update.offer != nil && a.update.offer.CanInstall {
-					if glowPrimaryButton(c, "立即更新", 5, 14).Clicked() {
+					if glowPrimaryButton(c, a.tr("立即更新", "Install Update"), 5, 14).Clicked() {
 						a.startUpdateInstall()
 					}
 				} else {
-					if glowPrimaryButton(c, "前往 GitHub 下载", 5, 14).Clicked() {
+					if glowPrimaryButton(c, a.tr("前往 GitHub 下载", "Download on GitHub"), 5, 14).Clicked() {
 						a.openUpdateReleasePage()
 					}
 				}
 			case updateReady:
-				if subtleButton(c, "关闭", 5, 14).Clicked() {
+				if subtleButton(c, a.tr("关闭", "Close"), 5, 14).Clicked() {
 					a.closeAboutModal()
 				}
-				if glowPrimaryButton(c, "立即重启并更新", 5, 14).Clicked() {
+				if glowPrimaryButton(c, a.tr("立即重启并更新", "Restart & Update"), 5, 14).Clicked() {
 					a.restartToApplyUpdateLocked(a.win == nil)
 				}
 			default:
-				if glowPrimaryButton(c, "关闭", 5, 14).Clicked() {
+				if glowPrimaryButton(c, a.tr("关闭", "Close"), 5, 14).Clicked() {
 					a.closeAboutModal()
 				}
 			}

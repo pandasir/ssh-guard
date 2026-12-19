@@ -171,10 +171,12 @@ type LiveSession struct {
 	onCommandDone      func(CommandCompletion)
 	cmdTracker         oscCommandTracker
 
-	done          chan struct{}
-	closeOnce     sync.Once
-	transportOnce     sync.Once
-	transportDone     chan struct{}
+	done             chan struct{}
+	closeOnce        sync.Once
+	transportOnce    sync.Once
+	transportDone    chan struct{}
+	cleanExit        atomic.Bool
+	transportDropped atomic.Bool
 	keepAliveOnce     sync.Once
 	keepAliveMu       sync.Mutex
 	keepAliveCleanups []func()
@@ -460,11 +462,18 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	// Wait until remote shell exits and output pipes drain, then close cleanly.
 	go func() {
 		pumpWG.Wait()
-		_ = session.Wait()
+		waitErr := session.Wait()
+		var exitErr *ssh.ExitError
+		if (waitErr == nil || errors.As(waitErr, &exitErr)) && !ls.transportDropped.Load() {
+			ls.cleanExit.Store(true)
+		}
 		_ = ls.Close()
 	}()
 	go func() {
 		_ = client.Wait()
+		if !ls.cleanExit.Load() {
+			ls.transportDropped.Store(true)
+		}
 		ls.closeTransport()
 	}()
 	ls.startKeepAlive(time.Duration(cfg.Host.KeepAliveSeconds)*time.Second, cfg.OnStatus)
@@ -523,6 +532,12 @@ func (s *LiveSession) SessionID() string {
 // Done is closed once the session has finished closing and cleaning up.
 func (s *LiveSession) Done() <-chan struct{} {
 	return s.done
+}
+
+// UnexpectedDisconnect reports whether the session ended due to a transport drop
+// or keepalive failure rather than a clean remote shell exit.
+func (s *LiveSession) UnexpectedDisconnect() bool {
+	return !s.cleanExit.Load()
 }
 
 func (s *LiveSession) UsesHost(hostID int64) bool {

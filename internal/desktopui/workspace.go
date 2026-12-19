@@ -1,7 +1,6 @@
 package desktopui
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"time"
@@ -47,12 +46,22 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		}
 		c.OnWindowShortcut(mod, ui.KeyF, a.openTerminalFind)
 	}
+	if a.unlocked && !a.hasSecurityPromptOpen(active) {
+		palMod := ui.Ctrl | ui.Shift
+		if a.isDarwin() {
+			palMod = ui.Super
+		}
+		c.OnWindowShortcut(palMod, ui.KeyK, a.toggleCommandPalette)
+	}
 	if a.unlocked && !a.hasOtherBlockingModal(active) {
 		mod := ui.Ctrl | ui.Shift
 		if a.isDarwin() {
 			mod = ui.Super | ui.Shift
 		}
 		c.OnWindowShortcut(mod, ui.KeyP, a.openSnippetPanel)
+		if a.canToggleSyncInput() {
+			c.OnWindowShortcut(mod, ui.KeyI, a.toggleWorkspaceSyncInput)
+		}
 		if a.canSplitActiveSSH() {
 			if a.isDarwin() {
 				c.OnWindowShortcut(ui.Super, ui.KeyD, func() {
@@ -125,7 +134,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 			Background(colTopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).
 			Children(func() {
 				status := "idle"
-				label := "未连接"
+				label := a.tr("未连接", "Disconnected")
 				if active != nil {
 					status = active.status
 					label = active.statusText
@@ -140,73 +149,97 @@ func (a *App) renderWorkspace(c *ui.Context) {
 
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					a.renderSplitMenu(c, active)
+					if a.canToggleSyncInput() {
+						syncOn := a.isSyncInputActive()
+						syncTip := a.tr("同步输入到当前标签全部窗格 (Ctrl+Shift+I)", "Broadcast input to all panes in this tab (Ctrl+Shift+I)")
+						if a.isDarwin() {
+							syncTip = a.tr("同步输入到当前标签全部窗格 (⌘⇧I)", "Broadcast input to all panes in this tab (⌘⇧I)")
+						}
+						syncLabel := a.tr("同步输入", "Sync Input")
+						if syncOn {
+							syncLabel = a.trf("● 同步输入 (%d)", "● Sync (%d)", a.syncInputPaneCount())
+						}
+						btn := subtleButton(c.Key("workspace-sync-input"), syncLabel, 5, 8).Tooltip(syncTip)
+						if syncOn {
+							btn.Background(colWarnBg).Border(1, colWarnBorder)
+						}
+						if btn.Clicked() {
+							a.toggleWorkspaceSyncInput()
+						}
+					}
 					if active != nil {
-						if subtleButton(c.Key("workspace-snippets"), "命令片段", 5, 8).Clicked() {
+						if subtleButton(c.Key("workspace-snippets"), a.tr("命令片段", "Snippets"), 5, 8).Clicked() {
 							a.openSnippetPanel()
 						}
 					}
 					if active != nil && active.hardwareWaiting && active.status == "connecting" {
-						if subtleButton(c, "取消硬件签名", 5, 10).Clicked() {
+						if subtleButton(c, a.tr("取消硬件签名", "Cancel Signing"), 5, 10).Clicked() {
 							active.hardwareWaiting = false
 							if active.dialCancel != nil {
 								active.dialCancel()
 							}
 							active.status = "idle"
-							active.statusText = "硬件签名已取消"
+							active.statusText = a.tr("硬件签名已取消", "Hardware signing canceled")
+						}
+					}
+					if active != nil && active.autoReconnecting {
+						if subtleButton(c.Key("topbar-cancel-reconnect"), a.tr("取消重连", "Cancel Reconnect"), 5, 10).Clicked() {
+							a.cancelAutoReconnectByUser(active)
 						}
 					}
 					if len(a.bastionHosts()) > 0 {
-						if subtleButton(c.Key("topbar-quick-jump"), "跳板临时直连", 5, 10).Clicked() {
+						if subtleButton(c.Key("topbar-quick-jump"), a.tr("跳板临时直连", "Quick Jump"), 5, 10).Clicked() {
 							a.openQuickJumpModal(0)
 						}
 					}
 					if active != nil && active.ephemeral {
-						if subtleButton(c.Key("topbar-save-ephemeral"), "保存为主机", 5, 10).Clicked() {
+						if subtleButton(c.Key("topbar-save-ephemeral"), a.tr("保存为主机", "Save Host"), 5, 10).Clicked() {
 							a.openSaveEphemeralHostModal(active)
 						}
 					}
 					if active != nil && active.kind == tabKindSSH && (active.status == "idle" || active.status == "error") {
-						if subtleButton(c, "重连", 5, 11).Clicked() {
+						if subtleButton(c, a.tr("重连", "Reconnect"), 5, 11).Clicked() {
 							a.reconnectTab(active)
 						}
 					}
 					if active != nil && active.kind == tabKindLocal && (active.status == "idle" || active.status == "error") {
-						if subtleButton(c, "重启终端", 5, 11).Clicked() {
+						if subtleButton(c, a.tr("重启终端", "Restart"), 5, 11).Clicked() {
 							a.restartLocalTerminal(active)
 						}
 					}
 					if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
 						if live := recordingSession(active); live != nil && live.RecordingPaused() {
-							if subtleButton(c, "录制已暂停", 5, 11).Label("录制已暂停，点击恢复").
-								Tooltip("本会话的终端输出当前不写入录像").Clicked() {
+							if subtleButton(c, a.tr("录制已暂停", "Paused"), 5, 11).
+								Label(a.tr("录制已暂停，点击恢复", "Recording paused, click to resume")).
+								Tooltip(a.tr("本会话的终端输出当前不写入录像", "Terminal output is not being recorded")).Clicked() {
 								a.toggleActiveRecording()
 							}
 						}
 						if active.status == "connected" {
-							fwdLabel := "端口转发"
+							fwdLabel := a.tr("端口转发", "Forwards")
 							fwdCount := 0
 							if active.conn != nil {
 								fwdCount = active.conn.liveSession().ActiveForwardCount()
 							}
 							if fwdCount > 0 {
-								fwdLabel = fmt.Sprintf("● 端口转发 (%d)", fwdCount)
+								fwdLabel = a.trf("● 端口转发 (%d)", "● Forwards (%d)", fwdCount)
 							}
-							if subtleButton(c, fwdLabel, 5, 11).Label("端口转发").Clicked() {
+							if subtleButton(c, fwdLabel, 5, 11).Label(a.tr("端口转发", "Forwards")).Clicked() {
 								a.openForwardPanel(active)
 							}
 						}
-						label := "远程文件"
+						label := a.tr("远程文件", "SFTP")
 						if active.remoteFiles != nil {
-							label = "关闭文件面板"
+							label = a.tr("关闭文件面板", "Close SFTP")
 						}
 						if subtleButton(c, label, 5, 11).Clicked() {
 							a.toggleRemoteFiles(active)
 						}
 					}
 					if active != nil {
-						actionLabel := "断开连接"
+						actionLabel := a.tr("断开连接", "Disconnect")
 						if active.kind == tabKindLocal {
-							actionLabel = "关闭终端"
+							actionLabel = a.tr("关闭终端", "Close")
 						}
 						if subtleButton(c, actionLabel, 5, 11).Clicked() {
 							a.touchActivity()
@@ -236,7 +269,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 							seen := counts[key]
 							tabLabel := tab.stripLabel(seen)
 							if selected.authPrompt != nil {
-								tabLabel += " · 待认证"
+								tabLabel += a.tr(" · 待认证", " · Auth")
 							}
 							isCur := selected == active
 							bg := colCardBg
@@ -259,7 +292,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 								row.Shadow(0, 2, 10, 0, ui.RGBA(37, 99, 235, 0.18))
 							}
 							row.Children(func() {
-								ui.ButtonBase(c).Label("切换会话 " + tabLabel).Cursor(ui.CursorPointer).OnClick(func() {
+								ui.ButtonBase(c).Label(a.tr("切换会话 ", "Switch to ") + tabLabel).Cursor(ui.CursorPointer).OnClick(func() {
 									a.touchActivity()
 									a.focusTerminalPane(selected)
 								}).Children(func() {
@@ -268,20 +301,20 @@ func (a *App) renderWorkspace(c *ui.Context) {
 										ui.Text(c, tabLabel).FontSize(12).TextColor(txtColor).SingleLine()
 										if selected.notifyState != "" && !isCur {
 											dotCol := colAccentLight
-											dotTip := "后台有新提醒"
+											dotTip := a.tr("后台有新提醒", "New background notification")
 											switch selected.notifyState {
 											case "ok":
 												dotCol = colSuccess
-												dotTip = "后台长任务已完成"
+												dotTip = a.tr("后台长任务已完成", "Background command completed")
 											case "err":
 												dotCol = colDangerDot
-												dotTip = "后台长任务以非零状态退出"
+												dotTip = a.tr("后台长任务以非零状态退出", "Background command exited non-zero")
 											}
 											ui.Box(c).Size(6, 6).Radius(999).Background(dotCol).Tooltip(dotTip)
 										}
 									})
 								})
-								closeBtn := ui.ButtonBase(c).Label("关闭会话 "+strconv.Itoa(tabID)).Padding(0, 4).Radius(4).Cursor(ui.CursorPointer)
+								closeBtn := ui.ButtonBase(c).Label(a.tr("关闭会话 ", "Close session ")+strconv.Itoa(tabID)).Padding(0, 4).Radius(4).Cursor(ui.CursorPointer)
 								closeFg := colTextDim
 								if closeBtn.Hovered() {
 									closeBtn.Background(ui.RGBA(148, 163, 184, 0.14))
@@ -295,7 +328,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 								})
 							})
 						}
-						addLocal := ui.ButtonBase(c.Key("tabbar-new-local")).Label("新建本地终端").Padding(4, 10).Radius(7).
+						addLocal := ui.ButtonBase(c.Key("tabbar-new-local")).Label(a.tr("新建本地终端", "New Local Terminal")).Padding(4, 10).Radius(7).
 							Background(colCardBg).Border(1, colBorder).Cursor(ui.CursorPointer)
 						addFg := colTextSecondary
 						if addLocal.Hovered() {
@@ -305,7 +338,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 						addLocal.OnClick(func() {
 							a.openLocalTerminal()
 						}).Children(func() {
-							ui.Text(c, "+ 终端").FontSize(12).TextColor(addFg).SingleLine()
+							ui.Text(c, a.tr("+ 终端", "+ Shell")).FontSize(12).TextColor(addFg).SingleLine()
 						})
 					})
 				})
@@ -337,7 +370,7 @@ func (a *App) isInactiveSplitPane(pane *SessionTab) bool {
 	if pane == nil || pane.workspace == nil {
 		return false
 	}
-	if pane.workspace.root.count() < 2 || pane.workspace.zoomed != nil {
+	if pane.workspace.root.count() < 2 || pane.workspace.zoomed != nil || pane.workspace.syncInput.Load() {
 		return false
 	}
 	return pane != a.activeSessionTab()
@@ -360,6 +393,9 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 			a.activatePane(active)
 		}
 	})
+	if active.workspace != nil && active.workspace.root.count() >= 2 && active.workspace.syncInput.Load() {
+		box.Border(1.5, colWarn)
+	}
 	if a.isInactiveSplitPane(active) {
 		dimColor := a.inactivePaneDimColor()
 		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -393,7 +429,7 @@ func (a *App) hasBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
-	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.commandPalette != nil || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
 	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil || a.termPrefsModal != nil || a.highlightModal != nil || a.pastePreview != nil || a.openURLModal != nil {
@@ -462,7 +498,7 @@ func (a *App) renderEmptyWorkspaceHero(c *ui.Context) {
 				})
 
 			// Headline
-			ui.Text(c, "选择主机或打开本地终端").
+			ui.Text(c, a.tr("选择主机或打开本地终端", "Select a host or open a local terminal")).
 				FontSize(20).Bold().LetterSpacing(0.2).
 				TextColor(colTextPrimary).TextAlign(ui.Center)
 
@@ -485,7 +521,7 @@ func (a *App) renderEmptyWorkspaceHero(c *ui.Context) {
 					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.30)).
 					Shadow(0, 6, 26, 0, glow).
 					Children(func() {
-						ui.Text(c, ">_ 打开本地终端").FontSize(14).FontWeight(600).TextColor(ui.Hex("#ffffff")).SingleLine()
+						ui.Text(c, a.tr(">_ 打开本地终端", ">_ Open Local Terminal")).FontSize(14).FontWeight(600).TextColor(ui.Hex("#ffffff")).SingleLine()
 					})
 				if cta.Clicked() {
 					a.openLocalTerminal()

@@ -50,7 +50,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "无后台联网",
     "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
-      "SSH-Guard 原生桌面工作区，左侧为演示主机列表，右侧为本地终端标签和终端输出",
+      "SSH-Guard 工作区，左侧是会话树，中间是四个终端窗格，右侧是 SFTP 文件列表和日志预览",
     "hero.captionWorkspace": "原生工作区",
     "hero.captionNative": "Ghostty 终端 / 多标签分屏 / 进程内直连",
     "security.title": "三道防线，守在同一条会话上。",
@@ -80,7 +80,7 @@ const MESSAGES = {
     "security.guardRunAgain": "再次演示",
     "features.title": "原生的，能感觉到。",
     "features.intro": "应用默认不监听端口，也没有内置 Web 服务。只有你在 SSH 会话中手动启动转发时，才会创建按需的回环监听。",
-    "features.workspaceAlt": "SSH-Guard 工作区展示主机侧边栏、终端标签和原生命令输出",
+    "features.workspaceAlt": "SSH-Guard 的四个分屏终端与右侧的 error.log 预览并排显示",
     "features.workspaceFooter": "原生 Ghostty 终端 / 多标签与分屏 / 进程内直连",
     "features.vaultTitle": "每条凭据，独立信封",
     "features.vaultBody":
@@ -276,7 +276,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "No background network access",
     "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
-      "SSH-Guard native desktop workspace with a demo host list on the left and a local terminal tab with output on the right",
+      "SSH-Guard workspace with a session tree on the left, four terminal panes in the center, and an SFTP file list and log preview on the right",
     "hero.captionWorkspace": "Native workspace",
     "hero.captionNative": "Ghostty terminal / Tabs & split panes / In-process connections",
     "security.title": "Three lines of defense, on every session.",
@@ -308,7 +308,7 @@ const MESSAGES = {
     "features.title": "Native you can feel.",
     "features.intro": "The app has no built-in web server and opens no listening ports by default. Start forwarding inside an SSH session to open an on-demand loopback listener.",
     "features.workspaceAlt":
-      "SSH-Guard workspace showing the host sidebar, a terminal tab, and native command output",
+      "Four terminal panes in SSH-Guard alongside a preview of error.log",
     "features.workspaceFooter":
       "Native Ghostty terminal / Multi-tab & split panes / In-process connections",
     "features.vaultTitle": "Every credential, its own envelope",
@@ -510,7 +510,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "バックグラウンド通信なし",
     "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
-      "SSH-Guard のネイティブデスクトップワークスペース。左にデモ用ホスト一覧、右にローカルターミナルタブと出力",
+      "SSH-Guard のワークスペース。左にセッションツリー、中央に4分割したターミナル、右に SFTP のファイル一覧とログのプレビュー",
     "hero.captionWorkspace": "ネイティブワークスペース",
     "hero.captionNative": "Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "security.title": "3 つの防御を、同じセッションに。",
@@ -541,7 +541,7 @@ const MESSAGES = {
     "features.title": "ネイティブだから、体感できる。",
     "features.intro": "アプリは Web サーバーを内蔵せず、デフォルトでポートを待ち受けません。SSH セッションで転送を手動で開始すると、ループバックで待ち受けます。",
     "features.workspaceAlt":
-      "SSH-Guard のワークスペース。ホストサイドバー、ターミナルタブ、ネイティブのコマンド出力を表示",
+      "SSH-Guard の4分割したターミナルと右側の error.log のプレビュー",
     "features.workspaceFooter":
       "ネイティブ Ghostty ターミナル / タブ＆画面分割 / プロセス内接続",
     "features.vaultTitle": "認証情報ごとに、独立した封筒",
@@ -745,7 +745,7 @@ const MESSAGES = {
     "hero.trustNoBackground": "백그라운드 네트워크 없음",
     "hero.windowTitle": "SSH-Guard",
     "hero.imageAlt":
-      "SSH-Guard 네이티브 데스크톱 작업 공간. 왼쪽에는 데모 호스트 목록, 오른쪽에는 로컬 터미널 탭과 출력",
+      "SSH-Guard 작업 공간. 왼쪽에는 세션 트리, 가운데에는 터미널 창 4개, 오른쪽에는 SFTP 파일 목록과 로그 미리보기가 표시됩니다.",
     "hero.captionWorkspace": "네이티브 작업 공간",
     "hero.captionNative": "Ghostty 터미널 / 탭·화면 분할 / 프로세스 내 연결",
     "security.title": "세 가지 방어선, 하나의 세션.",
@@ -776,7 +776,7 @@ const MESSAGES = {
     "features.title": "네이티브라서, 체감됩니다.",
     "features.intro": "앱에 웹 서버가 내장되어 있지 않으며 기본적으로 수신 포트를 열지 않습니다. SSH 세션에서 포워딩을 직접 시작하면 루프백에서 수신합니다.",
     "features.workspaceAlt":
-      "호스트 사이드바, 터미널 탭, 네이티브 명령 출력을 보여 주는 SSH-Guard 작업 공간",
+      "SSH-Guard에서 4분할 터미널과 오른쪽의 error.log 미리보기를 나란히 표시한 화면",
     "features.workspaceFooter":
       "네이티브 Ghostty 터미널 / 멀티 탭·화면 분할 / 프로세스 내 연결",
     "features.vaultTitle": "자격 증명마다 독립된 봉투",

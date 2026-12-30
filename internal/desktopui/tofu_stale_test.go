@@ -11,19 +11,15 @@ import (
 )
 
 func TestTOFURejectsStaleJumpEndpoint(t *testing.T) {
-	app, err := NewApp(Options{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Shutdown()
-	app.unlocked = true
+	app := newUnlockedTestApp(t)
+	var err error
 	jump := &store.Host{Name: "jump", Address: "jump.example", Port: 22, Username: "ops", AuthType: store.AuthPassword}
-	jump.ID, err = app.store.CreateHost(jump)
+	jump.ID, err = testCredentialWriter(t, app).CreateHost(jump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := &store.Host{Name: "target", Address: "target.example", Port: 22, Username: "ops", AuthType: store.AuthPassword, JumpIDs: []int64{jump.ID}}
-	target.ID, err = app.store.CreateHost(target)
+	target.ID, err = testCredentialWriter(t, app).CreateHost(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +27,7 @@ func TestTOFURejectsStaleJumpEndpoint(t *testing.T) {
 	app.tabs = []*SessionTab{tab}
 	app.enqueueTofu(&tofuItem{tabID: tab.id, attempt: tab.dialAttempt, endpoint: sshproxy.HostEndpoint{ID: jump.ID, Address: jump.Address, Port: jump.Port}})
 	jump.Port = 2200
-	if err := app.store.UpdateHost(jump); err != nil {
+	if err := testCredentialWriter(t, app).UpdateHost(jump); err != nil {
 		t.Fatal(err)
 	}
 	app.confirmActiveTofu()

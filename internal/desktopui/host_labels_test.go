@@ -7,12 +7,17 @@ import (
 	"ssh-guard/internal/store"
 )
 
-func TestHostOrganizationAndCombinedFilters(t *testing.T) {
-	app, err := NewApp(Options{DataDir: t.TempDir(), SkipLoadVT: true})
+func testCredentialWriter(t *testing.T, app *App) *store.CredentialWriter {
+	t.Helper()
+	writer, err := app.store.NewCredentialWriter(app.vault)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer app.Shutdown()
+	return writer
+}
+
+func TestHostOrganizationAndCombinedFilters(t *testing.T) {
+	app := newUnlockedTestApp(t)
 	app.hostLabels.name = "Production"
 	app.saveHostLabel()
 	if len(app.hostGroups) != 1 {
@@ -32,11 +37,11 @@ func TestHostOrganizationAndCombinedFilters(t *testing.T) {
 		Name: "Frankfurt", Address: "prod.example", Port: 22, Username: "ops", AuthType: store.AuthPassword,
 		EncSecretDEK: "wrapped-test-dek", EncSecretData: "encrypted-test-value",
 	}
-	id, err := app.store.CreateHost(&host)
+	id, err := testCredentialWriter(t, app).CreateHost(&host)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.store.CreateHost(&store.Host{
+	if _, err := testCredentialWriter(t, app).CreateHost(&store.Host{
 		Name: "Zurich", Address: "stage.example", Port: 22, Username: "ops", AuthType: store.AuthPassword,
 	}); err != nil {
 		t.Fatal(err)

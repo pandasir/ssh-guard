@@ -43,7 +43,7 @@ func (s *LiveSession) DeleteRemoteFile(ctx context.Context, dir string, entry fs
 	if err != nil {
 		return err
 	}
-	return s.auditSFTP(ctx, "SFTP_DELETE", target, "", "", nil, func(TransferProgress) error { return s.mutateRemoteEntry(ctx, dir, entry, nil) })
+	return s.auditSFTP(ctx, "SFTP_DELETE", target, "", "", nil, func(*transferMeter) error { return s.mutateRemoteEntry(ctx, dir, entry, nil) })
 }
 
 func (s *LiveSession) ChmodRemoteEntry(ctx context.Context, dir string, entry fs.FileInfo, mode fs.FileMode) error {
@@ -57,7 +57,7 @@ func (s *LiveSession) ChmodRemoteEntry(ctx context.Context, dir string, entry fs
 	if err != nil {
 		return err
 	}
-	return s.auditSFTP(ctx, "SFTP_CHMOD", target, "", fmt.Sprintf("%03o", mode.Perm()), nil, func(TransferProgress) error { return s.mutateRemoteEntry(ctx, dir, entry, &mode) })
+	return s.auditSFTP(ctx, "SFTP_CHMOD", target, "", fmt.Sprintf("%03o", mode.Perm()), nil, func(*transferMeter) error { return s.mutateRemoteEntry(ctx, dir, entry, &mode) })
 }
 
 func (s *LiveSession) mutateRemoteEntry(ctx context.Context, dir string, entry fs.FileInfo, mode *fs.FileMode) error {

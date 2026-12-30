@@ -53,7 +53,7 @@ func (s *LiveSession) OpenRemoteText(ctx context.Context, remote string) ([]byte
 		content   []byte
 		revision  *RemoteTextRevision
 	)
-	err := s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", nil, func(progress TransferProgress) error {
+	err := s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", nil, func(progress *transferMeter) error {
 		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
 			base, err := access.client.lstat(remote)
 			if err != nil {
@@ -99,7 +99,7 @@ func (s *LiveSession) SaveRemoteText(ctx context.Context, revision *RemoteTextRe
 		return ErrRemoteTextUnsupported
 	}
 	remote := revision.path
-	return s.auditSFTP(ctx, "SFTP_UPLOAD", remote, "", "", nil, func(progress TransferProgress) error {
+	return s.auditSFTP(ctx, "SFTP_UPLOAD", remote, "", "", nil, func(progress *transferMeter) error {
 		// The caller may clear its editor buffer even when a cancelled SFTP
 		// channel needs more time to shut down.
 		owned := bytes.Clone(data)
@@ -125,7 +125,7 @@ func (s *LiveSession) SaveRemoteText(ctx context.Context, revision *RemoteTextRe
 	})
 }
 
-func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, expected fs.FileInfo, dst io.Writer, progress TransferProgress) (_ int, result error) {
+func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, expected fs.FileInfo, dst io.Writer, progress *transferMeter) (_ int, result error) {
 	if err := verifyRemoteEntry(client, remote, expected); err != nil {
 		return 0, errors.Join(ErrRemoteTextChanged, err)
 	}
@@ -141,22 +141,14 @@ func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, ex
 	if !sameRemoteEntry(expected, info) {
 		return 0, ErrRemoteTextChanged
 	}
-	// Stop at the announced size and probe one more byte separately to
-	// detect growth without adding it to the editor's plaintext buffer.
 	size := info.Size()
-	if err := copyTransfer(ctx, dst, io.LimitReader(src, size), size, progress); err != nil {
+	if err := src.download(ctx, dst, size, progress); err != nil {
+		if errors.Is(err, errTransferSizeChanged) {
+			return 0, ErrRemoteTextChanged
+		}
 		return 0, err
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	var extra [1]byte
-	n, err := src.Read(extra[:])
-	clear(extra[:])
-	if n != 0 || err == nil {
-		return 0, ErrRemoteTextChanged
-	}
-	if !errors.Is(err, io.EOF) {
 		return 0, err
 	}
 	if err := verifyRemoteEntry(client, remote, expected); err != nil {

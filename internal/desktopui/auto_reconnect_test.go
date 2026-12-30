@@ -182,4 +182,72 @@ func TestAutoReconnectUnexpectedDropAndCancel(t *testing.T) {
 	if tab.autoReconnecting || tab.status != "idle" {
 		t.Fatalf("expected auto-reconnect canceled cleanly, got reconnecting=%v status=%s", tab.autoReconnecting, tab.status)
 	}
+
+	// The cancel button stays available while a retry is dialing.
+	dialing := make(chan struct{})
+	app.autoReconnectDelays = []time.Duration{time.Millisecond}
+	app.dialConnFn = func(ctx context.Context, _ string) (net.Conn, error) {
+		close(dialing)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	app.scheduleAutoReconnect(tab, 1)
+	select {
+	case <-dialing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry dial did not start")
+	}
+	app.uiMu.Lock()
+	done := tab.dialDone
+	app.cancelAutoReconnectByUser(tab)
+	app.uiMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not interrupt the in-flight dial")
+	}
+	if tab.autoReconnecting || tab.status != "idle" || tab.dialCancel != nil {
+		t.Fatal("cancel did not restore a reconnectable idle pane")
+	}
+
+	// Cancel after attach but before the success callback can acquire the UI lock.
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	app.dialConnFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		close(ready)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return srv.dial(ctx, addr)
+		}
+	}
+	app.scheduleAutoReconnect(tab, 1)
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry after cancellation did not start")
+	}
+	app.runUI(func() {
+		close(release)
+		waitCond(t, 2*time.Second, func() bool { return chanReady(tab.dialDone) }, "attached live session")
+		live := tab.conn.liveSession()
+		if live == nil {
+			t.Fatal("retry did not attach a session")
+		}
+		app.cancelAutoReconnectByUser(tab)
+		if tab.conn.liveSession() != nil {
+			t.Fatal("canceled retry retained the attached session")
+		}
+		select {
+		case <-live.Done():
+		case <-time.After(time.Second):
+			t.Fatal("canceled retry did not release the attached session")
+		}
+	})
+	app.runUI(func() {
+		if tab.status != "idle" || tab.autoReconnecting {
+			t.Fatal("a stale retry result reactivated the pane")
+		}
+	})
 }

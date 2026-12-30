@@ -59,7 +59,7 @@ func TestSnippetUpgradeAndScope(t *testing.T) {
 		t.Fatalf("host groups: %+v %v", groups, err)
 	}
 	host.GroupID = groups[0].ID
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	command := []byte("echo offline-test-marker")

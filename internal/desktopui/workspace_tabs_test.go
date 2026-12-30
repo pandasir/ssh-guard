@@ -2,8 +2,10 @@ package desktopui
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -203,7 +205,7 @@ func TestSplitPaneWorkspace(t *testing.T) {
 	}
 	select {
 	case <-sessions[1].Done():
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("closed pane did not release its SSH session")
 	}
 	if err := tester.Click("关闭会话 1"); err != nil {
@@ -212,6 +214,7 @@ func TestSplitPaneWorkspace(t *testing.T) {
 	if len(app.tabs) != 0 {
 		t.Fatal("closing the workspace tab left open panes")
 	}
+	app.awaitTeardowns(2 * time.Second)
 	for _, session := range sessions {
 		select {
 		case <-session.Done():
@@ -283,10 +286,17 @@ func TestDarwinArm64WorkspaceShortcutsAndTooltips(t *testing.T) {
 	if len(app.tabs) != 2 || app.tabs[0].workspace.root.vertical {
 		t.Fatalf("Cmd+D failed to split right on darwin/arm64: tabs=%d", len(app.tabs))
 	}
+	// Cycling a zoomed workspace must move the visible terminal with the selection.
+	tester.Key(ui.Super|ui.Shift, ui.KeyEnter)
+	tester.Key(ui.Super|ui.Alt, ui.KeyLeft)
+	tester.Frame()
+	if pane := app.activeSessionTab(); pane != app.tabs[0] || pane.workspace.zoomed != pane {
+		t.Fatal("zoomed pane and active pane diverged after cycling")
+	}
 	// Cmd+Shift+D splits down
 	tester.Key(ui.Super|ui.Shift, ui.KeyD)
 	tester.Frame()
-	if len(app.tabs) != 3 {
+	if len(app.tabs) != 3 || app.isActivePaneZoomed() {
 		t.Fatalf("Cmd+Shift+D failed to split down on darwin/arm64: tabs=%d", len(app.tabs))
 	}
 	// Cmd+Alt+Left cycles pane focus
@@ -358,6 +368,50 @@ func TestModalFocusIsolationSiblingExclusivityAndLockClearsToasts(t *testing.T) 
 	}
 }
 
+func TestConnectedPaneCloseWhileRecordingUpdateBlocked(t *testing.T) {
+	app, pane := newEditorTestApp(t, t.TempDir())
+	live := pane.conn.liveSession()
+	other, err := sql.Open("sqlite", filepath.Join(app.dataDir, "ssh_guard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE recordings SET size_bytes=size_bytes WHERE id=?", live.SessionID()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the SQLite writer until the UI has returned from closing a live pane.
+	closed := make(chan struct{})
+	go func() {
+		app.runUI(app.closeActivePane)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closing the pane blocked the UI on the recording update")
+	}
+	if len(app.tabs) != 0 || pane.conn.liveSession() != nil || chanReady(live.Done()) {
+		t.Fatal("expected an immediately detached pane with its recording still pending")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	app.awaitTeardowns(3 * time.Second)
+	if !chanReady(live.Done()) {
+		t.Fatal("teardown finished before SSH cleanup")
+	}
+	recording, err := app.store.GetRecording(live.SessionID())
+	if err != nil || recording.State != "complete" {
+		t.Fatalf("expected finalized recording, got %+v (%v)", recording, err)
+	}
+}
+
 func TestNonBlockingCloseAndReconnectWithFocusRestore(t *testing.T) {
 	app := newUnlockedTestApp(t)
 	if err := terminal.Load(); err != nil {
@@ -365,7 +419,7 @@ func TestNonBlockingCloseAndReconnectWithFocusRestore(t *testing.T) {
 	}
 	host := store.Host{Name: "stalled-host", Address: "127.0.0.1", Port: 22, Username: "ops", AuthType: store.AuthPassword}
 	var err error
-	host.ID, err = app.store.CreateHost(&host)
+	host.ID, err = testCredentialWriter(t, app).CreateHost(&host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +428,7 @@ func TestNonBlockingCloseAndReconnectWithFocusRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.EncSecretDEK, host.EncSecretData = env.EncDEK, env.EncSecret
-	if err := app.store.UpdateHost(&host); err != nil {
+	if err := testCredentialWriter(t, app).UpdateHost(&host); err != nil {
 		t.Fatal(err)
 	}
 

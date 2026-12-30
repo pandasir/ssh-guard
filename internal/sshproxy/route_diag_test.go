@@ -53,7 +53,7 @@ func TestAgentForwardingDefaultOffAndTOFUOnly(t *testing.T) {
 
 	// 1. Untrusted host with ForwardAgent=true MUST abort at TOFU and never request agent forwarding.
 	host.ForwardAgent = true
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := DialSession(context.Background(), BridgeConfig{
@@ -74,7 +74,7 @@ func TestAgentForwardingDefaultOffAndTOFUOnly(t *testing.T) {
 	// 2. Trusted host with ForwardAgent=false MUST NOT request agent forwarding.
 	trustFixtureHost(t, st, host, srv.hostPubKey)
 	host.ForwardAgent = false
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	s1, err := DialSession(context.Background(), BridgeConfig{
@@ -96,7 +96,7 @@ func TestAgentForwardingDefaultOffAndTOFUOnly(t *testing.T) {
 
 	// 3. Trusted host with ForwardAgent=true attaches agent forwarding and writes AGENT_FWD audit log.
 	host.ForwardAgent = true
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	s2, err := DialSession(context.Background(), BridgeConfig{
@@ -136,12 +136,12 @@ func TestDiagnoseRouteDetectsTCPForwardingDeniedAndHealthyChain(t *testing.T) {
 	jump := *target
 	jump.Name, jump.Address = "bastion-no-fwd", "bastion.diag.example"
 	var err error
-	jump.ID, err = st.CreateHost(&jump)
+	jump.ID, err = testCredentialWriter(t, st, vault).CreateHost(&jump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target.JumpIDs = []int64{jump.ID}
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 

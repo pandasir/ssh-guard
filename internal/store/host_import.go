@@ -25,8 +25,8 @@ type ImportHost struct {
 
 // ImportHosts writes only confirmed hosts, key material supplied as envelopes,
 // and their routes. A conflict with the current inventory aborts the batch.
-func (s *Store) ImportHosts(ctx context.Context, batch []ImportHost) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (w *CredentialWriter) ImportHosts(ctx context.Context, batch []ImportHost) error {
+	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (s *Store) ImportHosts(ctx context.Context, batch []ImportHost) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return w.commit(ctx, tx)
 }
 
 func importedInventory(ctx context.Context, tx *sql.Tx) (map[int64]Host, error) {

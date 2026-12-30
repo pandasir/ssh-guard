@@ -109,6 +109,7 @@ func (a *App) loadRemotePathOrParent(tab *SessionTab, panel *remoteFilePanel, ta
 type sftpFollowTask struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
+	cancelled    bool
 	manualTarget *string
 }
 
@@ -140,11 +141,16 @@ func (a *App) followSFTPDirectory(tab *SessionTab, panel *remoteFilePanel) {
 	ctx, cancel := context.WithCancel(context.Background())
 	epoch := a.unlockEpoch.Load()
 	task := &sftpFollowTask{ctx: ctx, cancel: cancel}
-	panel.followTask, panel.busy, panel.cancel = task, true, cancel
+	panel.followTask, panel.busy = task, true
+	panel.cancel = func() {
+		task.cancelled = true
+		task.cancel()
+	}
 	panel.status, panel.failed = "正在跟随终端目录…", false
 	go func() {
-		defer cancel()
-		listing, err := panel.live.ListRemoteFiles(ctx, hint.Path)
+		listing, err := panel.live.ListRemoteFiles(task.ctx, hint.Path)
+		// Release I/O resources even when the unlock epoch drops the UI callback.
+		cancel()
 		a.runUIEpoch(epoch, func() {
 			a.finishSFTPFollow(tab, panel, task, listing, err)
 		})
@@ -164,7 +170,7 @@ func (a *App) finishSFTPFollow(tab *SessionTab, panel *remoteFilePanel, task *sf
 		a.loadRemoteFiles(tab, panel, *task.manualTarget)
 		return
 	}
-	if !panel.follow || task.ctx.Err() != nil || panel.hasActiveInput() || panel.contextMenuOpen {
+	if !panel.follow || task.cancelled || panel.hasActiveInput() || panel.contextMenuOpen {
 		return
 	}
 	if err != nil {

@@ -35,6 +35,7 @@ type mockSSHServer struct {
 	emitStderr              string
 	sftpHandler             func(ssh.Channel)
 	shellHandler            func(ssh.Channel)
+	interceptSession        func(ssh.NewChannel) bool
 	sftpStall               bool
 	onConnect               func(*ssh.ServerConn)
 	forward                 func(string) (net.Conn, error)
@@ -130,6 +131,9 @@ func (s *mockSSHServer) handleConn(nConn net.Conn) {
 		}
 		if newChan.ChannelType() != "session" {
 			_ = newChan.Reject(ssh.UnknownChannelType, "unknown")
+			continue
+		}
+		if s.interceptSession != nil && s.interceptSession(newChan) {
 			continue
 		}
 		ch, requests, err := newChan.Accept()
@@ -233,6 +237,15 @@ func acceptTestForward(request ssh.NewChannel, dial func(string) (net.Conn, erro
 	io.Copy(channel, conn)
 }
 
+func testCredentialWriter(t *testing.T, st *store.Store, vault *crypto.Vault) *store.CredentialWriter {
+	t.Helper()
+	writer, err := st.NewCredentialWriter(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writer
+}
+
 func newTestStoreVaultHost(t *testing.T, password string, guardEnabled bool) (*store.Store, *crypto.Vault, *store.Host, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -266,7 +279,7 @@ func newTestStoreVaultHost(t *testing.T, password string, guardEnabled bool) (*s
 		EncSecretData: env.EncSecret,
 		GuardEnabled:  guardEnabled,
 	}
-	id, err := st.CreateHost(h)
+	id, err := testCredentialWriter(t, st, v).CreateHost(h)
 	if err != nil {
 		t.Fatalf("create host: %v", err)
 	}

@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,38 @@ func TestRotationDrainsPendingDialBeforeClearingVault(t *testing.T) {
 	}
 	if len(app.tabs) != 0 || app.vault.IsUnlocked() {
 		t.Fatal("rotation did not close sessions and lock vault")
+	}
+}
+
+func TestVaultRotationWaitsForAsyncTeardownAndCanCancel(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.openVaultDialog(vaultRotate)
+	d := app.vaultDialog
+	done := make(chan struct{})
+	defer close(done)
+	app.trackTeardown(func() { <-done })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- app.prepareVaultRotation(ctx, d) }()
+	waitCond(t, time.Second, func() bool {
+		app.uiMu.Lock()
+		defer app.uiMu.Unlock()
+		return d.prepared
+	}, "rotation ready to drain sessions")
+	select {
+	case err := <-result:
+		t.Fatalf("rotation proceeded before teardown: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("rotation returned %v after cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rotation could not be canceled during teardown")
 	}
 }
 

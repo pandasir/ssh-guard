@@ -98,6 +98,39 @@ func (r *recordingSSHServer) combined() string {
 	return b.String()
 }
 
+func TestTerminalInputDuringPaneClose(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := app.newSSHPane(store.Host{Name: "input"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.addWorkspaceTab(pane)
+	// Terminal.Send queues writes on the terminal's input goroutine.
+	for range 512 {
+		pane.term.Send([]byte("x"))
+	}
+	app.LockVault("")
+
+	// A stale write must not extend a later unlock's idle timeout.
+	var ticks int
+	app.idle.nowFn = func() time.Time {
+		ticks++
+		return time.Unix(int64(ticks), 0)
+	}
+	app.idle.Start(nil)
+	defer app.idle.Stop()
+	app.unlocked = true
+	if _, err := pane.conn.Write([]byte("late")); err != io.ErrClosedPipe {
+		t.Fatalf("closed terminal accepted late input: %v", err)
+	}
+	if ticks != 1 {
+		t.Fatal("closed terminal reset idle timeout")
+	}
+}
+
 func TestSyncInputBroadcastAndGuard(t *testing.T) {
 	app := newUnlockedTestApp(t)
 	if err := terminal.Load(); err != nil {

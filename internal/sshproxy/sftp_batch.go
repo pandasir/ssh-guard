@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
 const (
@@ -128,16 +130,30 @@ func (s *LiveSession) PlanSFTPBatch(ctx context.Context, selection SFTPBatchSele
 	return plan, nil
 }
 
-func overlapBatchPaths(a, b string) bool {
+// Each absolute path is either selected (true) or a parent of a selection
+// (false). Checking both directions takes one walk up the path, independent
+// of how many files were picked before this one.
+func markUploadSource(seen map[string]bool, abs string) bool {
 	if runtime.GOOS == "windows" {
-		a, b = strings.ToLower(a), strings.ToLower(b)
+		abs = strings.ToLower(abs)
 	}
-	rel, err := filepath.Rel(a, b)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	_, overlaps := seen[abs]
+	seen[abs] = true
+	for {
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return overlaps
+		}
+		if seen[parent] {
+			return true
+		}
+		seen[parent] = false
+		abs = parent
+	}
 }
 
 func (p *SFTPBatchPlan) planUploads(ctx context.Context, paths []string) error {
-	seen := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
 	for _, filename := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -154,13 +170,9 @@ func (p *SFTPBatchPlan) planUploads(ctx context.Context, paths []string) error {
 		if err := ValidateRemoteEntryName(name); err != nil {
 			item.Issue = err.Error()
 		}
-		for _, prior := range seen {
-			if overlapBatchPaths(prior, abs) || overlapBatchPaths(abs, prior) {
-				item.Issue = "所选源目录或文件重叠"
-				break
-			}
+		if markUploadSource(seen, abs) {
+			item.Issue = "所选源目录或文件重叠"
 		}
-		seen = append(seen, abs)
 		if item.Issue != "" {
 			p.Items = append(p.Items, item)
 			continue
@@ -190,7 +202,7 @@ func (p *SFTPBatchPlan) planUploadSource(ctx context.Context, top SFTPBatchItem)
 		return nil
 	}
 	defer root.Close()
-	return p.walkSource(ctx, top.Relative, 0, func(relative string) SFTPBatchItem {
+	makeItem := func(relative string) SFTPBatchItem {
 		item := SFTPBatchItem{
 			Relative: relative, Source: filepath.Join(parent, filepath.FromSlash(relative)), Target: path.Join(p.RemoteDir, relative),
 			localRoot: top.localRoot, localPath: filepath.FromSlash(relative),
@@ -201,7 +213,8 @@ func (p *SFTPBatchPlan) planUploadSource(ctx context.Context, top SFTPBatchItem)
 		}
 		item.sourceMeta = info
 		return item
-	}, func(item SFTPBatchItem) ([]string, error) {
+	}
+	list := func(item SFTPBatchItem) ([]batchSource, error) {
 		file, err := root.Open(item.localPath)
 		if err != nil {
 			return nil, err
@@ -211,16 +224,17 @@ func (p *SFTPBatchPlan) planUploadSource(ctx context.Context, top SFTPBatchItem)
 		if err != nil || !os.SameFile(info, item.sourceMeta) {
 			return nil, errors.New("本地源目录已变化")
 		}
-		children, err := file.ReadDir(batchDirectoryLimit + 1)
+		names, err := file.Readdirnames(batchDirectoryLimit + 1)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
-		names := make([]string, 0, len(children))
-		for _, entry := range children {
-			names = append(names, entry.Name())
+		if len(names) > batchDirectoryLimit {
+			return nil, errors.New("目录超出 2000 项，未完整枚举")
 		}
-		return names, nil
-	})
+		return batchNames(names), nil
+	}
+	walker := batchSourceWalker{plan: p, makeItem: makeItem, list: list}
+	return walker.visit(ctx, makeItem(top.Relative), 0, false)
 }
 
 func (p *SFTPBatchPlan) planDownloads(ctx context.Context, client *sftpProtocol, names []string, destination *batchLocalRoot) error {
@@ -233,13 +247,9 @@ func (p *SFTPBatchPlan) planDownloads(ctx context.Context, client *sftpProtocol,
 		}
 		item.localPath = localName
 		item.Target = filepath.Join(destination.name, localName)
-		item.sourceMeta, err = client.lstat(item.Source)
-		if err != nil {
-			item.Issue = err.Error()
-		}
 		return item
 	}
-	list := func(item SFTPBatchItem) ([]string, error) {
+	list := func(item SFTPBatchItem) ([]batchSource, error) {
 		entries, truncated, err := client.list(ctx, item.Source, batchDirectoryLimit)
 		if err != nil {
 			return nil, err
@@ -247,24 +257,64 @@ func (p *SFTPBatchPlan) planDownloads(ctx context.Context, client *sftpProtocol,
 		if truncated {
 			return nil, errors.New("远程目录超出 2000 项，未完整枚举")
 		}
-		names := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			names = append(names, entry.Name())
+		children := make([]batchSource, len(entries))
+		for i, entry := range entries {
+			children[i].name = entry.Name()
+			// Only complete regular-file metadata can replace preview LSTAT.
+			// Execution checks each file against this snapshot before copying.
+			attrs, ok := entry.Sys().(*sshfx.Attributes)
+			if ok && attrs.HasSize() && attrs.HasACModTime() && IsRegularTransferFile(entry) {
+				children[i].info = entry
+			}
 		}
-		return names, nil
+		return children, nil
 	}
-	seen := make(map[string]bool)
-	for _, name := range names {
-		if !p.roomForEntry() {
-			break
+	// Avoid listing the entire parent directory for a sparse selection.
+	walker := batchSourceWalker{plan: p, client: client, makeItem: makeItem, list: list}
+	return walker.walk(ctx, "", batchNames(names), 0)
+}
+
+type batchSource struct {
+	name string
+	info fs.FileInfo
+}
+
+func batchNames(names []string) []batchSource {
+	sources := make([]batchSource, len(names))
+	for i, name := range names {
+		sources[i].name = name
+	}
+	return sources
+}
+
+type batchSourceWalker struct {
+	plan     *SFTPBatchPlan
+	client   *sftpProtocol
+	makeItem func(string) SFTPBatchItem
+	list     func(SFTPBatchItem) ([]batchSource, error)
+}
+
+func statDownloadSources(ctx context.Context, client *sftpProtocol, items []SFTPBatchItem) error {
+	paths := make([]string, 0, sftpWindowSize)
+	pending := make([]*SFTPBatchItem, 0, sftpWindowSize)
+	for i := range items {
+		item := &items[i]
+		if item.Issue == "" && item.sourceMeta == nil {
+			paths = append(paths, item.Source)
+			pending = append(pending, item)
 		}
-		if err := ValidateRemoteEntryName(name); err != nil || seen[name] {
-			p.Items = append(p.Items, SFTPBatchItem{Relative: name, Issue: "远程选择重复或含无效文件名"})
-			continue
-		}
-		seen[name] = true
-		if err := p.walkSource(ctx, name, 0, makeItem, list); err != nil {
-			return err
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	results, err := client.lstatBatch(ctx, paths)
+	if err != nil {
+		return err
+	}
+	for i, result := range results {
+		pending[i].sourceMeta = result.info
+		if result.err != nil {
+			pending[i].Issue = result.err.Error()
 		}
 	}
 	return nil
@@ -290,16 +340,67 @@ func (p *SFTPBatchPlan) roomForEntry() bool {
 	return false
 }
 
-func (p *SFTPBatchPlan) walkSource(ctx context.Context, relative string, depth int,
-	makeItem func(string) SFTPBatchItem, list func(SFTPBatchItem) ([]string, error),
-) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (w *batchSourceWalker) walk(ctx context.Context, parent string, sources []batchSource, depth int) error {
+	var seen map[string]bool
+	if depth == 0 {
+		seen = make(map[string]bool)
 	}
-	if !p.roomForEntry() {
-		return nil
+	var window [sftpWindowSize]SFTPBatchItem
+	for len(sources) > 0 && w.plan.roomForEntry() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Local metadata is read lazily. Only remote lookups benefit from a window.
+		count := 1
+		if w.client != nil {
+			count = min(sftpWindowSize, len(sources), batchEntryLimit-len(w.plan.Items))
+		}
+		items := window[:count]
+		for i, source := range sources[:count] {
+			items[i] = w.sourceItem(parent, source, seen)
+		}
+		if w.client != nil {
+			if err := statDownloadSources(ctx, w.client, items); err != nil {
+				return err
+			}
+		}
+		traversed := false
+		for _, item := range items {
+			if !w.plan.roomForEntry() {
+				return nil
+			}
+			if err := w.visit(ctx, item, depth, traversed); err != nil {
+				return err
+			}
+			if item.Issue == "" && item.sourceMeta.IsDir() {
+				traversed = true
+			}
+		}
+		sources = sources[count:]
 	}
-	item := makeItem(relative)
+	return nil
+}
+
+func (w *batchSourceWalker) sourceItem(parent string, source batchSource, seen map[string]bool) SFTPBatchItem {
+	name := source.name
+	err := ValidateRemoteEntryName(name)
+	if seen != nil {
+		if err != nil || seen[name] {
+			return SFTPBatchItem{Relative: name, Issue: "远程选择重复或含无效文件名"}
+		}
+		seen[name] = true
+	} else if err != nil {
+		return SFTPBatchItem{Relative: parent + "/" + name, Issue: err.Error()}
+	}
+	item := w.makeItem(path.Join(parent, name))
+	if source.info != nil {
+		item.sourceMeta = source.info
+	}
+	return item
+}
+
+func (w *batchSourceWalker) visit(ctx context.Context, item SFTPBatchItem, depth int, traversedSibling bool) error {
+	p := w.plan
 	if item.Issue == "" {
 		item.Directory = item.sourceMeta.IsDir()
 		if !item.Directory && !IsRegularTransferFile(item.sourceMeta) {
@@ -315,51 +416,95 @@ func (p *SFTPBatchPlan) walkSource(ctx context.Context, relative string, depth i
 		p.Items[index].Issue = "达到批量传输目录深度限制"
 		return nil
 	}
-	children, err := list(item)
+	// A preceding directory in this window may have taken a long time to walk.
+	if traversedSibling && w.client != nil {
+		fresh, err := w.client.lstatBatch(ctx, []string{item.Source})
+		if err != nil {
+			return err
+		}
+		if fresh[0].err != nil {
+			p.Items[index].Issue = fresh[0].err.Error()
+			return nil
+		}
+		if !fresh[0].info.IsDir() {
+			p.Items[index].Issue = "远程源目录已变化"
+			return nil
+		}
+	}
+	children, err := w.list(item)
 	if err != nil {
+		if w.client != nil && w.client.err != nil {
+			return w.client.err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		p.Items[index].Issue = err.Error()
 		return nil
 	}
-	if len(children) > batchDirectoryLimit {
-		p.Items[index].Issue = "目录超出 2000 项，未完整枚举"
-		return nil
+	if err := w.walk(ctx, item.Relative, children, depth+1); err != nil {
+		return err
 	}
-	for _, name := range children {
-		if !p.roomForEntry() {
-			p.Items = p.Items[:index+1]
-			p.Items[index].Issue = "达到总项数限制，目录未完整枚举"
-			break
-		}
-		if err := ValidateRemoteEntryName(name); err != nil {
-			p.Items = append(p.Items, SFTPBatchItem{Relative: relative + "/" + name, Issue: err.Error()})
-			continue
-		}
-		if err := p.walkSource(ctx, path.Join(relative, name), depth+1, makeItem, list); err != nil {
-			return err
-		}
-		if p.Notice != "" {
-			p.Items = p.Items[:index+1]
-			p.Items[index].Issue = "达到总项数限制，目录未完整枚举"
-			break
-		}
+	if p.Notice != "" {
+		p.Items = p.Items[:index+1]
+		p.Items[index].Issue = "达到总项数限制，目录未完整枚举"
 	}
 	return nil
 }
 
 func (p *SFTPBatchPlan) checkTargets(ctx context.Context, remote *sftpProtocol, local *os.Root) error {
-	var stat func(string) (fs.FileInfo, error)
-	if p.Upload {
-		stat = remote.lstat
-	} else {
-		stat = local.Lstat
-	}
 	seen := make(map[string]bool)
 	blocked := make(map[string]bool)
+	missing := make(map[string]bool)
+	check := func(item *SFTPBatchItem, info fs.FileInfo, err error) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if item.Directory {
+				missing[item.Relative] = true
+			}
+		case err != nil:
+			item.Issue = err.Error()
+		case item.Directory && info.IsDir():
+			item.targetMeta = info
+		case !item.Directory && IsRegularTransferFile(info):
+			item.Conflict, item.targetMeta = true, info
+		default:
+			item.Issue = "目标已存在且类型不兼容"
+		}
+		if item.Directory && item.Issue != "" {
+			blocked[item.Relative] = true
+		}
+	}
+	var pending []*SFTPBatchItem
+	var paths []string
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		results, err := remote.lstatBatch(ctx, paths)
+		if err != nil {
+			return err
+		}
+		for i, result := range results {
+			check(pending[i], result.info, result.err)
+		}
+		pending, paths = pending[:0], paths[:0]
+		return nil
+	}
+	var parent string
 	for i := range p.Items {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		item := &p.Items[i]
+		// Plans are depth-first. Resolve each directory before considering any
+		// of its children, even if the previous window was only partly filled.
+		if dir := path.Dir(item.Relative); dir != parent || len(pending) == sftpWindowSize {
+			if err := flush(); err != nil {
+				return err
+			}
+			parent = dir
+		}
 		if item.Issue != "" || ancestorBlocked(blocked, item.Relative) {
 			blocked[item.Relative] = true
 			if item.Issue == "" {
@@ -379,31 +524,23 @@ func (p *SFTPBatchPlan) checkTargets(ctx context.Context, remote *sftpProtocol, 
 			continue
 		}
 		seen[key] = true
-		target := item.Target
-		if !p.Upload {
-			target = item.localPath
-		}
-		info, err := stat(target)
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			item.Issue = err.Error()
-		case item.Directory && info.IsDir():
-			item.targetMeta = info
-		case !item.Directory && IsRegularTransferFile(info):
-			item.Conflict, item.targetMeta = true, info
+		case !p.Upload:
+			info, err := local.Lstat(item.localPath)
+			check(item, info, err)
+		case missing[parent]:
+			// Execution rechecks every target and only publishes without replacement.
+			check(item, nil, fs.ErrNotExist)
 		default:
-			item.Issue = "目标已存在且类型不兼容"
-		}
-		if item.Directory && item.Issue != "" {
-			blocked[item.Relative] = true
+			pending = append(pending, item)
+			paths = append(paths, item.Target)
 		}
 	}
-	return nil
+	return flush()
 }
 
 func ancestorBlocked(blocked map[string]bool, relative string) bool {
-	for parent := path.Dir(relative); parent != "."; parent = path.Dir(parent) {
+	for parent := path.Dir(relative); parent != "." && parent != "/"; parent = path.Dir(parent) {
 		if blocked[parent] {
 			return true
 		}

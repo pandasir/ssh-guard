@@ -48,7 +48,7 @@ func TestSharedKeyReplacementAffectsOnlyNewHandshakes(t *testing.T) {
 		}
 		return &ssh.Permissions{}, nil
 	}
-	if err := st.SaveSSHKey(first); err != nil {
+	if err := testCredentialWriter(t, st, vault).SaveSSHKey(first); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := st.ListSSHKeys()
@@ -59,7 +59,7 @@ func TestSharedKeyReplacementAffectsOnlyNewHandshakes(t *testing.T) {
 	var hosts []*store.Host
 	for _, name := range []string{"first", "second"} {
 		h := &store.Host{Name: name, Address: legacy.Address, Port: legacy.Port, Username: legacy.Username, AuthType: store.AuthPrivateKey, SSHKeyID: keyID}
-		h.ID, err = st.CreateHost(h)
+		h.ID, err = testCredentialWriter(t, st, vault).CreateHost(h)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestSharedKeyReplacementAffectsOnlyNewHandshakes(t *testing.T) {
 		t.Fatalf("referenced key was not protected: %v", err)
 	}
 	second.ID = keyID
-	if err := st.SaveSSHKey(second); err != nil {
+	if err := testCredentialWriter(t, st, vault).SaveSSHKey(second); err != nil {
 		t.Fatal(err)
 	}
 	expected.Store(replacement)

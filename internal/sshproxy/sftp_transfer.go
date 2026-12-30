@@ -92,14 +92,14 @@ func checkTarget(stat func(string) (fs.FileInfo, error), target string, overwrit
 }
 
 func (s *LiveSession) UploadFile(ctx context.Context, local, remote string, overwrite bool, progress TransferProgress) error {
-	return s.auditSFTP(ctx, "SFTP_UPLOAD", remote, "", "", progress, func(record TransferProgress) error {
+	return s.auditSFTP(ctx, "SFTP_UPLOAD", remote, "", "", progress, func(record *transferMeter) error {
 		return s.uploadFile(ctx, localSFTPPath{name: local}, remote, overwrite, nil, record)
 	})
 }
 
 type remoteTransferCheck func(*sftpProtocol) error
 
-func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remote string, overwrite bool, verify remoteTransferCheck, progress TransferProgress) error {
+func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remote string, overwrite bool, verify remoteTransferCheck, progress *transferMeter) error {
 	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
 		if verify != nil {
 			if err := verify(a.client); err != nil {
@@ -136,7 +136,7 @@ func (a *sftpAccess) requireSafePublication(remote string, overwrite bool) error
 	return nil
 }
 
-func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress TransferProgress) (result error) {
+func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress *transferMeter) (result error) {
 	staging := path.Join(path.Dir(remote), newStagingName())
 	if err := ctx.Err(); err != nil {
 		return err
@@ -161,7 +161,7 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 		err = errors.New("服务器未按要求创建私有临时文件")
 	}
 	if err == nil {
-		err = copyTransfer(ctx, dst, src, size, progress)
+		err = dst.upload(ctx, src, size, progress)
 	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return transferError(ctx, err)
@@ -202,12 +202,12 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 }
 
 func (s *LiveSession) DownloadFile(ctx context.Context, remote, local string, overwrite bool, progress TransferProgress) error {
-	return s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", progress, func(record TransferProgress) error {
+	return s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", progress, func(record *transferMeter) error {
 		return s.downloadFile(ctx, remote, localSFTPPath{name: local}, overwrite, nil, record)
 	})
 }
 
-func (s *LiveSession) downloadFile(ctx context.Context, remote string, local localSFTPPath, overwrite bool, verify remoteTransferCheck, progress TransferProgress) error {
+func (s *LiveSession) downloadFile(ctx context.Context, remote string, local localSFTPPath, overwrite bool, verify remoteTransferCheck, progress *transferMeter) error {
 	return s.withSFTP(ctx, func(ctx context.Context, a *sftpAccess) (result error) {
 		if verify != nil {
 			if err := verify(a.client); err != nil {
@@ -249,7 +249,7 @@ func (s *LiveSession) downloadFile(ctx context.Context, remote string, local loc
 				return err
 			}
 			a.operation.setStaging(local.display(staging))
-			err = copyTransfer(ctx, dst, src, opened.Size(), progress)
+			err = src.download(ctx, dst, opened.Size(), progress)
 			return errors.Join(err, dst.Close())
 		}()
 		a.operation.mu.Lock()
@@ -272,6 +272,10 @@ func (s *LiveSession) downloadFile(ctx context.Context, remote string, local loc
 			}
 		}
 		if err := checkTarget(local.lstat, local.name, overwrite); err != nil {
+			return err
+		}
+		// Batch verification can take several round trips after the copy finishes.
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return local.publish(staging, overwrite)
@@ -329,46 +333,4 @@ func transferError(ctx context.Context, err error) error {
 		return fmt.Errorf("传输已取消: %w", ctx.Err())
 	}
 	return err
-}
-
-func copyTransfer(ctx context.Context, dst io.Writer, src io.Reader, total int64, progress TransferProgress) error {
-	buffer := make([]byte, 32*1024)
-	defer clear(buffer)
-	var copied int64
-	var last time.Time
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := src.Read(buffer)
-		if n > 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			written, werr := dst.Write(buffer[:n])
-			copied += int64(written)
-			if werr != nil {
-				return werr
-			}
-			if written != n {
-				return io.ErrShortWrite
-			}
-			if progress != nil && time.Since(last) >= 100*time.Millisecond {
-				progress(copied, total)
-				last = time.Now()
-			}
-		}
-		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) {
-				return rerr
-			}
-			if copied != total {
-				return fmt.Errorf("源文件大小在传输期间发生变化（预期 %d 字节，实际 %d 字节）", total, copied)
-			}
-			if progress != nil {
-				progress(copied, total)
-			}
-			return nil
-		}
-	}
 }

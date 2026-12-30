@@ -34,7 +34,7 @@ func TestCertificateHandshakeAndPreDialRejection(t *testing.T) {
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveSSHKey(store.SSHKey{Name: "cert", Secret: *secret, Certificate: string(ssh.MarshalAuthorizedKey(cert))}); err != nil {
+	if err := testCredentialWriter(t, st, vault).SaveSSHKey(store.SSHKey{Name: "cert", Secret: *secret, Certificate: string(ssh.MarshalAuthorizedKey(cert))}); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := st.ListSSHKeys()
@@ -116,7 +116,7 @@ func TestCertificateHandshakeAndPreDialRejection(t *testing.T) {
 			if err := c.SignCert(rand.Reader, ca); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.SaveSSHKey(store.SSHKey{ID: host.SSHKeyID, Name: "cert", Certificate: string(ssh.MarshalAuthorizedKey(&c)), CertificateSet: true}); err != nil {
+			if err := testCredentialWriter(t, st, vault).SaveSSHKey(store.SSHKey{ID: host.SSHKeyID, Name: "cert", Certificate: string(ssh.MarshalAuthorizedKey(&c)), CertificateSet: true}); err != nil {
 				t.Fatal(err)
 			}
 			dialed := false

@@ -174,11 +174,7 @@ func (a *App) renderWorkspace(c *ui.Context) {
 					}
 					if active != nil && active.hardwareWaiting && active.status == "connecting" {
 						if subtleButton(c, a.tr("取消硬件签名", "Cancel Signing"), 5, 10).Clicked() {
-							active.hardwareWaiting = false
-							if active.dialCancel != nil {
-								active.dialCancel()
-							}
-							active.status = "idle"
+							a.cancelConnectingTab(active)
 							active.statusText = a.tr("硬件签名已取消", "Hardware signing canceled")
 						}
 					}

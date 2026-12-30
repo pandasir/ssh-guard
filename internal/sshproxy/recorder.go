@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +48,14 @@ type CastEvent struct {
 	Data string
 }
 
+type castStream uint8
+
+const (
+	castStdout castStream = iota
+	castStderr
+	castNotice
+)
+
 // CastRecorder writes terminal output in asciinema v2 (.cast) format.
 // Only PTY output ("o") is recorded so passwords typed with echo disabled are never stored.
 type CastRecorder struct {
@@ -54,6 +63,8 @@ type CastRecorder struct {
 	file        *os.File
 	writer      *bufio.Writer
 	lineBuf     bytes.Buffer
+	tails       [2][]byte
+	paused      atomic.Bool
 	startTime   time.Time
 	closed      bool
 	filePath    string
@@ -149,12 +160,75 @@ func NewCastRecorder(dir, sessionID, title string, cols, rows int) (*CastRecorde
 }
 
 func (r *CastRecorder) RecordOutput(data []byte) {
+	r.recordOutput(castStdout, data)
+}
+
+// Each SSH pipe has its own UTF-8 boundary. A local notice is already a
+// complete message and must not consume either pipe's partial character.
+func (r *CastRecorder) recordOutput(stream castStream, data []byte) {
 	if len(data) == 0 {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed || r.paused.Load() {
+		return
+	}
+	if stream == castNotice {
+		r.writeEventLocked(data)
+		return
+	}
+	tail := r.tails[stream]
+	// Complete at most one rune from the previous read. A new leading byte
+	// ends a malformed sequence and belongs to the next character.
+	if len(tail) != 0 {
+		for len(data) > 0 && !utf8.RuneStart(data[0]) && !utf8.FullRune(tail) {
+			tail = append(tail, data[0])
+			data = data[1:]
+		}
+		if len(data) == 0 && !utf8.FullRune(tail) {
+			r.tails[stream] = tail
+			return
+		}
+		r.writeEventLocked(tail)
+		tail = tail[:0]
+	}
+	// An incomplete UTF-8 encoding occupies at most three trailing bytes.
+	for i := max(0, len(data)-utf8.UTFMax+1); i < len(data); i++ {
+		if !utf8.FullRune(data[i:]) {
+			tail = append(tail, data[i:]...)
+			data = data[:i]
+			break
+		}
+	}
+	r.tails[stream] = tail
+	r.writeEventLocked(data)
+}
+
+func (r *CastRecorder) flushTailsLocked() {
+	for i, tail := range r.tails {
+		r.writeEventLocked(tail)
+		r.tails[i] = nil
+	}
+}
+
+func (r *CastRecorder) setPaused(paused bool) (changed bool, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.closed {
+		return false, io.ErrClosedPipe
+	}
+	if r.paused.Swap(paused) == paused {
+		return false, nil
+	}
+	if paused {
+		r.flushTailsLocked()
+	}
+	return true, nil
+}
+
+func (r *CastRecorder) writeEventLocked(data []byte) {
+	if len(data) == 0 || r.writeErr != nil {
 		return
 	}
 	elapsed := time.Since(r.startTime).Seconds()
@@ -170,9 +244,7 @@ func (r *CastRecorder) RecordOutput(data []byte) {
 	appendJSONString(&r.lineBuf, data)
 	r.lineBuf.WriteString("]\n")
 
-	if r.writeErr == nil {
-		_, r.writeErr = r.writer.Write(r.lineBuf.Bytes())
-	}
+	_, r.writeErr = r.writer.Write(r.lineBuf.Bytes())
 	if r.lineBuf.Cap() > recorderShrinkThreshold {
 		r.lineBuf = bytes.Buffer{}
 	}
@@ -247,6 +319,7 @@ func (r *CastRecorder) Close() (int64, error) {
 	if r.closed {
 		return 0, nil
 	}
+	r.flushTailsLocked()
 	r.closed = true
 	r.lineBuf = bytes.Buffer{}
 	err := r.writeErr

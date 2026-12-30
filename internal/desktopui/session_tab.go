@@ -42,7 +42,6 @@ const (
 // progress renders inline, and supports in-tab reconnect after TOFU/MITM trust.
 type TabConn struct {
 	onActivity func()
-	broadcast  func(p []byte) bool
 
 	outMu     sync.Mutex
 	outCond   *sync.Cond
@@ -57,7 +56,9 @@ type TabConn struct {
 	live   *sshproxy.LiveSession
 	closed bool
 
-	closeOnce sync.Once
+	// Replaced under mu when pane membership or sync mode changes. The
+	// terminal's input goroutine never reads the UI-owned SessionTab.
+	syncTargets []*TabConn
 }
 
 func newTabConn(onActivity func()) *TabConn {
@@ -125,13 +126,12 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 			n, err := live.Read(buf)
 			if n > 0 {
 				tc.outMu.Lock()
-				for tc.outBuf.Len() >= tabConnMaxBuf && !tc.outClosed {
+				for tc.outBuf.Len() >= tabConnMaxBuf && !tc.outClosed && ctx.Err() == nil {
 					tc.outCond.Wait()
 				}
-				if tc.outClosed {
+				if tc.outClosed || ctx.Err() != nil {
 					tc.outMu.Unlock()
-					_ = live.Close()
-					return
+					break
 				}
 				_, _ = tc.outBuf.Write(buf[:n])
 				tc.outCond.Broadcast()
@@ -142,6 +142,9 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 			}
 		}
 
+		// Keep the session discoverable until its recording and audit writes
+		// finish so closing a pane during a remote exit can still drain it.
+		_ = live.Close()
 		tc.mu.Lock()
 		isCurrent := tc.live == live
 		if isCurrent {
@@ -150,8 +153,7 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 		closed := tc.closed
 		tc.mu.Unlock()
 
-		_ = live.Close()
-		if isCurrent && !closed && onEnded != nil {
+		if isCurrent && !closed && ctx.Err() == nil && onEnded != nil {
 			onEnded()
 		}
 	}()
@@ -159,13 +161,20 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 
 // Detach closes any currently attached LiveSession while keeping the terminal view open.
 func (tc *TabConn) Detach() {
+	if old := tc.detachLive(); old != nil {
+		_ = old.Close()
+	}
+}
+
+func (tc *TabConn) detachLive() *sshproxy.LiveSession {
 	tc.mu.Lock()
 	old := tc.live
 	tc.live = nil
 	tc.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
+	tc.outMu.Lock()
+	tc.outCond.Broadcast()
+	tc.outMu.Unlock()
+	return old
 }
 
 func (tc *TabConn) Read(p []byte) (int, error) {
@@ -189,33 +198,27 @@ func (tc *TabConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if tc.broadcast != nil && tc.broadcast(p) {
-		return len(p), nil
-	}
-	return tc.writeDirect(p)
-}
-
-func (tc *TabConn) writeDirect(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
+	tc.mu.Lock()
+	if tc.closed {
+		tc.mu.Unlock()
+		return 0, io.ErrClosedPipe
 	}
 	if tc.onActivity != nil {
 		tc.onActivity()
 	}
-	tc.mu.Lock()
-	live := tc.live
-	closed := tc.closed
+	live, targets := tc.live, tc.syncTargets
 	tc.mu.Unlock()
-	if closed {
-		return 0, io.ErrClosedPipe
-	}
-	if live == nil {
-		// Discard keystrokes while connecting or disconnected without killing terminal's inputQueue.
-		return len(p), nil
-	}
-	if _, err := live.Write(p); err != nil {
-		// Ignore transient write errors on disconnect so inputQueue stays alive for in-tab reconnect.
-		return len(p), nil
+
+	// Each session runs its own guard. Keep the input queue alive across
+	// disconnects and never hold a connection lock during a network write.
+	if len(targets) > 0 {
+		for _, target := range targets {
+			if session := target.liveSession(); session != nil {
+				_, _ = session.Write(p)
+			}
+		}
+	} else if live != nil {
+		_, _ = live.Write(p)
 	}
 	return len(p), nil
 }
@@ -251,26 +254,34 @@ func (tc *TabConn) liveSession() *sshproxy.LiveSession {
 	return tc.live
 }
 
-func (tc *TabConn) Close() error {
-	tc.closeOnce.Do(func() {
-		tc.mu.Lock()
-		tc.closed = true
-		live := tc.live
-		tc.live = nil
+// beginClose stops terminal I/O immediately. The caller owns closing the
+// detached SSH session, which can block on recording or database writes.
+func (tc *TabConn) beginClose() *sshproxy.LiveSession {
+	tc.mu.Lock()
+	if tc.closed {
 		tc.mu.Unlock()
+		return nil
+	}
+	tc.closed = true
+	live := tc.live
+	tc.live = nil
+	tc.syncTargets = nil
+	tc.mu.Unlock()
 
-		if live != nil {
-			_ = live.Close()
-		}
+	tc.outMu.Lock()
+	tc.outClosed = true
+	if tc.outBuf.Len() == 0 && tc.outBuf.Cap() > tabConnShrinkThreshold {
+		tc.outBuf = bytes.Buffer{}
+	}
+	tc.outCond.Broadcast()
+	tc.outMu.Unlock()
+	return live
+}
 
-		tc.outMu.Lock()
-		tc.outClosed = true
-		if tc.outBuf.Len() == 0 && tc.outBuf.Cap() > tabConnShrinkThreshold {
-			tc.outBuf = bytes.Buffer{}
-		}
-		tc.outCond.Broadcast()
-		tc.outMu.Unlock()
-	})
+func (tc *TabConn) Close() error {
+	if live := tc.beginClose(); live != nil {
+		return live.Close()
+	}
 	return nil
 }
 
@@ -406,7 +417,13 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 	}
 	a.nextTabSeq++
 	tabID := a.nextTabSeq
-	tc := newTabConn(a.touchActivity)
+	// IdleGuard serializes Touch with Start and Stop. The input queue must
+	// not read the UI's unlocked flag while a vault lock is in progress.
+	var onActivity func()
+	if a.idle != nil {
+		onActivity = a.idle.Touch
+	}
+	tc := newTabConn(onActivity)
 	termTheme := a.terminalTheme()
 	term, err := terminal.New(terminal.Options{
 		Conn:            tc,
@@ -451,25 +468,6 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		term:       term,
 		status:     "connecting",
 		statusText: a.trf("正在连接 %s", "Connecting to %s", formatHostEndpoint(host)),
-	}
-	tc.broadcast = func(p []byte) bool {
-		ws := tab.workspace
-		if ws == nil || !ws.syncInput.Load() {
-			return false
-		}
-		panes := ws.snapshotSyncPanes()
-		if len(panes) < 2 {
-			return false
-		}
-		for _, target := range panes {
-			if target == nil || target.conn == nil {
-				continue
-			}
-			cp := make([]byte, len(p))
-			copy(cp, p)
-			_, _ = target.conn.writeDirect(cp)
-		}
-		return true
 	}
 	a.attachTabHighlighter(tab)
 	return tab, nil
@@ -689,13 +687,42 @@ func (a *App) cancelAutoReconnectByUser(tab *SessionTab) {
 		return
 	}
 	a.touchActivity()
+	a.cancelConnectingTab(tab)
+	tab.statusText = a.tr("已取消自动重连", "Auto-reconnect canceled")
+	if tab.conn != nil {
+		tab.conn.WriteLocal(a.tr("\x1b[36m[SSH-Guard]\x1b[0m 已取消自动重连\r\n", "\x1b[36m[SSH-Guard]\x1b[0m Auto-reconnect canceled\r\n"))
+	}
+}
+
+func (a *App) cancelConnectingTab(tab *SessionTab) {
+	// A retry may already be attached while its success callback waits
+	// for the UI. Cancel before detaching so a late Attach is rejected.
 	a.cancelAutoReconnect(tab)
-	if tab.status == "connecting" && tab.dialCancel == nil {
-		tab.status = "idle"
-		tab.statusText = a.tr("已取消自动重连", "Auto-reconnect canceled")
-		if tab.conn != nil {
-			tab.conn.WriteLocal(a.tr("\x1b[36m[SSH-Guard]\x1b[0m 已取消自动重连\r\n", "\x1b[36m[SSH-Guard]\x1b[0m Auto-reconnect canceled\r\n"))
-		}
+	a.stopTabDial(tab)
+	a.clearPastePreviewForTab(tab.id)
+	if tab.conn != nil {
+		a.closeSessionAsync(tab.conn.detachLive())
+	}
+	tab.status = "idle"
+}
+
+func (a *App) stopTabDial(tab *SessionTab) {
+	if tab.dialCancel != nil {
+		tab.dialCancel()
+		tab.dialCancel = nil
+	}
+	if done := tab.dialDone; done != nil && !chanReady(done) {
+		a.trackTeardown(func() { <-done })
+	}
+	tab.dialDone = nil
+	tab.hardwareWaiting = false
+	tab.clearAuthPrompt()
+	tab.clearGuardPrompt()
+}
+
+func (a *App) closeSessionAsync(live *sshproxy.LiveSession) {
+	if live != nil {
+		a.trackTeardown(func() { _ = live.Close() })
 	}
 }
 
@@ -802,26 +829,14 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		}
 		tab.host = *fresh
 	}
-	if tab.dialCancel != nil {
-		tab.dialCancel()
-		tab.dialCancel = nil
-	}
+	a.stopTabDial(tab)
 	a.closeFindForTab(tab)
 	a.cancelPaneSnippet(tab)
 	a.closeRemoteTextEditor(tab.remoteFiles)
 	a.cancelSFTPFollow(tab.remoteFiles)
-	tab.clearAuthPrompt()
-	tab.clearGuardPrompt()
 	a.removeTofuForTab(tab.id)
 	tab.remoteFiles = nil
 	tab.conn.Detach()
-	if tab.dialDone != nil {
-		oldDone := tab.dialDone
-		tab.dialDone = nil
-		a.trackTeardown(func() {
-			<-oldDone
-		})
-	}
 	tab.status = "connecting"
 	tab.statusText = a.trf("正在重连 %s", "Reconnecting to %s", formatHostEndpoint(tab.host))
 	tab.conn.WriteLocal("\r\n")
@@ -895,6 +910,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 				return a.promptSSHAuthentication(promptCtx, tabID, attempt, challenge)
 			},
 			OnStatus: func(status string) {
+				if ctx.Err() != nil {
+					return
+				}
 				tc.WriteLocal(fmt.Sprintf("\x1b[36m[SSH-Guard]\x1b[0m %s\r\n", status))
 			},
 			OnHardwareSign: func(host string, waiting bool) {
@@ -941,6 +959,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 			},
 			OnGuardBlock: func(ruleName, cmd string) {
 				go a.runUIEpoch(epoch, func() {
+					if ctx.Err() != nil {
+						return
+					}
 					a.pushToast("已拦截高危命令", fmt.Sprintf("规则: %s (%s)", ruleName, hostCopy.Name), "error")
 				})
 			},
@@ -955,12 +976,12 @@ func (a *App) startTabDial(tab *SessionTab) {
 			finish()
 			var untrusted *sshproxy.HostKeyUntrustedError
 			if errors.As(err, &untrusted) {
-				tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
 				a.runUI(func() {
 					cur := a.findTabByID(tabID)
 					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
+					tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
 					cur.hardwareWaiting = false
 					a.cancelAutoReconnect(cur)
 					cur.status = "error"
@@ -981,12 +1002,12 @@ func (a *App) startTabDial(tab *SessionTab) {
 			}
 			var mismatch *sshproxy.HostKeyMismatchError
 			if errors.As(err, &mismatch) {
-				tc.WriteLocal("\x1b[1;31m[SSH-Guard 安全阻断]\x1b[0m 检测到主机公钥指纹变更 (疑似 MITM)！\r\n")
 				a.runUI(func() {
 					cur := a.findTabByID(tabID)
 					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
+					tc.WriteLocal("\x1b[1;31m[SSH-Guard 安全阻断]\x1b[0m 检测到主机公钥指纹变更 (疑似 MITM)！\r\n")
 					cur.hardwareWaiting = false
 					a.cancelAutoReconnect(cur)
 					cur.status = "error"
@@ -1006,13 +1027,13 @@ func (a *App) startTabDial(tab *SessionTab) {
 				})
 				return
 			}
-			tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[%s]\x1b[0m %s\r\n", a.tr("错误", "Error"), err.Error()))
 			a.runUI(func() {
 				cur := a.findTabByID(tabID)
 				if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 					return
 				}
 				cur.hardwareWaiting = false
+				tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[%s]\x1b[0m %s\r\n", a.tr("错误", "Error"), err.Error()))
 				cur.dialCancel = nil
 				a.clearPastePreviewForTab(cur.id)
 				if cur.autoReconnecting && a.termPrefs.AutoReconnect && !isNonRetryableDialError(err) {
@@ -1041,6 +1062,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					return
 				}
 				cur.clearGuardPrompt()
+				a.cancelAutoReconnect(cur)
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
 				a.cancelSFTPFollow(cur.remoteFiles)
@@ -1071,7 +1093,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 
 		a.runUI(func() {
 			cur := a.findTabByID(tabID)
-			if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
+			if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil || tc.liveSession() != live {
 				return
 			}
 			cur.hardwareWaiting = false
@@ -1113,6 +1135,9 @@ func (a *App) selectSessionTab(index int) {
 		pane.notifyState = ""
 		if pane.workspace != nil {
 			pane.workspace.active = pane
+			if pane.workspace.zoomed != nil {
+				pane.workspace.zoomed = pane
+			}
 		}
 	}
 }
@@ -1198,14 +1223,9 @@ func (a *App) closePanes(panes []*SessionTab) {
 		if a.forwardPanel != nil && a.forwardPanel.tab == pane {
 			a.forwardPanel = nil
 		}
-		pane.clearAuthPrompt()
-		pane.clearGuardPrompt()
+		a.stopTabDial(pane)
 		if pane.kind == tabKindLocal && pane.localClosed != nil {
 			pane.localClosed.Store(true)
-		}
-		if pane.dialCancel != nil {
-			pane.dialCancel()
-			pane.dialCancel = nil
 		}
 		crypto.Zeroize(pane.ephemeralPass)
 		pane.ephemeralPass = nil
@@ -1242,46 +1262,22 @@ func (a *App) closePanes(panes []*SessionTab) {
 	}
 
 	pendingSFTP := startSFTPCleanup(panes)
-	var asyncPanes []*SessionTab
 	for _, pane := range panes {
 		if pane.conn != nil {
-			_ = pane.conn.Close()
+			a.closeSessionAsync(pane.conn.beginClose())
 		}
-		if pane.snippetDone != nil && !chanReady(pane.snippetDone) ||
-			pane.dialDone != nil && !chanReady(pane.dialDone) ||
-			len(pendingSFTP) > 0 {
-			asyncPanes = append(asyncPanes, pane)
-			continue
+		if done := pane.snippetDone; done != nil && !chanReady(done) {
+			a.trackTeardown(func() { <-done })
 		}
 		pane.snippetDone = nil
-		pane.dialDone = nil
 		if pane.term != nil {
 			_ = pane.term.Close()
 			pane.term = nil
 		}
 	}
-	if len(asyncPanes) > 0 || len(pendingSFTP) > 0 {
-		a.trackTeardown(func() {
-			waitSFTPCleanup(pendingSFTP)
-			for _, pane := range asyncPanes {
-				if pane.snippetDone != nil {
-					<-pane.snippetDone
-					pane.snippetDone = nil
-				}
-				if pane.dialDone != nil {
-					<-pane.dialDone
-					pane.dialDone = nil
-				}
-				if pane.term != nil {
-					_ = pane.term.Close()
-					pane.term = nil
-				}
-			}
-			debug.FreeOSMemory()
-		})
-		return
+	if len(pendingSFTP) > 0 {
+		a.trackTeardown(func() { waitSFTPCleanup(pendingSFTP) })
 	}
-	debug.FreeOSMemory()
 }
 
 func (a *App) trackTeardown(fn func()) {

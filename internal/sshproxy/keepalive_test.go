@@ -13,7 +13,7 @@ import (
 func TestConfiguredDirectKeepAliveAcceptsProtocolFailureReply(t *testing.T) {
 	st, vault, host, _ := newTestStoreVaultHost(t, "fixture", false)
 	host.KeepAliveSeconds = 1
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -71,13 +71,13 @@ func TestKeepAliveDeduplicatesPooledJumpAndScopesEviction(t *testing.T) {
 	jump := *target
 	jump.Name, jump.Address = "bastion-ka", "bastion-ka.example"
 	var err error
-	jump.ID, err = st.CreateHost(&jump)
+	jump.ID, err = testCredentialWriter(t, st, vault).CreateHost(&jump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target.JumpIDs = []int64{jump.ID}
 	target.KeepAliveSeconds = 1
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 	trustFixtureHost(t, st, &jump, jumpServer.hostPubKey)

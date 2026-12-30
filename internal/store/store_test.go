@@ -81,9 +81,8 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 			t.Fatalf("legacy credential can't be decrypted: %v", err)
 		}
 		crypto.Zeroize(plain)
-		vault.Lock()
 		host.Notes = "metadata edit"
-		if err := st.UpdateHost(host); err != nil {
+		if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.GetKnownHost(host.ID); err != nil {
@@ -91,7 +90,7 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 		}
 		if i == 1 {
 			host.Port++
-			if err := st.UpdateHost(host); err != nil {
+			if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := st.GetKnownHost(host.ID); !errors.Is(err, ErrNotFound) {
@@ -101,6 +100,7 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 				t.Fatalf("stale approval accepted: %v", err)
 			}
 		}
+		vault.Lock()
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,12 @@ func TestStoreMemoryPragmasCRUDAndShrinkMemory(t *testing.T) {
 		t.Fatalf("expected mmap_size=0, got %d", mmapSize)
 	}
 
-	meta := &crypto.VaultMeta{SaltBase64: "c2FsdA==", VerifierBase64: "dmVyaWZpZXI="}
+	vault := crypto.NewVault()
+	defer vault.Lock()
+	meta, err := vault.Setup(backupTestMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SaveVaultMeta(meta); err != nil {
 		t.Fatalf("SaveVaultMeta: %v", err)
 	}
@@ -139,7 +144,7 @@ func TestStoreMemoryPragmasCRUDAndShrinkMemory(t *testing.T) {
 		t.Fatalf("GetVaultMeta mismatch: got %+v err=%v", gotMeta, err)
 	}
 
-	hostID, err := st.CreateHost(&Host{
+	hostID, err := testCredentialWriter(t, st, vault).CreateHost(&Host{
 		Name:         "prod-1",
 		Address:      "10.0.0.1",
 		Port:         22,
@@ -222,7 +227,7 @@ func TestBastionRouteFieldsBackupRestoreAndRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bastionID, err := st.CreateHost(&Host{
+	bastionID, err := testCredentialWriter(t, st, vault).CreateHost(&Host{
 		Name:          "bastion-1",
 		Address:       "bastion.example.com",
 		Port:          22,
@@ -241,7 +246,7 @@ func TestBastionRouteFieldsBackupRestoreAndRotate(t *testing.T) {
 		t.Fatalf("create bastion: %v", err)
 	}
 
-	targetID, err := st.CreateHost(&Host{
+	targetID, err := testCredentialWriter(t, st, vault).CreateHost(&Host{
 		Name:             "internal-app",
 		Address:          "10.10.0.5",
 		Port:             22,
@@ -368,7 +373,7 @@ func TestHostRecordingOptOutPersistsAndSurvivesBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hostID, err := st.CreateHost(&Host{
+	hostID, err := testCredentialWriter(t, st, vault).CreateHost(&Host{
 		Name:              "quiet-host",
 		Address:           "10.0.0.9",
 		Port:              22,
@@ -388,7 +393,7 @@ func TestHostRecordingOptOutPersistsAndSurvivesBackup(t *testing.T) {
 	}
 
 	got.RecordingDisabled = false
-	if err := st.UpdateHost(got); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(got); err != nil {
 		t.Fatalf("UpdateHost: %v", err)
 	}
 	got, err = st.GetHost(hostID)
@@ -396,7 +401,7 @@ func TestHostRecordingOptOutPersistsAndSurvivesBackup(t *testing.T) {
 		t.Fatalf("recording opt-out not cleared: %+v err=%v", got, err)
 	}
 	got.RecordingDisabled = true
-	if err := st.UpdateHost(got); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(got); err != nil {
 		t.Fatal(err)
 	}
 

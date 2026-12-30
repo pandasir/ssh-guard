@@ -5,16 +5,207 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"ssh-guard/internal/store"
 
 	"golang.org/x/crypto/ssh"
 )
+
+func pooledPTYConfig(t *testing.T, server *mockSSHServer) BridgeConfig {
+	t.Helper()
+	st, vault, target, _ := newTestStoreVaultHost(t, "fixture", false)
+	bastion := *target
+	bastion.Name, bastion.Address = "shared-jump", "jump.example"
+	var err error
+	bastion.ID, err = testCredentialWriter(t, st, vault).CreateHost(&bastion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustFixtureHost(t, st, &bastion, server.hostPubKey)
+	target.RouteMode = store.RoutePTYJump
+	target.JumpIDs = []int64{bastion.ID}
+	target.PTYJumpConfig = "{}"
+	pool := NewJumpPool(time.Minute)
+	t.Cleanup(pool.DrainAll)
+	return BridgeConfig{Store: st, Vault: vault, Host: target, JumpPool: pool, DialConn: server.dial}
+}
+
+func TestPooledPTYReleaseWhileSiblingStaysConnected(t *testing.T) {
+	cfg := pooledPTYConfig(t, newMockSSHServer(t, "fixture", ""))
+	cfg.Host.KeepAliveSeconds = 30
+	first, err := DialSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := DialSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.client != first.client {
+		t.Fatal("PTY sessions did not share the jump")
+	}
+	closed := weak.Make(second)
+	_ = second.Close()
+	// Track only this session, independent of unrelated runtime goroutines.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		runtime.GC()
+		if closed.Value() == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("closed PTY session retained while its sibling uses the jump")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := first.Write([]byte("alive")); err != nil {
+		t.Fatalf("sibling was disconnected: %v", err)
+	}
+}
+
+func TestPooledPTYSetupCancellation(t *testing.T) {
+	server := newMockSSHServer(t, "fixture", "")
+	cfg := pooledPTYConfig(t, server)
+	pending := make(chan ssh.NewChannel, 1)
+	var opened atomic.Bool
+	server.interceptSession = func(ch ssh.NewChannel) bool {
+		if !opened.Swap(true) {
+			return false // The first channel is a working sibling.
+		}
+		pending <- ch
+		return true
+	}
+	first, err := DialSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	for _, stage := range []string{"open", "pty-req", "shell"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				live, err := DialSession(ctx, cfg)
+				if live != nil {
+					_ = live.Close()
+				}
+				result <- err
+			}()
+			var next ssh.NewChannel
+			select {
+			case next = <-pending:
+			case <-ctx.Done():
+				t.Fatal("second channel never opened")
+			}
+			var requests <-chan *ssh.Request
+			if stage != "open" {
+				requests = acceptUntilPTYRequest(t, next, stage)
+			}
+			// Let the shell request hit its deadline, explicitly cancel the other two.
+			if stage != "shell" {
+				cancel()
+			}
+			select {
+			case err := <-result:
+				if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+					t.Fatalf("got %v, want %v", err, ctx.Err())
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("dial waited for a stalled server after cancellation")
+			}
+			if stage == "open" {
+				// A late acknowledgement must only result in channel close.
+				requests = acceptUntilPTYRequest(t, next, "")
+			}
+			select {
+			case req := <-requests:
+				if req != nil {
+					t.Fatalf("request %q sent after cancellation", req.Type)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("canceled PTY channel still open")
+			}
+			if _, err := first.Write([]byte("alive")); err != nil {
+				t.Fatalf("sibling was disconnected: %v", err)
+			}
+		})
+	}
+}
+
+func TestPooledPTYCloseInterruptsBlockedInput(t *testing.T) {
+	server := newMockSSHServer(t, "fixture", "")
+	// The server acknowledges the PTY but never reads its input window.
+	server.shellHandler = func(ssh.Channel) {}
+	cfg := pooledPTYConfig(t, server)
+	first, err := DialSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := DialSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.JumpPool.DrainAll()
+	written := make(chan error, 1)
+	go func() {
+		_, err := second.Write(make([]byte, 3<<20))
+		written <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for second.writeMu.TryLock() {
+		second.writeMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("input did not block")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	go second.Close()
+	select {
+	case <-second.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing a shared PTY waited for the blocked input writer")
+	}
+	if err := <-written; err == nil {
+		t.Fatal("stalled input unexpectedly completed")
+	}
+	if _, err := first.Write([]byte("alive")); err != nil {
+		t.Fatalf("closing a blocked pane disconnected its sibling: %v", err)
+	}
+}
+
+func acceptUntilPTYRequest(t *testing.T, next ssh.NewChannel, stage string) <-chan *ssh.Request {
+	t.Helper()
+	ch, requests, err := next.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ch.Close() })
+	for stage != "" {
+		select {
+		case req := <-requests:
+			if req == nil {
+				t.Fatalf("channel closed before %s", stage)
+			}
+			if req.Type == stage {
+				return requests
+			}
+			_ = req.Reply(true, nil)
+		case <-time.After(time.Second):
+			t.Fatalf("did not reach %s", stage)
+		}
+	}
+	return requests
+}
 
 func TestGenerateTOTPRFC6238Vector(t *testing.T) {
 	// RFC 6238 SHA-1 test secret "12345678901234567890" in Base32 is GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ.
@@ -35,7 +226,7 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 	bastion := *target
 	bastion.Name, bastion.Address = "jumpserver", "js.example"
 	var err error
-	bastion.ID, err = st.CreateHost(&bastion)
+	bastion.ID, err = testCredentialWriter(t, st, vault).CreateHost(&bastion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +259,7 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 	target.PTYJumpConfig = string(rawCfg)
 	target.EncPTYSecretDEK, target.EncPTYSecretData = encSec.EncDEK, encSec.EncSecret
 	target.EncPTYTOTPDEK, target.EncPTYTOTPData = encTOTP.EncDEK, encTOTP.EncSecret
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 
@@ -92,11 +283,11 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 		}
 		_, _ = ch.Write([]byte("OTP: "))
 		line3, _ := r.ReadString('\r')
-		_, _ = ch.Write([]byte(line3))
 		if len(strings.TrimSpace(line3)) != 6 {
 			return
 		}
-		_, _ = ch.Write([]byte("deploy@prod:~$ "))
+		// A login echo and the matching prompt can share one read.
+		_, _ = ch.Write([]byte("LOGIN-FINAL:" + line3 + "deploy@prod:~$ "))
 		<-postLoginReady
 		_, _ = ch.Write([]byte("POST-LOGIN-VISIBLE-OUTPUT\r\n"))
 		_, _ = ioCopyDiscard(ch)
@@ -142,6 +333,9 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 		t.Fatal("timed out waiting for PTY auto-login completion")
 	}
 
+	if !live.RecordingAvailable() || !live.guardActive.Load() {
+		t.Fatal("PTY login was reported complete before capture and guard were active")
+	}
 	close(postLoginReady)
 	time.Sleep(100 * time.Millisecond)
 
@@ -170,21 +364,9 @@ func TestPTYJumpAutoLoginProtectsCastAndActivatesGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cast.Close()
-	var output strings.Builder
-	for {
-		event, err := cast.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		output.WriteString(event.Data)
-	}
-	castText := output.String()
-	if strings.Contains(castText, secondPass) {
-		t.Fatalf(".cast recording leaked secondary password!")
+	castText := readCastOutput(t, cast)
+	if strings.Contains(castText, secondPass) || strings.Contains(castText, "LOGIN-FINAL:") {
+		t.Fatal("recording included PTY login output")
 	}
 	if !strings.Contains(castText, "POST-LOGIN-VISIBLE-OUTPUT") {
 		t.Fatalf(".cast recording missing post-login output: %s", castText)
@@ -196,7 +378,7 @@ func TestPTYJumpTimeoutFallsBackToManualTakeover(t *testing.T) {
 	bastion := *target
 	bastion.Name, bastion.Address = "slow-bastion", "slow.example"
 	var err error
-	bastion.ID, err = st.CreateHost(&bastion)
+	bastion.ID, err = testCredentialWriter(t, st, vault).CreateHost(&bastion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +395,7 @@ func TestPTYJumpTimeoutFallsBackToManualTakeover(t *testing.T) {
 	target.RouteMode = store.RoutePTYJump
 	target.JumpIDs = []int64{bastion.ID}
 	target.PTYJumpConfig = string(rawCfg)
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 
@@ -263,7 +445,7 @@ func TestPTYJumpV4TUIAndManualTakeover(t *testing.T) {
 		bastion := *target
 		bastion.Name, bastion.Address = "blj", "blj.example"
 		var err error
-		bastion.ID, err = st.CreateHost(&bastion)
+		bastion.ID, err = testCredentialWriter(t, st, vault).CreateHost(&bastion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +457,7 @@ func TestPTYJumpV4TUIAndManualTakeover(t *testing.T) {
 		target.RouteMode = store.RoutePTYJump
 		target.JumpIDs = []int64{bastion.ID}
 		target.PTYJumpConfig = string(rawCfg)
-		if err := st.UpdateHost(target); err != nil {
+		if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 			t.Fatal(err)
 		}
 
@@ -342,7 +524,7 @@ func TestPTYJumpV4TUIAndManualTakeover(t *testing.T) {
 		bastion := *target
 		bastion.Name, bastion.Address = "blj2", "blj2.example"
 		var err error
-		bastion.ID, err = st.CreateHost(&bastion)
+		bastion.ID, err = testCredentialWriter(t, st, vault).CreateHost(&bastion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +538,7 @@ func TestPTYJumpV4TUIAndManualTakeover(t *testing.T) {
 		target.RouteMode = store.RoutePTYJump
 		target.JumpIDs = []int64{bastion.ID}
 		target.PTYJumpConfig = string(rawCfg)
-		if err := st.UpdateHost(target); err != nil {
+		if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 			t.Fatal(err)
 		}
 

@@ -125,6 +125,11 @@ func (a *App) saveEditorSSHKey(e *sshKeyEditor) {
 		e.err = "请填写名称和所需的私钥内容。"
 		return
 	}
+	writer, err := a.store.NewCredentialWriter(a.vault)
+	if err != nil {
+		e.err = err.Error()
+		return
+	}
 	replaceKey := e.privateKey != ""
 	data, phrase := []byte(e.privateKey), []byte(e.phrase)
 	e.clearSecrets()
@@ -179,7 +184,7 @@ func (a *App) saveEditorSSHKey(e *sshKeyEditor) {
 		}
 		key.Secret, key.Pass = replacement.Secret, replacement.Pass
 	}
-	if err := a.store.SaveSSHKey(key); err != nil {
+	if err := writer.SaveSSHKey(key); err != nil {
 		e.err = "保存密钥失败：" + err.Error()
 		return
 	}

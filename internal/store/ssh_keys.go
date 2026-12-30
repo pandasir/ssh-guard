@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -66,12 +67,25 @@ func createSSHKey(db interface {
 }
 
 // SaveSSHKey renames an existing key when its secret envelope is left empty.
-func (s *Store) SaveSSHKey(key SSHKey) error {
-	key.Name = strings.TrimSpace(key.Name)
-	if key.ID == 0 {
-		_, err := createSSHKey(s.db, key)
+func (w *CredentialWriter) SaveSSHKey(key SSHKey) error {
+	tx, err := w.db.Begin()
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	key.Name = strings.TrimSpace(key.Name)
+	if key.ID == 0 {
+		_, err = createSSHKey(tx, key)
+	} else {
+		err = updateSSHKey(tx, key)
+	}
+	if err != nil {
+		return err
+	}
+	return w.commit(context.Background(), tx)
+}
+
+func updateSSHKey(tx *sql.Tx, key SSHKey) error {
 	query := "UPDATE ssh_keys SET name = ?"
 	args := []any{key.Name}
 	if key.Secret.EncDEK != "" || key.Secret.EncSecret != "" {
@@ -82,7 +96,7 @@ func (s *Store) SaveSSHKey(key SSHKey) error {
 		query += ", certificate = ?"
 		args = append(args, key.Certificate)
 	}
-	res, err := s.db.Exec(query+" WHERE id = ?", append(args, key.ID)...)
+	res, err := tx.Exec(query+" WHERE id = ?", append(args, key.ID)...)
 	if err != nil {
 		return err
 	}

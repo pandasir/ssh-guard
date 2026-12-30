@@ -78,7 +78,7 @@ func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) b
 	lineCount, preview := summarizeMultilinePaste(text)
 	broadcastCount := 0
 	if tab.workspace != nil && tab.workspace.syncInput.Load() {
-		if n := len(tab.workspace.snapshotSyncPanes()); n >= 2 {
+		if n := tab.workspace.root.count(); n >= 2 {
 			broadcastCount = n
 		}
 	}

@@ -215,6 +215,10 @@ func (a *App) commitHostImport(state *hostImportState) {
 }
 
 func (a *App) persistHostImport(ctx context.Context, selected []hostImportSelection) error {
+	writer, err := a.store.NewCredentialWriter(a.vault)
+	if err != nil {
+		return err
+	}
 	batch := make([]store.ImportHost, 0, len(selected))
 	for _, selection := range selected {
 		if err := ctx.Err(); err != nil {
@@ -230,7 +234,7 @@ func (a *App) persistHostImport(ctx context.Context, selected []hostImportSelect
 		}
 		batch = append(batch, item)
 	}
-	return a.store.ImportHosts(ctx, batch)
+	return writer.ImportHosts(ctx, batch)
 }
 
 func (a *App) encryptImportedKey(name, filename string, phrase []byte) (*store.SSHKey, error) {

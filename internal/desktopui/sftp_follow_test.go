@@ -105,38 +105,55 @@ func TestSFTPFollowActivePaneAndManualPriority(t *testing.T) {
 	}
 }
 
-func TestSFTPFollowCancelsContextWhenEpochChanges(t *testing.T) {
-	app := &App{unlocked: true}
-	app.unlockEpoch.Store(1)
-	live := new(sshproxy.LiveSession)
-	panel := &remoteFilePanel{
-		live:   live,
-		follow: true,
-		list:   sshproxy.RemoteDirectory{Path: "/home"},
+func TestSFTPFollowQueuedResult(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture sends POSIX directory paths")
 	}
-	tab := &SessionTab{
-		id:          1,
-		kind:        tabKindSSH,
-		status:      "connected",
-		conn:        &TabConn{live: live},
-		remoteFiles: panel,
-	}
-	app.addWorkspaceTab(tab)
+	dir := t.TempDir()
+	app, pane := newEditorTestApp(t, dir)
+	live := pane.conn.liveSession()
+	uri := url.URL{Scheme: "file", Path: dir}
+	pane.term.Send([]byte("\x1b]7;" + uri.String() + "\x07"))
+	waitCond(t, 3*time.Second, func() bool { return live.WorkingDirectory().Path == dir }, "PTY received OSC 7")
 
-	// Simulate an in-flight follow task whose worker exits after unlockEpoch bumps:
-	// the context must still be cancelled by defer cancel() in the goroutine body.
-	app.unlockEpoch.Store(2)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer cancel()
-		app.runUIEpoch(1, func() {
-			t.Error("stale follow callback should not run after epoch change")
+	for _, action := range []string{"apply", "cancel", "lock"} {
+		t.Run(action, func(t *testing.T) {
+			panel := &remoteFilePanel{live: live, follow: true, list: sshproxy.RemoteDirectory{Path: "/"}}
+			// Keep the UI busy until the network context has been released, just
+			// as when Window.Update queues the result for a later frame.
+			app.runUI(func() {
+				pane.remoteFiles = panel
+				app.followSFTPDirectory(pane, panel)
+				if panel.followTask == nil {
+					t.Fatal("directory follow did not start")
+				}
+				if action == "lock" {
+					app.unlockEpoch.Add(1)
+				}
+				select {
+				case <-panel.followTask.ctx.Done():
+				case <-time.After(3 * time.Second):
+					t.Fatal("worker kept its context alive while waiting for UI dispatch")
+				}
+				if action == "cancel" {
+					panel.cancel()
+				}
+			})
+			if action == "lock" {
+				return
+			}
+			waitCond(t, time.Second, func() bool {
+				app.uiMu.Lock()
+				defer app.uiMu.Unlock()
+				return !panel.busy
+			}, "follow result dispatched")
+			want := dir
+			if action == "cancel" {
+				want = "/"
+			}
+			if panel.list.Path != want || panel.followTask != nil || panel.cancel != nil {
+				t.Fatalf("directory after %s: %q, want %q (%s)", action, panel.list.Path, want, panel.status)
+			}
 		})
-	}()
-	<-done
-	if ctx.Err() == nil {
-		t.Fatal("expected follow worker context to be cancelled even when UI callback is skipped")
 	}
 }

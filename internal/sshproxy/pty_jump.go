@@ -338,7 +338,7 @@ func runPTYJumpAutoLogin(
 	cfg PTYJumpConfig,
 	host *store.Host,
 	vault *crypto.Vault,
-	stdin io.Writer,
+	write func([]byte) (int, error),
 	chunks <-chan []byte,
 	nowFn func() time.Time,
 ) error {
@@ -397,12 +397,12 @@ func runPTYJumpAutoLogin(
 			out := make([]byte, len(payload)+1)
 			copy(out, payload)
 			out[len(payload)] = '\r'
-			_, writeErr = stdin.Write(out)
+			_, writeErr = write(out)
 			if sensitive {
 				crypto.Zeroize(out)
 			}
 		} else {
-			_, writeErr = stdin.Write(payload)
+			_, writeErr = write(payload)
 		}
 		if sensitive {
 			crypto.Zeroize(payload)

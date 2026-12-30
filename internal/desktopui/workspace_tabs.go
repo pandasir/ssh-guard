@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
@@ -74,40 +73,29 @@ type terminalWorkspaceTab struct {
 	active    *SessionTab
 	zoomed    *SessionTab
 	syncInput atomic.Bool
-	syncMu    sync.RWMutex
-	syncPanes []*SessionTab
 }
 
 func (ws *terminalWorkspaceTab) refreshSyncPanes(tabs []*SessionTab) {
-	if ws == nil {
-		return
-	}
-	var panes []*SessionTab
+	// Publish a fresh immutable slice to each input queue. The workspace
+	// and its pane list are only accessed from the UI thread.
+	var conns []*TabConn
 	for _, t := range tabs {
-		if t != nil && !t.closing && t.workspace == ws {
-			panes = append(panes, t)
+		if t != nil && !t.closing && t.workspace == ws && t.conn != nil {
+			conns = append(conns, t.conn)
 		}
 	}
-	ws.syncMu.Lock()
-	ws.syncPanes = panes
-	ws.syncMu.Unlock()
-	if len(panes) < 2 {
+	if ws.root.count() < 2 {
 		ws.syncInput.Store(false)
 	}
-}
-
-func (ws *terminalWorkspaceTab) snapshotSyncPanes() []*SessionTab {
-	if ws == nil {
-		return nil
+	var targets []*TabConn
+	if ws.syncInput.Load() {
+		targets = conns
 	}
-	ws.syncMu.RLock()
-	defer ws.syncMu.RUnlock()
-	if len(ws.syncPanes) == 0 {
-		return nil
+	for _, conn := range conns {
+		conn.mu.Lock()
+		conn.syncTargets = targets
+		conn.mu.Unlock()
 	}
-	out := make([]*SessionTab, len(ws.syncPanes))
-	copy(out, ws.syncPanes)
-	return out
 }
 
 func (a *App) canToggleSyncInput() bool {
@@ -134,9 +122,9 @@ func (a *App) toggleWorkspaceSyncInput() {
 		return
 	}
 	a.touchActivity()
-	active.workspace.refreshSyncPanes(a.tabs)
 	next := !active.workspace.syncInput.Load()
 	active.workspace.syncInput.Store(next)
+	active.workspace.refreshSyncPanes(a.tabs)
 	if active.term != nil {
 		a.terminalFocus = active.term
 	}
@@ -284,6 +272,7 @@ func (a *App) splitTerminalPane(source *SessionTab, hostID int64, vertical bool)
 		after++
 	}
 	a.tabs = slices.Insert(a.tabs, after, pane)
+	group.zoomed = nil
 	group.refreshSyncPanes(a.tabs)
 	a.focusTerminalPane(pane)
 	a.touchActivity()

@@ -116,7 +116,7 @@ func TestProxyCommandSSHSFTPAndCleanExit(t *testing.T) {
 	host.RouteMode = store.RouteProxyCommand
 	host.ProxyCmdBin = os.Args[0]
 	host.ProxyCmdArgs = []string{"-test.run=^TestProxyCommandHelperProcess$", "--", "%h", "%p", "%r"}
-	if err := st.UpdateHost(host); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 		t.Fatal(err)
 	}
 	trustFixtureHost(t, st, host, signer.PublicKey())

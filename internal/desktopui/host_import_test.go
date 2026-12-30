@@ -45,7 +45,11 @@ func TestNativeHostImportConfirmationAndPendingRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Shutdown()
-	if _, err := app.vault.Setup("fixture-vault-pass"); err != nil {
+	meta, err := app.vault.Setup("fixture-vault-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.SaveVaultMeta(meta); err != nil {
 		t.Fatal(err)
 	}
 	app.unlocked = true
@@ -102,7 +106,7 @@ func TestNativeHostImportConfirmationAndPendingRoutes(t *testing.T) {
 	}); err == nil {
 		t.Fatal("pending route wasn't rejected")
 	}
-	if err := app.store.ImportHosts(context.Background(), []store.ImportHost{
+	if err := testCredentialWriter(t, app).ImportHosts(context.Background(), []store.ImportHost{
 		{Host: store.Host{Name: "new", Address: "new.example", Port: 22, Username: "deploy", AuthType: store.AuthPending}},
 		{Host: h},
 	}); err == nil {

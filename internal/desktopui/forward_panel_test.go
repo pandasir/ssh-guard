@@ -29,7 +29,7 @@ func TestForwardingDoesNotResumeOnReconnectAndStopsOnVaultLock(t *testing.T) {
 	}
 	host := &store.Host{Name: "fixture", Address: "fixture.test", Port: 22, Username: "ops", AuthType: store.AuthPassword,
 		EncSecretDEK: cipher.EncDEK, EncSecretData: cipher.EncSecret}
-	host.ID, err = app.store.CreateHost(host)
+	host.ID, err = testCredentialWriter(t, app).CreateHost(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestForwardPanelRuleDeleteConfirmAndRemoteOKPersistence(t *testing.T) {
 	}
 	host := &store.Host{Name: "fwd-host", Address: "fixture.test", Port: 22, Username: "ops", AuthType: store.AuthPassword,
 		EncSecretDEK: cipher.EncDEK, EncSecretData: cipher.EncSecret}
-	host.ID, err = app.store.CreateHost(host)
+	host.ID, err = testCredentialWriter(t, app).CreateHost(host)
 	if err != nil {
 		t.Fatal(err)
 	}

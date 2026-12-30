@@ -157,7 +157,6 @@ type LiveSession struct {
 
 	recorder           *CastRecorder
 	recordingActive    atomic.Bool
-	recordingPaused    atomic.Bool
 	guardActive        atomic.Bool
 	ptyJumpMode        bool
 	ptyManualTakeover  atomic.Bool
@@ -251,70 +250,10 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		return nil, err
 	}
 	client := clients[len(clients)-1]
-	setupCtx, cancelSetup := context.WithTimeout(ctx, sshDialTimeout)
-	defer cancelSetup()
-	stopSetup := context.AfterFunc(setupCtx, func() { releaseRoute() })
-	defer stopSetup()
-	transferred := false
-	defer func() {
-		if !transferred {
-			releaseRoute()
-		}
-	}()
-
-	// Request a PTY only on the final endpoint.
-	session, err := client.NewSession()
+	shell, err := openPTYShell(ctx, client, cfg.Host, cols, rows)
 	if err != nil {
-		return nil, fmt.Errorf("创建 SSH 会话失败: %w", err)
-	}
-
-	modes := ssh.TerminalModes{
-		ssh.ECHO:          1,
-		ssh.TTY_OP_ISPEED: 14400,
-		ssh.TTY_OP_OSPEED: 14400,
-	}
-	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
-		_ = session.Close()
-		return nil, fmt.Errorf("申请 PTY 失败: %w", err)
-	}
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, fmt.Errorf("绑定 Stdin 失败: %w", err)
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, fmt.Errorf("绑定 Stdout 失败: %w", err)
-	}
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, fmt.Errorf("绑定 Stderr 失败: %w", err)
-	}
-
-	var cleanupAgent func()
-	if cfg.Host.ForwardAgent {
-		cleanupAgent, err = attachAgentForwarding(setupCtx, client, session, cfg.Host)
-		if err != nil {
-			_ = session.Close()
-			return nil, err
-		}
-	}
-
-	if err := session.Shell(); err != nil {
-		if cleanupAgent != nil {
-			cleanupAgent()
-		}
-		_ = session.Close()
-		return nil, fmt.Errorf("启动远程 Shell 失败: %w", err)
-	}
-	if !stopSetup() || setupCtx.Err() != nil {
-		if cleanupAgent != nil {
-			cleanupAgent()
-		}
-		return nil, setupCtx.Err()
+		releaseRoute()
+		return nil, err
 	}
 
 	// 4. Start asciinema (.cast) recording & audit log.
@@ -362,10 +301,10 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		routeHosts:          route,
 		routePoolKeys:       poolKeys,
 		releaseRoute:        releaseRoute,
-		cleanupAgent:        cleanupAgent,
+		cleanupAgent:        shell.cleanupAgent,
 		jumpPool:            cfg.JumpPool,
-		session:             session,
-		stdin:               stdin,
+		session:             shell.session,
+		stdin:               shell.stdin,
 		guard:               NewCommandGuard(cfg.Host.GuardEnabled),
 		snippetPolicyErr:    policyErr,
 		onGuardBlock:        cfg.OnGuardBlock,
@@ -387,11 +326,10 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		ls.ptyTap = make(chan []byte, 64)
 	}
 	ls.guard.policy = policy
-	transferred = true
 
 	// 5. Pump both stdout and stderr into the unified output stream + recorder.
 	var pumpWG sync.WaitGroup
-	pumpOutput := func(r io.Reader, observe bool) {
+	pumpOutput := func(r io.Reader, stream castStream) {
 		defer pumpWG.Done()
 		buf := make([]byte, 4096)
 		var osc terminalOSC
@@ -399,9 +337,13 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 			n, rerr := r.Read(buf)
 			if n > 0 {
 				slice := buf[:n]
-				if observe {
+				// The tap can complete PTY login and enable recording. Decide
+				// whether this chunk is eligible before delivering it to the tap.
+				record := ls.recordingLive()
+				if stream == castStdout {
+					observe := ls.guardActive.Load()
 					ls.feedPTYTappedOutput(slice)
-					if ls.guardActive.Load() {
+					if observe {
 						// Track alternate-screen switches (vim/less/top) for the guard.
 						ls.guard.ObserveOutput(slice)
 						osc.feed(slice, ls.observeTerminalOSC)
@@ -409,8 +351,8 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 						osc = terminalOSC{}
 					}
 				}
-				if ls.recordingLive() {
-					ls.recorder.RecordOutput(slice)
+				if record {
+					ls.recorder.recordOutput(stream, slice)
 				}
 				if _, werr := ls.out.Write(slice); werr != nil {
 					return
@@ -422,8 +364,8 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		}
 	}
 	pumpWG.Add(2)
-	go pumpOutput(stdout, true)
-	go pumpOutput(stderr, false)
+	go pumpOutput(shell.stdout, castStdout)
+	go pumpOutput(shell.stderr, castStderr)
 
 	if isPTYJump {
 		autoCtx, autoCancel := context.WithCancel(context.Background())
@@ -434,51 +376,157 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 			if cfg.OnStatus != nil {
 				cfg.OnStatus("正在执行 PTY 堡垒机自动登录（已暂停录像以保护凭据）...")
 			}
-			autoErr := runPTYJumpAutoLogin(autoCtx, ptyCfg, cfg.Host, cfg.Vault, stdin, tap, nil)
+			writeLogin := func(data []byte) (int, error) {
+				ls.writeMu.Lock()
+				defer ls.writeMu.Unlock()
+				if err := autoCtx.Err(); err != nil {
+					return 0, err
+				}
+				return ls.stdin.Write(data)
+			}
+			autoErr := runPTYJumpAutoLogin(autoCtx, ptyCfg, cfg.Host, cfg.Vault, writeLogin, tap, nil)
 			ls.detachPTYTappedOutput()
+			if autoCtx.Err() != nil && !ls.ptyManualTakeover.Load() {
+				return
+			}
+			if autoErr == nil && ptyCfg.TargetPromptRegex != "" && !ls.ptyManualTakeover.Load() {
+				ls.ptyTargetReady.Store(true)
+			}
+			ls.guardActive.Store(true)
+			ls.recordingActive.Store(true)
 			if ls.ptyManualTakeover.Load() {
 				if cfg.OnStatus != nil {
 					cfg.OnStatus("已切换为人工操作")
 				}
-			} else if autoErr != nil && autoCtx.Err() == nil {
+			} else if autoErr != nil {
 				notice := fmt.Sprintf("\r\n\x1b[1;33m[SSH-Guard] PTY 自动登录未完成（%v），已安全回退为人工接管\x1b[0m\r\n", autoErr)
 				_, _ = ls.out.Write([]byte(notice))
 				if cfg.OnStatus != nil {
 					cfg.OnStatus("PTY 自动登录未完成，已安全回退为人工接管")
 				}
-			} else if autoErr == nil {
-				if ptyCfg.TargetPromptRegex != "" {
-					ls.ptyTargetReady.Store(true)
-				}
-				if cfg.OnStatus != nil {
-					cfg.OnStatus("PTY 跳板自动登录完成")
-				}
+			} else if cfg.OnStatus != nil {
+				cfg.OnStatus("PTY 跳板自动登录完成")
 			}
-			ls.guardActive.Store(true)
-			ls.recordingActive.Store(true)
 		}()
 	}
 
-	// Wait until remote shell exits and output pipes drain, then close cleanly.
+	ls.startKeepAlive(time.Duration(cfg.Host.KeepAliveSeconds)*time.Second, cfg.OnStatus)
+	// Session.Wait also wakes on transport loss and reports a missing exit
+	// status. Waiting on the client would outlive this shell on a pooled jump.
 	go func() {
-		pumpWG.Wait()
-		waitErr := session.Wait()
+		waitErr := ls.session.Wait()
 		var exitErr *ssh.ExitError
-		if (waitErr == nil || errors.As(waitErr, &exitErr)) && !ls.transportDropped.Load() {
+		if waitErr == nil || (errors.As(waitErr, &exitErr) && !ls.transportDropped.Load()) {
 			ls.cleanExit.Store(true)
 		}
+		// Release transport resources promptly, then drain buffered output
+		// before signaling EOF to the terminal and finishing the recording.
+		ls.closeTransport()
+		pumpWG.Wait()
 		_ = ls.Close()
 	}()
-	go func() {
-		_ = client.Wait()
-		if !ls.cleanExit.Load() {
-			ls.transportDropped.Store(true)
-		}
-		ls.closeTransport()
-	}()
-	ls.startKeepAlive(time.Duration(cfg.Host.KeepAliveSeconds)*time.Second, cfg.OnStatus)
 
 	return ls, nil
+}
+
+type ptyShell struct {
+	session      *ssh.Session
+	stdin        io.WriteCloser
+	stdout       io.Reader
+	stderr       io.Reader
+	cleanupAgent func()
+}
+
+func openPTYShell(parent context.Context, client *ssh.Client, host *store.Host, cols, rows int) (*ptyShell, error) {
+	ctx, cancel := context.WithTimeout(parent, sshDialTimeout)
+	defer cancel()
+	shell := &ptyShell{}
+	// SSH channel opens and requests have no context. A pooled client may
+	// outlive the caller, so only transfer ownership to a waiting receiver.
+	ready := make(chan error)
+	go func() {
+		err := shell.start(ctx, client, host, cols, rows)
+		select {
+		case ready <- err:
+		case <-ctx.Done():
+			shell.close()
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case err := <-ready:
+		if ctx.Err() != nil {
+			go shell.close()
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			shell.close()
+			return nil, err
+		}
+		return shell, nil
+	}
+}
+
+func (s *ptyShell) close() {
+	if s.cleanupAgent != nil {
+		s.cleanupAgent()
+	}
+	if s.session != nil {
+		_ = s.session.Close()
+	}
+}
+
+func (s *ptyShell) start(ctx context.Context, client *ssh.Client, host *store.Host, cols, rows int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("创建 SSH 会话失败: %w", err)
+	}
+	s.session = session
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Interrupt outstanding requests without closing other sessions on the jump.
+	stopClose := context.AfterFunc(ctx, func() { _ = session.Close() })
+	defer stopClose()
+	modes := ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.TTY_OP_ISPEED: 14400,
+		ssh.TTY_OP_OSPEED: 14400,
+	}
+	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
+		return fmt.Errorf("申请 PTY 失败: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.stdin, err = session.StdinPipe(); err != nil {
+		return fmt.Errorf("绑定 Stdin 失败: %w", err)
+	}
+	if s.stdout, err = session.StdoutPipe(); err != nil {
+		return fmt.Errorf("绑定 Stdout 失败: %w", err)
+	}
+	if s.stderr, err = session.StderrPipe(); err != nil {
+		return fmt.Errorf("绑定 Stderr 失败: %w", err)
+	}
+	if host.ForwardAgent {
+		s.cleanupAgent, err = attachAgentForwarding(ctx, client, session, host)
+		if err != nil {
+			return err
+		}
+		stopAgent := context.AfterFunc(ctx, s.cleanupAgent)
+		defer stopAgent()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := session.Shell(); err != nil {
+		return fmt.Errorf("启动远程 Shell 失败: %w", err)
+	}
+	return nil
 }
 
 func dialSSHContext(ctx context.Context, stopHandshake context.CancelFunc, addr string, cfg *ssh.ClientConfig, dialFn func(context.Context, string) (net.Conn, error)) (*ssh.Client, error) {
@@ -563,18 +611,27 @@ func (s *LiveSession) IsPTYJump() bool {
 // The recorder exists for the whole session; pausing only stops capture so the
 // recording stays one continuous file.
 func (s *LiveSession) recordingLive() bool {
-	return s != nil && s.recorder != nil && s.recordingActive.Load() && !s.recordingPaused.Load()
+	// Output already buffered in SSH may still be draining after transport close.
+	return s != nil && s.recorder != nil && s.recordingActive.Load() && !s.recorder.paused.Load()
 }
 
 // RecordingAvailable reports whether this session has a recorder that can be
 // paused. PTY bastion sessions become available once auto-login completes.
 func (s *LiveSession) RecordingAvailable() bool {
-	return s != nil && s.recorder != nil && s.recordingActive.Load()
+	if s == nil || s.recorder == nil || !s.recordingActive.Load() {
+		return false
+	}
+	select {
+	case <-s.transportDone:
+		return false
+	default:
+		return true
+	}
 }
 
 // RecordingPaused reports whether output capture is currently paused.
 func (s *LiveSession) RecordingPaused() bool {
-	return s != nil && s.recordingPaused.Load()
+	return s != nil && s.recorder != nil && s.recorder.paused.Load()
 }
 
 // SetRecordingPaused pauses or resumes output capture for this session and
@@ -584,7 +641,11 @@ func (s *LiveSession) SetRecordingPaused(paused bool) bool {
 	if !s.RecordingAvailable() {
 		return false
 	}
-	if s.recordingPaused.Swap(paused) == paused {
+	changed, err := s.recorder.setPaused(paused)
+	if err != nil {
+		return false
+	}
+	if !changed {
 		return true
 	}
 	if s.store != nil && s.host != nil {
@@ -652,6 +713,8 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 
 	select {
 	case <-s.done:
+		return 0, io.ErrClosedPipe
+	case <-s.transportDone:
 		return 0, io.ErrClosedPipe
 	default:
 	}
@@ -736,7 +799,7 @@ func (s *LiveSession) reportBlockedCommand(rule, command string) {
 	}
 	banner := []byte(fmt.Sprintf("\r\n\x1b[1;31m[SSH-Guard 已拦截高危命令]\x1b[0m 规则: %s | 命令: %s\r\n", rule, command))
 	if s.recordingLive() {
-		s.recorder.RecordOutput(banner)
+		s.recorder.recordOutput(castNotice, banner)
 	}
 	_, _ = s.out.Write(banner)
 }
@@ -940,20 +1003,21 @@ func (s *LiveSession) Close() error {
 			s.ptyAutoCancel()
 		}
 		s.detachPTYTappedOutput()
-		s.CancelSFTP()
 		s.closeTransport()
 		if s.out != nil {
 			_ = s.out.Close()
+		}
+		// A shared jump stays connected. Close this channel before taking
+		// writeMu so a writer blocked on the peer's SSH window can exit.
+		if s.session != nil {
+			_ = s.session.Close()
 		}
 		s.writeMu.Lock()
 		s.clearGuardPendingLocked()
 		s.finishSnippetLocked(s.snippet, false)
 		s.writeMu.Unlock()
-		if s.stdin != nil {
+		if s.session == nil && s.stdin != nil {
 			_ = s.stdin.Close()
-		}
-		if s.session != nil {
-			_ = s.session.Close()
 		}
 
 		if s.recorder != nil {
@@ -984,6 +1048,7 @@ func (s *LiveSession) Close() error {
 
 func (s *LiveSession) closeTransport() {
 	s.transportOnce.Do(func() {
+		s.CancelSFTP()
 		close(s.transportDone)
 		s.stopKeepAliveWatchers()
 		active := s.cancelForwards()

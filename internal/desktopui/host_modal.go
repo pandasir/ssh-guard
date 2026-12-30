@@ -300,9 +300,13 @@ func (a *App) saveHostForm() {
 		}
 	}
 
+	writer, err := a.store.NewCredentialWriter(a.vault)
+	if err != nil {
+		f.errMsg = err.Error()
+		return
+	}
 	h := &store.Host{}
 	if f.editingID != 0 {
-		var err error
 		h, err = a.store.GetHost(f.editingID)
 		if err != nil {
 			f.errMsg = "读取原主机配置失败: " + err.Error()
@@ -383,7 +387,7 @@ func (a *App) saveHostForm() {
 	h.KeyboardInteractive = f.keyboardInteractive && (h.AuthType == store.AuthPassword || h.AuthType == store.AuthPrivateKey || h.AuthType == store.AuthAgent)
 
 	if h.ID == 0 {
-		id, err := a.store.CreateHost(h)
+		id, err := writer.CreateHost(h)
 		if err != nil {
 			f.errMsg = "保存主机失败: " + err.Error()
 			return
@@ -391,7 +395,7 @@ func (a *App) saveHostForm() {
 		a.store.AddAuditLog(id, h.Name, "HOST_CREATE", "INFO", "desktop-local",
 			fmt.Sprintf("新增主机 %s@%s:%d (%s)", h.Username, h.Address, h.Port, h.AuthType))
 	} else {
-		if err := a.store.UpdateHost(h); err != nil {
+		if err := writer.UpdateHost(h); err != nil {
 			f.errMsg = "更新主机失败: " + err.Error()
 			return
 		}

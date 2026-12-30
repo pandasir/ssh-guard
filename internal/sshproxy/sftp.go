@@ -26,6 +26,7 @@ type sftpOperation struct {
 	aborted   bool
 	cancel    context.CancelFunc
 	done      chan struct{}
+	failed    chan error // Start the cleanup budget without turning an I/O error into a cancellation.
 	result    error
 	staging   string
 	commit    string
@@ -70,7 +71,7 @@ func (s *LiveSession) withSFTP(ctx context.Context, action func(context.Context,
 func (s *LiveSession) withSFTPRelease(ctx context.Context, action func(context.Context, *sftpAccess) error, release func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	op := &sftpOperation{cancel: cancel, done: make(chan struct{})}
+	op := &sftpOperation{cancel: cancel, done: make(chan struct{}), failed: make(chan error, 1)}
 	s.sftpMu.Lock()
 	if s.sftpClosing {
 		s.sftpMu.Unlock()
@@ -99,10 +100,12 @@ func (s *LiveSession) withSFTPRelease(ctx context.Context, action func(context.C
 		close(op.done)
 	}()
 
+	var failure error
 	select {
 	case <-op.done:
 		return op.result
 	case <-ctx.Done():
+	case failure = <-op.failed:
 	}
 	timer := time.NewTimer(SFTPCleanupBudget)
 	defer timer.Stop()
@@ -113,6 +116,12 @@ func (s *LiveSession) withSFTPRelease(ctx context.Context, action func(context.C
 		op.abort()
 		op.mu.Lock()
 		defer op.mu.Unlock()
+		if failure != nil {
+			if op.staging != "" {
+				return errors.Join(failure, &StagingCleanupError{Path: op.staging, Cause: context.DeadlineExceeded})
+			}
+			return failure
+		}
 		if op.commit != "" {
 			return &UnknownPublicationError{Destination: op.commit, Staging: op.staging, Cause: ctx.Err()}
 		}
@@ -174,7 +183,7 @@ func (s *LiveSession) runSFTP(ctx context.Context, op *sftpOperation, action fun
 	if !accepted {
 		return errors.New("服务器拒绝 SFTP 子系统，请检查服务器的 SFTP 配置")
 	}
-	client := &sftpProtocol{stream: ch}
+	client := &sftpProtocol{stream: ch, op: op}
 	extensions, err := client.handshake()
 	if err != nil {
 		return fmt.Errorf("SFTP 协商失败: %w", err)
@@ -274,7 +283,7 @@ func (s *LiveSession) CreateRemoteDir(ctx context.Context, dir, name string) (st
 	if err != nil {
 		return "", err
 	}
-	err = s.auditSFTP(ctx, "SFTP_MKDIR", target, "", "", nil, func(TransferProgress) error {
+	err = s.auditSFTP(ctx, "SFTP_MKDIR", target, "", "", nil, func(*transferMeter) error {
 		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
 			return access.runMutation(ctx, target, func() error { return access.client.mkdir(target) })
 		})
@@ -303,7 +312,7 @@ func (s *LiveSession) RenameRemoteEntry(ctx context.Context, dir, oldName, newNa
 	if err != nil {
 		return "", err
 	}
-	err = s.auditSFTP(ctx, "SFTP_RENAME", oldPath, newPath, "", nil, func(TransferProgress) error {
+	err = s.auditSFTP(ctx, "SFTP_RENAME", oldPath, newPath, "", nil, func(*transferMeter) error {
 		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
 			if _, statErr := access.client.lstat(newPath); statErr == nil {
 				return fmt.Errorf("目标 %q 已存在，无法覆盖重命名: %w", newName, fs.ErrExist)

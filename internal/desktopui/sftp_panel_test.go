@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -323,7 +325,7 @@ func TestSFTPOverwriteOnlyModalConfirmation(t *testing.T) {
 
 	// Case 1: Existing remote target opens overwrite modal and does NOT start transfer yet.
 	tr := fileTransfer{upload: true, local: "/tmp/dump.sql", remote: "/srv/data/dump.sql"}
-	app.finishPreflightResult(tab, panel, context.Background(), tr, true, nil)
+	app.finishPreflightResult(tab, panel, false, tr, true, nil)
 	if panel.pending == nil || !panel.pendingOpen || !panel.pending.overwrite {
 		t.Fatal("expected overwrite confirmation modal for existing destination")
 	}
@@ -345,7 +347,7 @@ func TestSFTPOverwriteOnlyModalConfirmation(t *testing.T) {
 	trNew := fileTransfer{upload: true, local: "/tmp/new.sql", remote: "/srv/data/new.sql"}
 	live.CancelSFTP()
 	app.uiMu.Lock()
-	app.finishPreflightResult(tab, panel, context.Background(), trNew, false, nil)
+	app.finishPreflightResult(tab, panel, false, trNew, false, nil)
 	gotPending := panel.pending
 	gotPendingOpen := panel.pendingOpen
 	gotTransfer := panel.transfer
@@ -533,34 +535,71 @@ func TestSFTPInitialLoadErrorShowsRetryAndKeyboardNavigates(t *testing.T) {
 	}
 }
 
-func TestSFTPPreflightCancelsContextWhenEpochChanges(t *testing.T) {
-	app := &App{unlocked: true}
-	app.unlockEpoch.Store(1)
-	panel := &remoteFilePanel{live: new(sshproxy.LiveSession)}
-	tab := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", remoteFiles: panel}
-
-	// Download preflight checks LocalTargetExists (no live SSH channel needed),
-	// then finishes and dispatches via runUIEpoch. Even if unlockEpoch advances
-	// before runUIEpoch runs (skipping the callback), the worker goroutine must
-	// still cancel its context unconditionally.
-	app.preflightRemoteTransfer(tab, panel, fileTransfer{
-		upload: false,
-		local:  filepath.Join(t.TempDir(), "nonexistent.bin"),
-		remote: "/tmp/nonexistent.bin",
+func TestSFTPPreflightAfterWorkerCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX server paths")
+	}
+	dir := t.TempDir()
+	remote := filepath.Join(dir, "file")
+	if err := os.WriteFile(remote, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, tab := newEditorTestApp(t, dir)
+	panel := &remoteFilePanel{live: tab.conn.liveSession(), list: sshproxy.RemoteDirectory{Path: dir}}
+	tr := fileTransfer{local: filepath.Join(t.TempDir(), "download"), remote: remote}
+	app.runUI(func() {
+		tab.remoteFiles = panel
+		app.finishTransferPicker(tab, panel, dir, tr, nil)
 	})
-	app.unlockEpoch.Add(1)
+	waitIdle := func() {
+		t.Helper()
+		waitCond(t, 3*time.Second, func() bool {
+			app.uiMu.Lock()
+			defer app.uiMu.Unlock()
+			return !panel.busy
+		}, "SFTP preflight and transfer")
+	}
+	waitIdle()
+	if data, err := os.ReadFile(tr.local); err != nil || string(data) != "content" {
+		t.Fatalf("download after preflight: %q, %v (status %q)", data, err, panel.status)
+	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		// Wait briefly for the download preflight goroutine to exit.
-		time.Sleep(15 * time.Millisecond)
-		if !panel.busy {
-			break
+	tr.upload = true
+	app.runUI(func() { app.finishTransferPicker(tab, panel, dir, tr, nil) })
+	waitIdle()
+	if !panel.pendingOpen || panel.pending == nil || !panel.pending.overwrite || panel.pending.remote != remote {
+		t.Fatalf("missing overwrite confirmation after remote preflight: %+v (%s)", panel.pending, panel.status)
+	}
+}
+
+func TestSFTPPreflightCancelledBeforeUIResult(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "existing")
+	if err := os.WriteFile(local, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		live := new(sshproxy.LiveSession)
+		panel := &remoteFilePanel{live: live}
+		tab := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", conn: &TabConn{live: live}, remoteFiles: panel}
+		app := &App{unlocked: true, tabs: []*SessionTab{tab}}
+		tr := fileTransfer{local: local, remote: "/tmp/file"}
+		app.runUI(func() {
+			app.preflightRemoteTransfer(tab, panel, tr)
+			panel.cancel()
+		})
+		synctest.Wait()
+		if panel.busy || panel.pending != nil || panel.transfer != nil || panel.cancel != nil {
+			t.Fatal("cancelled preflight prompted for overwrite or left a transfer active")
 		}
-	}
-	// Since epoch changed, finishPreflightResult was skipped (panel.busy remains true),
-	// and panel.cancel is safe to invoke idempotently; verify no race or hang.
-	if panel.cancel == nil {
-		t.Fatal("expected preflight cancel func to be recorded")
-	}
+
+		app.runUI(func() {
+			app.preflightRemoteTransfer(tab, panel, tr)
+			app.unlockEpoch.Add(1)
+			panel.status = "new epoch"
+		})
+		synctest.Wait()
+		if panel.status != "new epoch" || panel.pending != nil {
+			t.Fatal("stale preflight updated the panel after a vault lock")
+		}
+	})
 }

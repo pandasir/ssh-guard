@@ -23,12 +23,12 @@ func TestJumpPoolReusesJumpAcrossFiveSessionsAndDrains(t *testing.T) {
 	jump := *target
 	jump.Name, jump.Address = "bastion-2fa", "bastion.example"
 	var err error
-	jump.ID, err = st.CreateHost(&jump)
+	jump.ID, err = testCredentialWriter(t, st, vault).CreateHost(&jump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target.JumpIDs = []int64{jump.ID}
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 	trustFixtureHost(t, st, &jump, jumpServer.hostPubKey)
@@ -138,12 +138,12 @@ func TestJumpPoolEvictsBrokenConnection(t *testing.T) {
 	jump := *target
 	jump.Name, jump.Address = "bastion-drop", "drop.example"
 	var err error
-	jump.ID, err = st.CreateHost(&jump)
+	jump.ID, err = testCredentialWriter(t, st, vault).CreateHost(&jump)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target.JumpIDs = []int64{jump.ID}
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 	trustFixtureHost(t, st, &jump, jumpServer.hostPubKey)
@@ -226,14 +226,14 @@ func TestJumpPoolIsolatesDistinctUpstreamProxies(t *testing.T) {
 	jumpHost := *targetA
 	jumpHost.Name, jumpHost.Address = "bastion-proxy-test", "bastion-proxy.example"
 	var err error
-	jumpHost.ID, err = st.CreateHost(&jumpHost)
+	jumpHost.ID, err = testCredentialWriter(t, st, vault).CreateHost(&jumpHost)
 	if err != nil {
 		t.Fatal(err)
 	}
 	targetA.JumpIDs = []int64{jumpHost.ID}
 	targetA.ProxyKind = store.ProxyHTTP
 	targetA.ProxyAddress = "proxy-a.local:8080"
-	if err := st.UpdateHost(targetA); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(targetA); err != nil {
 		t.Fatal(err)
 	}
 	targetB := *targetA
@@ -241,7 +241,7 @@ func TestJumpPoolIsolatesDistinctUpstreamProxies(t *testing.T) {
 	targetB.Name = "target-b"
 	targetB.ProxyKind = store.ProxyHTTP
 	targetB.ProxyAddress = "proxy-b.local:8080"
-	targetB.ID, err = st.CreateHost(&targetB)
+	targetB.ID, err = testCredentialWriter(t, st, vault).CreateHost(&targetB)
 	if err != nil {
 		t.Fatal(err)
 	}

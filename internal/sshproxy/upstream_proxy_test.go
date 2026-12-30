@@ -19,7 +19,7 @@ func TestUpstreamProxyKeepsSSHHostVerification(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			st, vault, host, _ := newTestStoreVaultHost(t, "fixture", false)
 			host.ProxyKind, host.ProxyAddress, host.Address = kind, "proxy.example:1080", "destination.example"
-			if err := st.UpdateHost(host); err != nil {
+			if err := testCredentialWriter(t, st, vault).UpdateHost(host); err != nil {
 				t.Fatal(err)
 			}
 			server := newMockSSHServer(t, "fixture", "")

@@ -100,11 +100,11 @@ func TestRotateVaultAtomicAndCompatibleWithEarlierBackup(t *testing.T) {
 	private := Host{Name: "inline", Address: "example.net", Port: 22, Username: "user",
 		AuthType: AuthPrivateKey, EncSecretDEK: inline.EncDEK, EncSecretData: inline.EncSecret,
 		EncPassDEK: pass.EncDEK, EncPassData: pass.EncSecret}
-	private.ID, err = s.CreateHost(&private)
+	private.ID, err = testCredentialWriter(t, s, v).CreateHost(&private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSSHKey(SSHKey{Name: "shared", Secret: *inline, Pass: *pass}); err != nil {
+	if err := testCredentialWriter(t, s, v).SaveSSHKey(SSHKey{Name: "shared", Secret: *inline, Pass: *pass}); err != nil {
 		t.Fatal(err)
 	}
 	backup := filepath.Join(t.TempDir(), "before-rotation")
@@ -372,6 +372,102 @@ func TestProtectedWritesRejectKeyRotatedByAnotherStore(t *testing.T) {
 	defer crypto.Zeroize(dek)
 	if err != nil || !bytes.Equal(dek, key) {
 		t.Fatalf("new recording key could not be unwrapped: %v", err)
+	}
+}
+
+func TestCredentialWritesRejectRotatedVaultAndRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.db")
+	primary, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primary.Close()
+	current := setupTestVault(t, primary)
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	meta, err := other.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := crypto.NewVault()
+	defer stale.Lock()
+	if err := stale.Unlock(backupTestMaster, meta); err != nil {
+		t.Fatal(err)
+	}
+	writer := testCredentialWriter(t, other, stale)
+	secret, err := stale.EncryptSecret([]byte("before rotation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := Host{Name: "original", Address: "one.test", Port: 22, Username: "user", AuthType: AuthPassword,
+		EncSecretDEK: secret.EncDEK, EncSecretData: secret.EncSecret}
+	host.ID, err = writer.CreateHost(&host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.SaveSSHKey(SSHKey{Name: "original", Secret: *secret}); err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.RotateVault(t.Context(), current, backupTestMaster, backupTestNext); err != nil {
+		t.Fatal(err)
+	}
+
+	// An edit begun before rotation must not put back the old wrapping.
+	host.Name = "edited"
+	if err := writer.UpdateHost(&host); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale update: %v", err)
+	}
+	// Even a brand new operation in the other instance still uses the old unlock.
+	writer = testCredentialWriter(t, other, stale)
+	secret, err = stale.EncryptSecret([]byte("after rotation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.CreateHost(&Host{Name: "stale", Address: "two.test", Port: 22, Username: "user",
+		AuthType: AuthPassword, EncSecretDEK: secret.EncDEK, EncSecretData: secret.EncSecret}); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale host: %v", err)
+	}
+	for _, id := range []int64{0, 1} {
+		if err := writer.SaveSSHKey(SSHKey{ID: id, Name: "stale", Secret: *secret}); !errors.Is(err, ErrVaultChanged) {
+			t.Fatalf("stale key %d: %v", id, err)
+		}
+	}
+	batch := []ImportHost{
+		{Host: Host{Name: "first", Address: "first.test", Port: 22, Username: "user", AuthType: AuthPending}},
+		{Host: Host{Name: "second", Address: "second.test", Port: 22, Username: "user"}, Key: &SSHKey{Name: "imported", Secret: *secret}},
+	}
+	if err := writer.ImportHosts(t.Context(), batch); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale batch: %v", err)
+	}
+	if hosts, err := primary.ListHosts(); err != nil || len(hosts) != 1 || hosts[0].Name != "original" {
+		t.Fatalf("stale writes changed host inventory, count=%d err=%v", len(hosts), err)
+	}
+	if keys, err := primary.ListSSHKeys(); err != nil || len(keys) != 1 || keys[0].Name != "original" {
+		t.Fatalf("stale writes changed key inventory, count=%d err=%v", len(keys), err)
+	}
+	meta, err = other.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Unlock(backupTestNext, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.UpdateHost(&host); !errors.Is(err, crypto.ErrVaultLocked) {
+		t.Fatalf("old writer survived re-unlock: %v", err)
+	}
+	fresh, err := other.GetHost(host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Notes = "after re-unlock"
+	if err := testCredentialWriter(t, other, stale).UpdateHost(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.ExportVault(t.Context(), stale, backupTestPass, filepath.Join(t.TempDir(), "vault.sshguard")); err != nil {
+		t.Fatalf("backup after rejected writes: %v", err)
 	}
 }
 

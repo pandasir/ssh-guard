@@ -38,7 +38,7 @@ func TestCertificateBackupRestoresPairAndReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := Host{Name: "certificate host", Address: "example.test", Port: 22, Username: "user", AuthType: AuthPrivateKey, SSHKeyID: keyID}
-	host.ID, err = source.CreateHost(&host)
+	host.ID, err = testCredentialWriter(t, source, vault).CreateHost(&host)
 	if err != nil {
 		t.Fatal(err)
 	}

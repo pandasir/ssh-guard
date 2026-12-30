@@ -108,7 +108,7 @@ func TestHardwareSigningDrainedBeforeVaultLockAndExit(t *testing.T) {
 			app.unlockPass, app.unlockConfirm = "hardware-lifecycle-test", "hardware-lifecycle-test"
 			app.submitUnlock()
 			host := store.Host{Name: "hardware", Address: "localhost", Port: 22, Username: "user", AuthType: store.AuthAgent, AgentProvider: store.AgentOpenSSH}
-			host.ID, err = app.store.CreateHost(&host)
+			host.ID, err = testCredentialWriter(t, app).CreateHost(&host)
 			if err != nil {
 				t.Fatal(err)
 			}

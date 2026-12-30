@@ -442,10 +442,15 @@ func localNameSuggestion(name string) string {
 func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fileTransfer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	epoch := a.unlockEpoch.Load()
-	panel.busy, panel.cancel = true, cancel
+	// Only the UI can discard a completed check while its result is queued.
+	cancelled := false
+	panel.busy = true
+	panel.cancel = func() {
+		cancelled = true
+		cancel()
+	}
 	panel.status, panel.failed = "正在检查目标文件…", false
 	go func() {
-		defer cancel()
 		var exists bool
 		var err error
 		if tr.upload {
@@ -453,23 +458,24 @@ func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, t
 		} else {
 			exists, err = sshproxy.LocalTargetExists(tr.local)
 		}
+		cancel()
 		a.runUIEpoch(epoch, func() {
-			a.finishPreflightResult(tab, panel, ctx, tr, exists, err)
+			a.finishPreflightResult(tab, panel, cancelled, tr, exists, err)
 		})
 	}()
 }
 
-func (a *App) finishPreflightResult(tab *SessionTab, panel *remoteFilePanel, ctx context.Context, tr fileTransfer, exists bool, err error) {
+func (a *App) finishPreflightResult(tab *SessionTab, panel *remoteFilePanel, cancelled bool, tr fileTransfer, exists bool, err error) {
 	if !a.hasRemotePanel(tab, panel) {
 		return
 	}
 	panel.busy, panel.cancel = false, nil
-	panel.status, panel.failed = "", err != nil
-	if err != nil {
-		panel.status = err.Error()
+	panel.status, panel.failed = "", false
+	if cancelled || !a.remotePanelConnected(tab, panel) {
 		return
 	}
-	if ctx.Err() != nil || !a.remotePanelConnected(tab, panel) {
+	if err != nil {
+		panel.status, panel.failed = err.Error(), true
 		return
 	}
 	// Only prompt for confirmation when replacing an existing destination.

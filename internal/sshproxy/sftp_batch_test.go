@@ -13,6 +13,7 @@ import (
 	"ssh-guard/internal/store"
 
 	"github.com/pkg/sftp"
+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -270,6 +271,67 @@ func TestSFTPBatchCancellationKeepsCompletedFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(remote, "second")); !os.IsNotExist(err) {
 		t.Fatalf("cancelled batch published the next item: %v", err)
 	}
+}
+
+type cancelDownloadOnRecheck struct {
+	ssh.Channel
+	cancel   context.CancelFunc
+	sentData bool
+}
+
+func (s *cancelDownloadOnRecheck) Write(packet []byte) (int, error) {
+	if len(packet) >= 9 {
+		switch sshfx.PacketType(packet[4]) {
+		case sshfx.PacketTypeData:
+			s.sentData = true
+		case sshfx.PacketTypeAttrs:
+			// The first attribute reply after DATA is part of the final source check.
+			if s.sentData {
+				s.cancel()
+				s.sentData = false
+			}
+		}
+	}
+	return s.Channel.Write(packet)
+}
+
+func TestSFTPBatchDownloadCancelDuringFinalCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX server paths")
+	}
+	remote, local := canonicalTempDir(t), canonicalTempDir(t)
+	target := filepath.Join(local, "file")
+	writeBatchFixture(t, target, "original")
+	writeBatchFixture(t, filepath.Join(remote, "file"), "new")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	live, _ := connectSFTPTest(t, func(ch ssh.Channel) {
+		responder := &cancelDownloadOnRecheck{Channel: ch, cancel: cancel}
+		server, err := sftp.NewServer(responder, sftp.WithServerWorkingDirectory(remote))
+		if err == nil {
+			_ = server.Serve()
+		}
+	}, false)
+	plan, err := live.PlanSFTPBatch(ctx, SFTPBatchSelection{
+		RemoteDir: remote, RemoteNames: []string{"file"}, LocalDestination: local,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := live.RunSFTPBatch(ctx, plan, map[string]bool{target: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("fixture did not cancel during final source verification")
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "original" {
+		t.Fatalf("cancelled download changed original: %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(local); err != nil || len(entries) != 1 {
+		t.Fatalf("cancelled download left staging files: %v, %v", entries, err)
+	}
+	assertBatchState(t, results, "file", BatchCanceled)
 }
 
 func TestSFTPBatchDuplicateDirectoryBlocksDescendantsInPlan(t *testing.T) {

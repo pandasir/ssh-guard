@@ -10,6 +10,27 @@ import (
 
 var ErrVaultChanged = errors.New("保险库密码已更改，请重新解锁后重试")
 
+// CredentialWriter pins the unlock used to prepare host and shared key
+// envelopes. Create it before reading or encrypting any credentials. No
+// database transaction or vault lock is held while preparing the input.
+type CredentialWriter struct {
+	db       *sql.DB
+	vault    *crypto.Vault
+	revision uint64
+}
+
+func (s *Store) NewCredentialWriter(vault *crypto.Vault) (*CredentialWriter, error) {
+	revision, err := vault.Revision()
+	if err != nil {
+		return nil, err
+	}
+	return &CredentialWriter{db: s.db, vault: vault, revision: revision}, nil
+}
+
+func (w *CredentialWriter) commit(ctx context.Context, tx *sql.Tx) error {
+	return commitVaultWrite(ctx, tx, w.vault, w.revision)
+}
+
 // commitVaultWrite must run after the transaction has acquired the SQLite
 // write lock so a different process cannot rotate the key before commit.
 func commitVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revision uint64) error {

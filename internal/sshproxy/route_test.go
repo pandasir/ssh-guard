@@ -33,7 +33,7 @@ func TestTwoJumpSSHShellAndSFTPWithPerHopTrust(t *testing.T) {
 		hop := *target
 		hop.Name, hop.Address = name, addr
 		var err error
-		hop.ID, err = st.CreateHost(&hop)
+		hop.ID, err = testCredentialWriter(t, st, vault).CreateHost(&hop)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,7 @@ func TestTwoJumpSSHShellAndSFTPWithPerHopTrust(t *testing.T) {
 	}
 	first, second := createHop("first", "first.example"), createHop("second", "second.example")
 	target.JumpIDs = []int64{first.ID, second.ID}
-	if err := st.UpdateHost(target); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(target); err != nil {
 		t.Fatal(err)
 	}
 	jump1, jump2 := newMockSSHServer(t, "fixture-password", ""), newMockSSHServer(t, "fixture-password", "")
@@ -199,7 +199,7 @@ func TestTwoJumpSSHShellAndSFTPWithPerHopTrust(t *testing.T) {
 	}
 	started := dialCalls
 	second.JumpIDs = []int64{target.ID}
-	if err := st.UpdateHost(second); err != nil {
+	if err := testCredentialWriter(t, st, vault).UpdateHost(second); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := DialSession(context.Background(), cfg); err == nil || dialCalls != started {

@@ -414,7 +414,11 @@ func TestSFTPCancelDuringCopyPreservesTarget(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err = live.UploadFile(ctx, src, target, true, func(_, _ int64) { cancel() })
+	updates := 0
+	err = live.UploadFile(ctx, src, target, true, func(_, _ int64) {
+		updates++
+		cancel()
+	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
@@ -425,6 +429,12 @@ func TestSFTPCancelDuringCopyPreservesTarget(t *testing.T) {
 	items, err := os.ReadDir(dir)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("temporary file not cleaned: %v %v", items, err)
+	}
+	// All eight WRITEs fit in the first window. The UI stopped at the first
+	// acknowledgement, while the audit must include the remaining replies.
+	logs, err := live.store.ListAuditLogs(1)
+	if err != nil || len(logs) != 1 || logs[0].Result != "cancelled" || logs[0].BytesTransferred != 256*1024 || updates != 1 {
+		t.Fatalf("cancelled upload: %d progress updates, audit=%v, err=%v", updates, logs, err)
 	}
 }
 

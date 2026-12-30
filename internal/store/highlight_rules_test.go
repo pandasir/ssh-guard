@@ -15,9 +15,10 @@ func TestHighlightRulesAndTagBindingsCRUD(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer s.Close()
+	vault := setupTestVault(t, s)
 
 	// Host highlight scheme round-trip
-	id, err := s.CreateHost(&Host{
+	id, err := testCredentialWriter(t, s, vault).CreateHost(&Host{
 		Name:            "prod-web",
 		Address:         "10.0.0.5",
 		Port:            22,
@@ -33,7 +34,7 @@ func TestHighlightRulesAndTagBindingsCRUD(t *testing.T) {
 		t.Fatalf("GetHost highlight_scheme = %q (err=%v), want %q", gotHost.HighlightScheme, err, termhighlight.SchemeLogs)
 	}
 	gotHost.HighlightScheme = termhighlight.SchemeNetwork
-	if err := s.UpdateHost(gotHost); err != nil {
+	if err := testCredentialWriter(t, s, vault).UpdateHost(gotHost); err != nil {
 		t.Fatalf("UpdateHost: %v", err)
 	}
 	hosts, err := s.ListHosts()
@@ -151,7 +152,7 @@ func TestVaultBackupRestoreHighlightState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncryptSecret: %v", err)
 	}
-	if _, err := src.CreateHost(&Host{
+	if _, err := testCredentialWriter(t, src, vault).CreateHost(&Host{
 		Name:            "edge-01",
 		Address:         "10.10.0.1",
 		Port:            22,

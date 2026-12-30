@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"ssh-guard/internal/store"
@@ -70,13 +69,7 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 	var auditErr error
 	cleanupPending := false
 	for index, item := range plan.Items {
-		var copiedCount atomic.Int64
-		update := func(copied, total int64) {
-			copiedCount.Store(copied)
-			if progress != nil {
-				progress(index, len(plan.Items), item, copied, total)
-			}
-		}
+		var meter transferMeter
 		result := SFTPBatchResult{Item: item, State: BatchComplete}
 		auditResult, auditReason := "complete", ""
 		operationStarted := false
@@ -101,8 +94,13 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 			auditResult, auditReason = "skipped", "not_confirmed"
 		default:
 			operationStarted = true
-			update(0, -1)
-			if err := s.applyBatchItem(ctx, plan.Upload, item, update); err != nil {
+			if progress != nil {
+				meter.notify = func(copied, total int64) {
+					progress(index, len(plan.Items), item, copied, total)
+				}
+				meter.notify(0, -1)
+			}
+			if err := s.applyBatchItem(ctx, plan.Upload, item, &meter); err != nil {
 				result.Detail, result.State = err.Error(), classifyBatchFailure(ctx, err)
 				auditResult, auditReason = sftpAuditResult(ctx, err)
 			}
@@ -119,7 +117,7 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 				}
 			}
 		}
-		if err := s.store.FinishSFTPAudit(intents[index].OperationID, auditResult, auditReason, copiedCount.Load(), cleanup); err != nil {
+		if err := s.store.FinishSFTPAudit(intents[index].OperationID, auditResult, auditReason, meter.copied.Load(), cleanup); err != nil {
 			auditErr = errors.Join(auditErr, fmt.Errorf("批量 SFTP 审计结果未保存: %w", err))
 		}
 		if item.Directory && result.State != BatchComplete {
@@ -155,7 +153,7 @@ func classifyBatchFailure(ctx context.Context, err error) BatchItemState {
 	}
 }
 
-func (s *LiveSession) applyBatchItem(ctx context.Context, upload bool, item SFTPBatchItem, progress TransferProgress) error {
+func (s *LiveSession) applyBatchItem(ctx context.Context, upload bool, item SFTPBatchItem, progress *transferMeter) error {
 	root, err := item.localRoot.open()
 	if err != nil {
 		return err

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"ssh-guard/internal/store"
 )
@@ -44,7 +45,29 @@ func sftpAuditResult(ctx context.Context, err error) (string, string) {
 	}
 }
 
-func (s *LiveSession) auditSFTP(ctx context.Context, event, remote, target, mode string, progress TransferProgress, action func(TransferProgress) error) error {
+// Only the operation goroutine sends progress. The audit caller may sample
+// the counter while a cancelled operation is still draining replies.
+type transferMeter struct {
+	copied atomic.Int64
+	notify TransferProgress
+	last   time.Time
+}
+
+func (m *transferMeter) add(ctx context.Context, n int, total int64) {
+	if m == nil {
+		return
+	}
+	current := m.copied.Add(int64(n))
+	if m.notify == nil || ctx.Err() != nil {
+		return
+	}
+	if current == total || time.Since(m.last) >= 100*time.Millisecond {
+		m.last = time.Now()
+		m.notify(current, total)
+	}
+}
+
+func (s *LiveSession) auditSFTP(ctx context.Context, event, remote, target, mode string, progress TransferProgress, action func(*transferMeter) error) error {
 	if s.store == nil || s.host == nil {
 		return errors.New("无法保存 SFTP 审计")
 	}
@@ -52,19 +75,14 @@ func (s *LiveSession) auditSFTP(ctx context.Context, event, remote, target, mode
 	if err := s.store.BeginSFTPAudits(ctx, []store.SFTPAuditIntent{intent}); err != nil {
 		return fmt.Errorf("无法保存 SFTP 审计: %w", err)
 	}
-	var copied atomic.Int64
-	err := action(func(current, total int64) {
-		copied.Store(current)
-		if progress != nil {
-			progress(current, total)
-		}
-	})
+	meter := &transferMeter{notify: progress}
+	err := action(meter)
 	result, reason := sftpAuditResult(ctx, err)
 	var cleanup <-chan struct{}
 	if !errors.Is(err, ErrSFTPBusy) {
 		cleanup = s.activeSFTPCleanup()
 	}
-	if auditErr := s.store.FinishSFTPAudit(intent.OperationID, result, reason, copied.Load(), cleanup); auditErr != nil {
+	if auditErr := s.store.FinishSFTPAudit(intent.OperationID, result, reason, meter.copied.Load(), cleanup); auditErr != nil {
 		return errors.Join(err, fmt.Errorf("SFTP 审计结果未保存: %w", auditErr))
 	}
 	return err

@@ -157,7 +157,12 @@ func (a *App) prepareVaultRotation(ctx context.Context, d *vaultDialog) error {
 		}
 		a.stopReplay()
 		d.prepared = true
-		ready <- nil
+		// Pane closure detaches immediately. Let recordings and pending dials
+		// finish before rotation takes its write lock, keeping Cancel responsive.
+		go func() {
+			a.teardownWG.Wait()
+			ready <- nil
+		}()
 	})
 	select {
 	case <-ctx.Done():

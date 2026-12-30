@@ -38,9 +38,9 @@ func backupTestStore(t *testing.T) *Store {
 	return s
 }
 
-func backupTestSource(t *testing.T) (*Store, *crypto.Vault, Host) {
+func setupTestVault(t *testing.T, s *Store) *crypto.Vault {
 	t.Helper()
-	s, v := backupTestStore(t), crypto.NewVault()
+	v := crypto.NewVault()
 	t.Cleanup(v.Lock)
 	meta, err := v.Setup(backupTestMaster)
 	if err != nil {
@@ -49,13 +49,29 @@ func backupTestSource(t *testing.T) (*Store, *crypto.Vault, Host) {
 	if err := s.SaveVaultMeta(meta); err != nil {
 		t.Fatal(err)
 	}
+	return v
+}
+
+func testCredentialWriter(t *testing.T, s *Store, vault *crypto.Vault) *CredentialWriter {
+	t.Helper()
+	writer, err := s.NewCredentialWriter(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writer
+}
+
+func backupTestSource(t *testing.T) (*Store, *crypto.Vault, Host) {
+	t.Helper()
+	s := backupTestStore(t)
+	v := setupTestVault(t, s)
 	env, err := v.EncryptSecret([]byte("fixture-host-password"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := Host{Name: "private-inventory-label", Address: "private-address.example", Port: 22, Username: "root",
 		AuthType: AuthPassword, EncSecretDEK: env.EncDEK, EncSecretData: env.EncSecret, AgentPipe: "private-machine-pipe"}
-	h.ID, err = s.CreateHost(&h)
+	h.ID, err = testCredentialWriter(t, s, v).CreateHost(&h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +150,7 @@ func TestRestoreVaultPortabilityAndAtomicRejection(t *testing.T) {
 	mustBackupExec(t, s, "INSERT INTO ssh_keys (id, name, enc_secret_dek, enc_secret_data) VALUES (9, 'key', ?, ?)", enc.EncDEK, enc.EncSecret)
 	target := Host{Name: "target", Address: "target.example", Port: 2222, Username: "user", AuthType: AuthPrivateKey,
 		SSHKeyID: 9, GroupID: 7, TagIDs: []int64{8}, JumpIDs: []int64{h.ID}, KeepAliveSeconds: 20}
-	target.ID, err = s.CreateHost(&target)
+	target.ID, err = testCredentialWriter(t, s, v).CreateHost(&target)
 	if err != nil {
 		t.Fatal(err)
 	}

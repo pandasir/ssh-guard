@@ -539,8 +539,8 @@ func encodeProxyCmdArgs(args []string) (string, error) {
 	return string(b), nil
 }
 
-func (s *Store) CreateHost(h *Host) (int64, error) {
-	tx, err := s.db.Begin()
+func (w *CredentialWriter) CreateHost(h *Host) (int64, error) {
+	tx, err := w.db.Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -549,7 +549,7 @@ func (s *Store) CreateHost(h *Host) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := w.commit(context.Background(), tx); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -598,12 +598,12 @@ func insertHost(tx sqlExecutor, h *Host, id int64, createdAt, updatedAt any) (in
 	return res.LastInsertId()
 }
 
-func (s *Store) UpdateHost(h *Host) error {
+func (w *CredentialWriter) UpdateHost(h *Host) error {
 	proxyArgsJSON, err := encodeProxyCmdArgs(h.ProxyCmdArgs)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
+	tx, err := w.db.Begin()
 	if err != nil {
 		return err
 	}
@@ -647,7 +647,7 @@ func (s *Store) UpdateHost(h *Host) error {
 	if err := saveHostRelations(tx, h.ID, h); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return w.commit(context.Background(), tx)
 }
 
 func (s *Store) DeleteHost(id int64) error {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import {
   LOCALES,
@@ -89,7 +89,8 @@ test("replaces every translation hook instead of leaking catalog keys", () => {
   }
 });
 
-test("keeps per-locale copy distinct", () => {  const zh = renderLocalePage(template, "zh");
+test("keeps per-locale copy distinct", () => {
+  const zh = renderLocalePage(template, "zh");
   const en = renderLocalePage(template, "en");
   assert.ok(zh.includes("危险命令"));
   assert.ok(!en.includes("危险命令"));
@@ -107,6 +108,24 @@ test("rewrites relative asset urls for pages one level down", () => {
   assert.ok(en.includes('src="../assets/icon.png"'));
   assert.ok(en.includes('href="https://github.com/pandasir/ssh-guard"'));
   assert.ok(en.includes('href="#security"'));
+});
+
+test("preloads and opens the same localized screenshots the visitor sees", () => {
+  for (const locale of LOCALES) {
+    const page = renderLocalePage(template, locale);
+    const folder = locale === "zh" ? "assets/zh/" : "../assets/en/";
+    const previews = [...page.matchAll(/<a\b[^>]*\bdata-preview\b[^>]*>[\s\S]*?<\/a>/g)];
+    assert.ok(previews.length > 1, locale);
+    const preload = page.match(/<link\s+rel="preload"[^>]*href="([^"]+)"/)[1];
+    assert.ok(previews[0][0].includes('src="' + preload + '"'), locale);
+    for (const [preview] of previews) {
+      const src = preview.match(/<img\b[^>]*\bsrc="([^"]+)"/)[1];
+      assert.ok(src.startsWith(folder), src);
+      assert.ok(preview.includes('href="' + src + '"'), src);
+      const path = src.replace(/^\.\.\//, "");
+      assert.ok(existsSync(new URL("../" + path, import.meta.url)), path);
+    }
+  }
 });
 
 test("writes one sitemap entry per locale with alternates", () => {

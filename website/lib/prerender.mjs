@@ -62,7 +62,11 @@ function rewriteAssetUrls(html, prefix) {
   if (!prefix) return html;
   return html.replace(
     RELATIVE_URL_PATTERN,
-    (_match, head, path) => `${head}${prefix}${path}"`,
+    (_match, head, path) => {
+      // The desktop app ships Chinese and English interfaces.
+      const localizedPath = path.replace(/^assets\/zh\//, "assets/en/");
+      return `${head}${prefix}${localizedPath}"`;
+    },
   );
 }
 

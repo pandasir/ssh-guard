@@ -1,7 +1,5 @@
 (function () {
   var root = document.documentElement;
-  root.classList.add("js");
-
   var htmlLanguages = {
     zh: "zh-CN",
     en: "en",

@@ -6,7 +6,7 @@ The public product homepage for SSH-Guard, available in Chinese, English, Japane
 
 - `index.html`: page structure and the Chinese copy that is also the prerender template.
 - `styles.css`: design tokens, responsive layout, and reduced-motion rules.
-- `boot.js`: marks `<html>` with `.js` and sets `lang`/`data-locale` from the URL before paint, without inline scripts.
+- `boot.js`: sets `lang`/`data-locale` from the URL before paint. `main.js` adds `.js` after binding the interactive controls.
 - `main.js`: locale-aware navigation, platform selection, latest-release lookup, section navigation, and the static command-guard demo.
 - `lib/platform.mjs`: pure platform-detection and primary-action helpers.
 - `lib/release.mjs`: pure GitHub release normalization and asset matching.
@@ -14,7 +14,7 @@ The public product homepage for SSH-Guard, available in Chinese, English, Japane
 - `lib/prerender.mjs`: turns the template into one HTML document per locale, plus the sitemap.
 - `scripts/build-locales.mjs`: writes `dist/` — the directory that gets deployed.
 - `tests/`: Node built-in tests for the pure modules, prerendering, and translation-key coverage.
-- `assets/`: product icon and the seeded desktop workspace screenshot.
+- `assets/`: app icon, desktop previews, local background images and the [Linux icon from Simple Icons](https://cdn.jsdelivr.net/npm/simple-icons@v14/icons/linux.svg). The background combines two Unsplash photographs. [West peak](https://images.unsplash.com/photo-1454496522488-7a8e488e8606) · [East peak](https://images.unsplash.com/photo-1512273222628-4daea6e55abb)
 - `favicon.ico`: root favicon fallback for browsers that request it directly.
 
 The page intentionally has no cookies, external font service, account system, or build framework. Website traffic is measured with Cloudflare Web Analytics, which is cookie-free and reports only aggregate page views and visits. The app itself has no telemetry. If the analytics script fails to load, the page is unaffected.
@@ -109,7 +109,9 @@ Use only seeded, non-sensitive demo data:
 - Host names such as `prod-api-01` and `staging-db-01`
 - Placeholder terminal output, never a real shell history
 
-Capture the unlocked workspace at `1280x820` with a 2x scale so the source image is `2560x1640`. The hero and product-evidence sections both reuse `assets/workspace.*`.
+Capture the hero at `1120x584` with a 2x scale and export it as lossless WebP to `assets/zh/hosts.webp` and `assets/en/hosts.webp`. Keep the gallery images in these same two folders with matching filenames. The English, Japanese and Korean pages use the app's English interface.
+
+The README and social previews use the separate `2560x1640` workspace capture in `assets/workspace.png`.
 
 Recommended refresh flow:
 
@@ -130,7 +132,7 @@ Refresh the app icon with:
 sips -Z 512 resources/icon.png --out website/assets/icon.png
 ```
 
-Keep the PNG dimensions and the `width`/`height` attributes in `index.html` in sync so the hero reserves layout space before the image arrives.
+Keep the hero image dimensions and the `width`/`height` attributes in `index.html` in sync so the page reserves layout space before the image arrives.
 
 ## Deployment
 

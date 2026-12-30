@@ -41,8 +41,6 @@ let cliCopyTimers = new Map();
 const elements = {
   primaryDownloads: document.querySelectorAll("[data-primary-download]"),
   primaryLabels: document.querySelectorAll("[data-primary-label]"),
-  platformNote: document.querySelector("[data-platform-note]"),
-  platformSummary: document.querySelector("[data-platform-summary]"),
   platformBanner: document.querySelector("[data-platform-banner]"),
   platformSelect: document.querySelector("[data-platform-select]"),
   versionLabels: document.querySelectorAll("[data-version], [data-release-version]"),
@@ -152,7 +150,7 @@ function applyLocale(nextLocale) {
   applyPlatformState();
   applyReleaseErrorState();
   renderCliInstallerLabels();
-  resetGuardDemo();
+  finishGuardDemo();
 }
 
 function setLocale(nextLocale) {
@@ -182,17 +180,16 @@ function applyDownloadLinks() {
     const kind = link.dataset.downloadLink;
     const available = latestLinks[kind];
     setHref(link, available || LATEST_RELEASE_PAGE);
-    if (kind.startsWith("linux-")) {
-      link.textContent = t(locale, available ? "download.downloadArchive" : "download.viewRelease");
-    }
+    link.classList.toggle("direct-download", Boolean(available));
+    link.querySelector("use").setAttribute("href", available ? "#download-icon" : "#arrow");
+    const action = available ? link.dataset.downloadAction : "download.viewRelease";
+    link.querySelector("[data-action]").textContent = t(locale, action);
   }
 }
 
 function applyPlatformState() {
   const copy = platformCopy(detectedPlatform, platformOverride, locale, latestLinks);
-  if (elements.platformSummary) elements.platformSummary.textContent = copy.summary;
-  if (elements.platformNote) elements.platformNote.textContent = copy.note;
-  if (elements.platformBanner) elements.platformBanner.textContent = copy.banner;
+  elements.platformBanner.textContent = copy.banner;
 
   const action = primaryActionFor(
     detectedPlatform,
@@ -205,11 +202,17 @@ function applyPlatformState() {
       ? latestLinks[action.kind] || LATEST_RELEASE_PAGE
       : LATEST_RELEASE_PAGE;
 
+  const manualWindows = platformOverride.startsWith("windows-");
+  elements.platformSelect.value = platformOverride;
+  elements.platformSelect.title = copy.summary;
   for (const link of elements.primaryDownloads) {
     setHref(link, primaryHref);
+    link.title = copy.note;
   }
   for (const label of elements.primaryLabels) {
-    label.textContent = action.label;
+    label.textContent = manualWindows
+      ? elements.platformSelect.selectedOptions[0].textContent
+      : action.label;
   }
 
   for (const card of elements.downloadCards) {
@@ -217,9 +220,6 @@ function applyPlatformState() {
   }
   for (const badge of elements.recommendBadges) {
     badge.hidden = badge.dataset.platformChoice !== action.kind;
-  }
-  if (elements.platformSelect) {
-    elements.platformSelect.value = platformOverride;
   }
   syncCliInstallerSelection();
 }
@@ -433,6 +433,7 @@ function resetGuardDemo() {
 
 function finishGuardDemo() {
   if (!elements.guardBanner || !elements.guardStatus) return;
+  elements.guardCommand.textContent = command;
   elements.guardBanner.hidden = false;
   elements.guardStatus.textContent = t(locale, "security.guardStatusBlocked");
   elements.guardScreen?.classList.add("is-blocked");
@@ -446,7 +447,6 @@ function finishGuardDemo() {
 function typeGuardCommand(index = 0) {
   if (!elements.guardCommand) return;
   if (prefersReducedMotion()) {
-    elements.guardCommand.textContent = command;
     finishGuardDemo();
     return;
   }
@@ -470,74 +470,146 @@ function runGuardDemo() {
   typeGuardCommand(0);
 }
 
-function setupRevealAnimations() {
-  const items = [...document.querySelectorAll("[data-reveal]")];
-  if (!items.length) return;
+function setupSectionNavigation() {
+  const header = document.querySelector("[data-header]");
+  const toggle = header.querySelector("[data-nav-toggle]");
+  const nav = header.querySelector(".main-nav");
+  const links = [...nav.querySelectorAll("a")];
+  const sections = links.map((link) => document.querySelector(link.hash));
+  let currentLink;
 
-  if (prefersReducedMotion() || !("IntersectionObserver" in window)) {
-    for (const item of items) item.classList.add("is-visible");
-    return;
+  function updateSection() {
+    header.classList.toggle("is-scrolled", window.scrollY > 10);
+    const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+    const marker = Math.max(header.offsetHeight + 20, window.innerHeight * 0.34);
+    let active = links[0];
+    for (const [index, section] of sections.entries()) {
+      if (atBottom || section.getBoundingClientRect().top <= marker) active = links[index];
+    }
+    if (active === currentLink) return;
+    currentLink?.removeAttribute("aria-current");
+    active.setAttribute("aria-current", "location");
+    currentLink = active;
   }
 
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        entry.target.classList.add("is-visible");
-        observer.unobserve(entry.target);
-      }
-    },
-    { rootMargin: "0px 0px -10% 0px", threshold: 0.08 },
-  );
-  for (const item of items) observer.observe(item);
+  const menuOpen = () => toggle.getAttribute("aria-expanded") === "true";
+  const closeMenu = () => toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    toggle.setAttribute("aria-expanded", String(!menuOpen()));
+  });
+  document.addEventListener("click", (event) => {
+    if (menuOpen() && !toggle.contains(event.target)) closeMenu();
+  });
+  header.addEventListener("focusout", (event) => {
+    if (!header.contains(event.relatedTarget)) closeMenu();
+  });
+  header.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && menuOpen()) {
+      closeMenu();
+      toggle.focus();
+    }
+  });
+  window.matchMedia("(max-width: 930px)").addEventListener("change", closeMenu);
+  window.addEventListener("scroll", updateSection, { passive: true });
+  window.addEventListener("resize", updateSection);
+  updateSection();
+}
 
-  reduceMotionQuery.addEventListener("change", (event) => {
-    if (!event.matches) return;
-    for (const item of items) item.classList.add("is-visible");
-    observer.disconnect();
+function setupShowcases() {
+  const desktop = window.matchMedia("(min-width: 741px)");
+  const demo = elements.guardDemo.closest("details");
+  for (const group of document.querySelectorAll("[data-showcase]")) {
+    const items = [...group.querySelectorAll("details")];
+    function selectItem(selected) {
+      for (const item of items) item.open = item === selected;
+    }
+
+    // Keep one preview in the side column. Inline previews can collapse on mobile.
+    function syncSelection() {
+      if (desktop.matches && !items.some((item) => item.open)) items[0].open = true;
+      for (const item of items) {
+        const summary = item.querySelector("summary");
+        if (desktop.matches && item.open) summary.setAttribute("aria-disabled", "true");
+        else summary.removeAttribute("aria-disabled");
+      }
+    }
+    group.addEventListener("click", (event) => {
+      const summary = event.target.closest("summary");
+      if (!summary) return;
+      event.preventDefault();
+      const selected = summary.parentElement;
+      selectItem(selected.open && !desktop.matches ? null : selected);
+      if (!desktop.matches) {
+        summary.scrollIntoView({ block: "nearest", behavior: "instant" });
+      }
+    });
+    group.addEventListener("toggle", syncSelection, true);
+    desktop.addEventListener("change", syncSelection);
+    syncSelection();
+
+    if (group.contains(demo)) {
+      document.querySelector("[data-show-demo]").addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        selectItem(demo);
+        runGuardDemo();
+      });
+    }
+  }
+}
+
+function setupLightbox() {
+  const dialog = document.querySelector("[data-lightbox]");
+  if (!dialog?.showModal) return;
+  const body = dialog.querySelector(".lightbox-body");
+  const zoom = dialog.querySelector(".lightbox-zoom");
+  for (const preview of document.querySelectorAll("[data-preview]")) {
+    preview.setAttribute("aria-haspopup", "dialog");
+    preview.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const image = preview.querySelector("img").cloneNode();
+      image.loading = "eager";
+      zoom.replaceChildren(image);
+      // WebKit does not always focus links activated with a pointer.
+      preview.focus({ preventScroll: true });
+      dialog.showModal();
+    });
+  }
+  dialog.querySelector(".lightbox-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    zoom.setAttribute("aria-pressed", "false");
+    zoom.replaceChildren();
+  });
+  zoom.addEventListener("click", (event) => {
+    const image = zoom.querySelector("img");
+    const bounds = image.getBoundingClientRect();
+    const x = event.detail ? (event.clientX - bounds.left) / bounds.width : 0.5;
+    const y = event.detail ? (event.clientY - bounds.top) / bounds.height : 0.5;
+    const enlarge = zoom.getAttribute("aria-pressed") !== "true";
+    zoom.setAttribute("aria-pressed", String(enlarge));
+    if (enlarge) {
+      body.scrollLeft = x * image.width - body.clientWidth / 2;
+      body.scrollTop = y * image.height - body.clientHeight / 2;
+    }
   });
 }
 
-function setupSectionNavigation() {
-  if (!("IntersectionObserver" in window)) return;
-  const links = [...document.querySelectorAll(".main-nav a")];
-  const sections = links
-    .map((link) => {
-      const id = link.getAttribute("href")?.slice(1);
-      return id ? document.getElementById(id) : null;
-    })
-    .filter(Boolean);
-  if (!sections.length) return;
-
-  const setCurrent = (id) => {
-    for (const link of links) {
-      if (link.getAttribute("href") === `#${id}`) {
-        link.setAttribute("aria-current", "true");
-      } else {
-        link.removeAttribute("aria-current");
-      }
-    }
-  };
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const visible = entries
-        .filter((entry) => entry.isIntersecting)
-        .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-      if (visible) setCurrent(visible.target.id);
-    },
-    { rootMargin: "-28% 0px -58% 0px", threshold: [0.01, 0.2, 0.5] },
-  );
-  for (const section of sections) observer.observe(section);
-}
-
-function setupFaqEscape() {
+function setupDetails() {
+  const fit = document.getElementById("fit");
+  function openCompatibility() {
+    if (window.location.hash === "#fit") fit.open = true;
+  }
+  openCompatibility();
+  window.addEventListener("hashchange", openCompatibility);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    const openDetail = document.querySelector(".faq-list details[open]");
-    if (!openDetail || !openDetail.contains(document.activeElement)) return;
-    openDetail.open = false;
-    openDetail.querySelector("summary")?.focus();
+    const detail = event.target.closest(".faq-list details[open], .install-notes details[open]");
+    if (!detail) return;
+    detail.open = false;
+    detail.querySelector("summary").focus();
   });
 }
 
@@ -583,9 +655,11 @@ function init() {
   renderCliInstallers();
   bindEvents();
   applyLocale(locale);
-  setupRevealAnimations();
+  setupShowcases();
+  setupLightbox();
   setupSectionNavigation();
-  setupFaqEscape();
+  setupDetails();
+  document.documentElement.classList.add("js");
 
   detectVisitorPlatform();
   loadLatestRelease();

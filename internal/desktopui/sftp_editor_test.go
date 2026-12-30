@@ -71,7 +71,12 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, pane := newEditorTestApp(t, dir)
-	tester := ui.NewTester(app.View, 1280, 820)
+	mounted := true
+	tester := ui.NewTester(func(c *ui.Context) {
+		if mounted {
+			app.View(c)
+		}
+	}, 1280, 820)
 	tester.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -111,9 +116,20 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	}
 	click("关闭编辑器")
 
-	doubleClick("readme.txt")
+	app.runUI(func() { app.handleTerminalOpenLink(pane.id, target) })
+	waitFor("selected readme", func() bool { return panel.selectedName == "readme.txt" && !panel.busy })
+	tester.Key(0, ui.KeySpace)
+	waitFor("preview before editing", func() bool { return panel.preview != nil && panel.preview.content != nil })
+	preview := panel.preview
+	if err := os.WriteFile(target, []byte("modified after preview"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	click("编辑")
 	waitFor("text editor loaded", func() bool { return panel.editor != nil && panel.editor.revision != nil })
 	editor := panel.editor
+	if panel.preview != nil || preview.content.Len() != 0 || editor.content.Len() != len("modified after preview") {
+		t.Fatal("editing failed to retire the preview and re-read the current file")
+	}
 	if !tester.Focused("文件内容") || app.terminalShouldAutoFocus(pane) || !tester.HasText("保存并替换") {
 		t.Fatal("editor focus or save button missing")
 	}
@@ -124,6 +140,24 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	if !tester.HasText("● 未保存") {
 		t.Fatalf("expected dirty indicator after edit: %v", tester.Texts())
 	}
+	for _, size := range [][2]int{{960, 640}, {1280, 820}} {
+		tester.SetSize(size[0], size[1])
+		tester.Frame()
+		if panel.editor != editor || editor.view.Buffer != editor.content || !editor.dirty() || !tester.Focused("文件内容") {
+			t.Fatalf("resize to %v dropped or detached the unsaved editor", size)
+		}
+	}
+	// A modal can keep its overlay identity through a simple resize. Also
+	// exercise a full unmount before making the final edit through the view.
+	mounted = false
+	tester.Frame()
+	mounted = true
+	tester.Frame()
+	if editor.view.Buffer != editor.content || !tester.Focused("文件内容") {
+		t.Fatal("remount detached the visible draft from its save buffer")
+	}
+	editor.view.Buffer.Set("final edit after remount")
+	tester.Frame()
 	// Explicit close when dirty prompts for confirmation instead of silently discarding.
 	click("关闭编辑器")
 	if panel.editor == nil || !tester.HasText("有未保存修改，确认放弃吗？") {
@@ -135,7 +169,7 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	}
 	click("保存并替换")
 	waitFor("editor saved and released", func() bool { return panel.editor == nil && !panel.busy })
-	if data, err := os.ReadFile(target); err != nil || string(data) != "new fixture content" || editor.content.Len() != 0 {
+	if data, err := os.ReadFile(target); err != nil || string(data) != "final edit after remount" || editor.content.Len() != 0 {
 		t.Fatalf("save did not replace the expected file or release the editor: %q %v", data, err)
 	}
 	doubleClick("readme.txt")
@@ -174,7 +208,7 @@ func TestSFTPEditorWorkspaceSaveAndDismiss(t *testing.T) {
 	app.reconnectTab(pane)
 	app.uiMu.Unlock()
 	tester.Frame()
-	if pane.remoteFiles != nil || strings.Contains(strings.Join(tester.Texts(), " "), "new fixture content") {
+	if pane.remoteFiles != nil || strings.Contains(strings.Join(tester.Texts(), " "), "final edit after remount") {
 		t.Fatal("reconnect retained an editor or its content")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,7 +284,7 @@ func TestUnlockSetupFlowSecretClearingAndLock(t *testing.T) {
 	if app.unlockPass != "" || app.unlockConfirm != "" {
 		t.Fatalf("expected password fields cleared after setup")
 	}
-	if !tt.HasText("选择主机或打开本地终端") {
+	if !tt.HasText("添加主机") || !tt.HasText("导入 OpenSSH 配置") {
 		t.Fatalf("expected workspace empty state, got %q", tt.Texts())
 	}
 
@@ -308,6 +309,17 @@ func TestUnlockSetupFlowSecretClearingAndLock(t *testing.T) {
 	if !app.unlocked || !app.vault.IsUnlocked() {
 		t.Fatalf("expected unlock to succeed, err=%q", app.unlockErr)
 	}
+}
+
+func openLocalFromToolbar(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("新建"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建本地终端"); err != nil {
+		t.Fatalf("new local terminal from %v: %v", tt.Menu(), err)
+	}
+	tt.Frame()
 }
 
 func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
@@ -336,8 +348,8 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if !tt.HasText(">_ 打开本地终端") {
-		t.Fatalf("expected empty-workspace local terminal action, got %q", tt.Texts())
+	if !tt.HasText("新建") || !tt.HasText("添加主机") {
+		t.Fatalf("expected new-session menu and empty inventory, got %q", tt.Texts())
 	}
 
 	auditsBefore, err := app.store.ListAuditLogs(500)
@@ -349,10 +361,7 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 		t.Fatalf("ListRecordings before: %v", err)
 	}
 
-	if err := tt.Click(">_ 打开本地终端"); err != nil {
-		t.Fatalf("click empty-workspace local terminal action: %v", err)
-	}
-	tt.Frame()
+	openLocalFromToolbar(t, tt)
 	if len(app.tabs) != 1 {
 		t.Fatalf("expected one local tab, got %d", len(app.tabs))
 	}
@@ -363,8 +372,8 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 	if tab.displayName() != "本地终端" || tab.status != "connected" || tab.localGen != 1 || tab.statusText != "已就绪" {
 		t.Fatalf("unexpected local tab state: name=%q status=%q statusText=%q gen=%d", tab.displayName(), tab.status, tab.statusText, tab.localGen)
 	}
-	if !tt.HasText("+ 终端") {
-		t.Fatalf("expected tab-bar + 终端 action, got %q", tt.Texts())
+	if !tt.HasText("切换会话 本地终端") || !tt.HasText("新建") {
+		t.Fatalf("expected active local session and new-session action, got %q", tt.Texts())
 	}
 	if dialCalls.Load() != 0 {
 		t.Fatalf("local terminal triggered %d SSH dial(s)", dialCalls.Load())
@@ -433,15 +442,9 @@ func TestLocalTerminalTabCreationLifecycleAndVaultLock(t *testing.T) {
 		t.Fatal("restarted local terminal did not close previous shell")
 	}
 
-	// Open second and third local tabs via the tab bar + 终端 button; closing #1 keeps #2 and #3 stable.
-	if err := tt.Click("+ 终端"); err != nil {
-		t.Fatalf("click tab bar + 终端: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("+ 终端"); err != nil {
-		t.Fatalf("click tab bar + 终端 second time: %v", err)
-	}
-	tt.Frame()
+	// Closing the first local session keeps the other two numbers stable.
+	openLocalFromToolbar(t, tt)
+	openLocalFromToolbar(t, tt)
 	if len(app.tabs) != 3 {
 		t.Fatalf("expected three local tabs, got %d", len(app.tabs))
 	}
@@ -537,10 +540,10 @@ func TestLocalTabLabelsControlsAndHostIsolation(t *testing.T) {
 	app.activeTab = 0
 	app.nextTabSeq = 3
 
-	if got := local1.stripLabel(1); got != "本地终端" {
+	if got := app.sessionName(local1); got != "本地终端" {
 		t.Fatalf("first local label = %q", got)
 	}
-	if got := local2.stripLabel(2); got != "本地终端 #2" {
+	if got := app.sessionName(local2); got != "本地终端 #2" {
 		t.Fatalf("second local label = %q", got)
 	}
 	if app.openTabCountForHost(0) != 0 || app.openTabCountForHost(7) != 1 {
@@ -561,19 +564,23 @@ func TestLocalTabLabelsControlsAndHostIsolation(t *testing.T) {
 	if !tt.HasText("本地终端 #2") {
 		t.Fatalf("expected local tab sequence label, got %q", tt.Texts())
 	}
-	if !tt.HasText("关闭终端") || tt.HasText("断开连接") || tt.HasText("重连") {
-		t.Fatalf("unexpected local workspace controls: %q", tt.Texts())
+	if err := tt.Click("会话操作"); err != nil {
+		t.Fatal(err)
 	}
-	if !tt.HasText(">_ 打开本地终端") {
-		t.Fatalf("expected empty-workspace local action, got %q", tt.Texts())
+	if !slices.Contains(tt.Menu(), "关闭终端") || slices.Contains(tt.Menu(), "断开连接") || tt.HasText("重连") {
+		t.Fatalf("unexpected local controls: %q", tt.Menu())
 	}
+	tt.CloseMenu()
 
 	app.activeTab = 2
 	sshTab.status = "idle"
 	sshTab.statusText = "会话已断开 · prod"
 	tt.Frame()
-	if !tt.HasText("重连") || !tt.HasText("断开连接") {
-		t.Fatalf("expected SSH reconnect/disconnect controls, got %q", tt.Texts())
+	if err := tt.Click("会话操作"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("重连") || !slices.Contains(tt.Menu(), "断开连接") {
+		t.Fatalf("expected SSH reconnect/disconnect controls, got %q, menu=%v", tt.Texts(), tt.Menu())
 	}
 }
 
@@ -600,14 +607,8 @@ func TestLocalAndSSHTabsCoexistAcrossResizeAndVaultLock(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if err := tt.Click(">_ 打开本地终端"); err != nil {
-		t.Fatalf("open first local terminal: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("+ 终端"); err != nil {
-		t.Fatalf("open second local terminal via tab bar: %v", err)
-	}
-	tt.Frame()
+	openLocalFromToolbar(t, tt)
+	openLocalFromToolbar(t, tt)
 	if len(app.tabs) != 2 {
 		t.Fatalf("expected two local tabs, got %d", len(app.tabs))
 	}
@@ -1457,7 +1458,7 @@ func TestSidebarToggle(t *testing.T) {
 	app.submitUnlock()
 
 	tt := ui.NewTester(app.View, 1280, 820)
-	if !tt.HasText("+ 主机") {
+	if _, ok := tt.Find("侧边栏"); !ok {
 		t.Fatalf("expected sidebar to be visible by default, got %q", tt.Texts())
 	}
 
@@ -1466,7 +1467,7 @@ func TestSidebarToggle(t *testing.T) {
 	if !app.sidebarHidden {
 		t.Fatal("expected sidebarHidden=true after first toggle")
 	}
-	if tt.HasText("+ 主机") {
+	if _, ok := tt.Find("侧边栏"); ok {
 		t.Fatalf("expected sidebar controls hidden when collapsed, got %q", tt.Texts())
 	}
 
@@ -1475,7 +1476,7 @@ func TestSidebarToggle(t *testing.T) {
 	if app.sidebarHidden {
 		t.Fatal("expected sidebarHidden=false after second toggle")
 	}
-	if !tt.HasText("+ 主机") {
+	if _, ok := tt.Find("侧边栏"); !ok {
 		t.Fatalf("expected sidebar controls restored after second toggle, got %q", tt.Texts())
 	}
 }
@@ -1801,13 +1802,21 @@ func TestUIPrefsPersistenceAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
 	}
-	if app.terminalFontSize() != DefaultTerminalFontSize || app.sidebarHidden {
+	if app.terminalFontSize() != DefaultTerminalFontSize || app.sidebarHidden || app.sidebarWidth != 212 {
 		t.Fatalf("expected default prefs on missing file, got font=%v sidebarHidden=%v", app.terminalFontSize(), app.sidebarHidden)
 	}
 	app.unlockPass = "MasterPass!2026"
 	app.unlockConfirm = "MasterPass!2026"
 	app.submitUnlock()
 	app.zoomTerminalFont(4) // 18pt
+	tester := ui.NewTester(app.View, 1280, 820)
+	tester.Press(212, 300)
+	tester.Move(256, 300)
+	tester.Release(256, 300)
+	tester.Frame()
+	if app.sidebarWidth != 256 {
+		t.Fatalf("drag did not resize the sidebar: %v", app.sidebarWidth)
+	}
 	app.toggleSidebar()
 	app.Shutdown()
 
@@ -1816,8 +1825,26 @@ func TestUIPrefsPersistenceAndFallback(t *testing.T) {
 		t.Fatalf("NewApp reload: %v", err)
 	}
 	defer app2.Shutdown()
-	if app2.terminalFontSize() != 18 || !app2.sidebarHidden {
+	if app2.terminalFontSize() != 18 || !app2.sidebarHidden || app2.sidebarWidth != 256 {
 		t.Fatalf("expected persisted prefs (18, true), got (%v, %v)", app2.terminalFontSize(), app2.sidebarHidden)
+	}
+
+	for _, legacy := range []string{
+		`{"term_font_size":16,"sidebar_hidden":true}`,
+		`{"term_font_size":16,"sidebar_hidden":true,"sidebar_width":999}`,
+	} {
+		if err := os.WriteFile(app2.uiPrefsPath(), []byte(legacy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app2.loadUIPrefs()
+		if app2.sidebarWidth != 212 || !app2.sidebarHidden || app2.termFontSize != 16 {
+			t.Fatalf("unexpected preferences after loading %s", legacy)
+		}
+	}
+	app2.sidebarOverlay, app2.fileFocus = true, true
+	app2.LockVault("")
+	if app2.sidebarOverlay || app2.fileFocus || !app2.sidebarHidden {
+		t.Fatal("locking mixed temporary and persisted layout preferences")
 	}
 
 	// Corrupted JSON falls back safely to defaults.

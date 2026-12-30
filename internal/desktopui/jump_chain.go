@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -33,20 +34,20 @@ func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 	if len(choices) == 0 && len(form.jumpIDs) == 0 {
 		return
 	}
-	ui.Field(c, "跳板机（按连接顺序）", func() {
+	ui.Field(c, a.tr("跳板机（按连接顺序）", "Jump Hosts in Connection Order"), func() {
 		ui.Column(c).Gap(5).Children(func() {
 			swapA, swapB, removeIdx := -1, -1, -1
 			for i, id := range form.jumpIDs {
 				idx := i
 				ui.Row(c.Key(id)).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, names[id]).Grow(1).SingleLine()
-					if applyDisabledButton(subtleButton(c, "上移", 3, 8), idx == 0).Clicked() {
+					ui.Text(c, names[id]).Grow(1).Shrink(1).SingleLine().TruncateMiddle().Tooltip(names[id])
+					if applyDisabledButton(subtleButton(c, a.tr("上移", "Up"), 3, 8), idx == 0).Clicked() {
 						swapA, swapB = idx, idx-1
 					}
-					if applyDisabledButton(subtleButton(c, "下移", 3, 8), idx == len(form.jumpIDs)-1).Clicked() {
+					if applyDisabledButton(subtleButton(c, a.tr("下移", "Down"), 3, 8), idx == len(form.jumpIDs)-1).Clicked() {
 						swapA, swapB = idx, idx+1
 					}
-					if subtleButton(c, "移除", 3, 8).Clicked() {
+					if subtleButton(c, a.tr("移除", "Remove"), 3, 8).Clicked() {
 						removeIdx = idx
 					}
 				})
@@ -60,7 +61,7 @@ func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				if len(choices) > 0 {
 					ui.Box(c).Grow(1).Children(func() {
-						if labelPicker(c.Key("host-add-jump"), &form.addJumpID, []store.HostLabel{{Name: "添加已保存的跳板"}}, choices) && form.addJumpID != 0 {
+						if labelPicker(c.Key("host-add-jump"), &form.addJumpID, []store.HostLabel{{Name: a.tr("添加已保存的跳板", "Add a Saved Jump Host")}}, choices) && form.addJumpID != 0 {
 							form.jumpIDs = append(form.jumpIDs, form.addJumpID)
 							form.addJumpID = 0
 							form.confirmDirect = false
@@ -68,7 +69,7 @@ func (a *App) renderJumpChain(c *ui.Context, form *hostFormState) {
 					})
 				}
 				if len(form.jumpIDs) > 0 {
-					if subtleButton(c.Key("btn-diag-route"), "测试跳板链路", 4, 10).Clicked() {
+					if subtleButton(c.Key("btn-diag-route"), a.tr("测试跳板链路", "Test Route"), 4, 10).Clicked() {
 						a.startRouteDiagnostics(form)
 					}
 				}
@@ -85,13 +86,13 @@ func (a *App) buildDiagCandidateHost(f *hostFormState) (*store.Host, error) {
 		name = addr
 	}
 	if addr == "" || user == "" {
-		return nil, fmt.Errorf("请先在「连接与认证」中填写主机地址和用户名")
+		return nil, errors.New(a.tr("请先在「连接与认证」中填写主机地址和用户名", "Enter a host and username under Connection & Auth first."))
 	}
 	port := 22
 	if raw := strings.TrimSpace(f.port); raw != "" {
 		p, err := strconv.Atoi(raw)
 		if err != nil || p <= 0 || p > 65535 {
-			return nil, fmt.Errorf("端口必须为 1 到 65535 之间的整数")
+			return nil, errors.New(a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535"))
 		}
 		port = p
 	}
@@ -136,7 +137,7 @@ func (a *App) startRouteDiagnostics(f *hostFormState) {
 		running: true,
 		cancel:  cancel,
 		result: sshproxy.RouteDiagResult{
-			Summary: "正在逐跳检测 DNS / TCP / SSH 握手 / TOFU / direct-tcpip 转发能力...",
+			Summary: a.tr("正在逐跳检测 DNS / TCP / SSH 握手 / TOFU / direct-tcpip 转发能力...", "Checking DNS, TCP, SSH, host keys and forwarding for each hop…"),
 		},
 	}
 	a.routeDiag = state
@@ -181,14 +182,19 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 560)
 		panel.MaxHeight(560)
 
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "逐跳链路诊断").FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 3, 9).Clicked() {
-				a.cancelRouteDiagnostics()
+		a.modalHeader(c, a.tr("逐跳链路诊断", "Route Diagnostics"), a.cancelRouteDiagnostics)
+		summary := st.result.Summary
+		if a.isEnglish() {
+			switch {
+			case st.running:
+				summary = "Checking route…"
+			case st.result.Err != nil:
+				summary = "Route test failed: " + st.result.Err.Error()
+			default:
+				summary = fmt.Sprintf("Route verified (%d hops)", len(st.result.Hops))
 			}
-		})
-
-		ui.Text(c, st.result.Summary).FontSize(12).TextColor(colTextSecondary)
+		}
+		ui.Text(c, summary).FontSize(12).TextColor(colTextSecondary)
 
 		ui.Scroll(c.Key("route-diag-scroll")).Shrink(1).Gap(8).Children(func() {
 			for _, hop := range st.result.Hops {
@@ -197,9 +203,9 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 					border = colDangerBorder
 				}
 				ui.Column(c.Key(hop.HopIndex)).Padding(10).Radius(8).Background(colCardBg).Border(1, border).Gap(4).Children(func() {
-					ui.Text(c, fmt.Sprintf("第 %d 跳 · %s (%s)", hop.HopIndex+1, hop.HostName, hop.Endpoint)).
+					ui.Text(c, a.trf("第 %d 跳 · %s (%s)", "Hop %d · %s (%s)", hop.HopIndex+1, hop.HostName, hop.Endpoint)).
 						FontSize(12).Bold().TextColor(colTextPrimary)
-					ui.Text(c, fmt.Sprintf("DNS: %s  |  TCP: %s  |  握手: %s  |  TOFU: %s  |  转发: %s",
+					ui.Text(c, a.trf("DNS: %s  |  TCP: %s  |  握手: %s  |  TOFU: %s  |  转发: %s", "DNS: %s  |  TCP: %s  |  SSH: %s  |  TOFU: %s  |  Forwarding: %s",
 						hop.DNSStatus, hop.TCPStatus, hop.HandshakeStatus, hop.TOFUStatus, hop.ForwardStatus)).
 						FontSize(11).TextColor(colTextMuted)
 					if hop.Error != "" {
@@ -212,25 +218,25 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 		if st.result.TCPForwardingDenied {
 			ui.Box(c).Padding(10).Radius(8).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
 				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, fmt.Sprintf("检测到跳板机「%s」禁用了 TCP 转发（administratively prohibited）。", st.result.DeniedHopName)).
+					ui.Text(c, a.trf("检测到跳板机「%s」禁用了 TCP 转发（administratively prohibited）。", "Jump host %s disabled TCP forwarding (administratively prohibited).", st.result.DeniedHopName)).
 						FontSize(12).TextColor(colWarn)
-					if glowPrimaryButton(c.Key("btn-switch-pty-jump"), "一键切换至交互式 PTY 跳板模式", 5, 12).Clicked() {
+					if glowPrimaryButton(c.Key("btn-switch-pty-jump"), a.tr("一键切换至交互式 PTY 跳板模式", "Switch to Interactive PTY Jump"), 5, 12).Clicked() {
 						a.hostModal.routeMode = store.RoutePTYJump
 						if strings.TrimSpace(a.hostModal.ptyStepsJSON) == "" {
 							a.hostModal.applyPTYTemplate(sshproxy.PTYTemplateJumpServerDirect)
 						}
 						a.hostModal.activeTab = 1
 						a.cancelRouteDiagnostics()
-						a.pushToast("已切换至交互式 PTY 跳板模式", "请确认模板或 Expect/Send 步骤后保存", "info")
+						a.pushToast(a.tr("已切换至交互式 PTY 跳板模式", "Switched to Interactive PTY Jump"), a.tr("请确认模板或 Expect/Send 步骤后保存", "Review the template or Expect/Send steps before saving."), "info")
 					}
 				})
 			})
 		}
 
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			closeLabel := "关闭"
+			closeLabel := a.tr("关闭", "Close")
 			if st.running {
-				closeLabel = "取消诊断"
+				closeLabel = a.tr("取消诊断", "Cancel Test")
 			}
 			if subtleButton(c, closeLabel, 6, 14).Clicked() {
 				a.cancelRouteDiagnostics()

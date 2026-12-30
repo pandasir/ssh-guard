@@ -122,7 +122,7 @@ Common commands:
 - **Windows**: `%AppData%\SSH-Guard`
 - **Linux**: `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`
 
-You can open it from **Data Directory** at the bottom of the sidebar, or customize it via environment variables:
+To open this folder, choose **More** → **Data Directory** at the bottom of the sidebar. You can also customize the path using the following environment variables.
 
 | Variable | Description |
 | :--- | :--- |

@@ -372,4 +372,16 @@ func TestBackgroundCommandNotify(t *testing.T) {
 	if tab2.notifyState != "info" {
 		t.Fatalf("expected info notifyState on bell, got %q", tab2.notifyState)
 	}
+	// A zoomed sibling is a background target even within the active group.
+	tab2.workspace = tab1.workspace
+	tab1.workspace.root = &terminalPaneLayout{first: tab1.workspace.root, second: &terminalPaneLayout{pane: tab2}}
+	app.toggleWorkspacePaneZoom()
+	app.handleCommandCompletion(tab2, sshproxy.CommandCompletion{Duration: 15 * time.Second})
+	if tab2.notifyState != "ok" || tab1.notifyState != "" {
+		t.Fatal("completion should belong to the hidden sibling")
+	}
+	app.focusTerminalPane(tab2)
+	if tab2.notifyState != "" || tab1.workspace.zoomed != tab2 {
+		t.Fatal("zoom did not follow completion focus")
+	}
 }

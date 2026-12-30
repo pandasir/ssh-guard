@@ -12,10 +12,13 @@ import (
 const maxPaletteResults = 50
 
 type commandPaletteState struct {
-	open       bool
-	query      string
-	selected   int
-	focusInput bool
+	open           bool
+	query          string
+	selectedID     string
+	focusInput     bool
+	source         *SessionTab
+	fromHostSearch bool
+	fromFiles      *remoteFilePanel
 }
 
 type paletteItem struct {
@@ -25,25 +28,38 @@ type paletteItem struct {
 	subtitle string
 	shortcut string
 	keywords string
+	hostID   int64
+	pane     *SessionTab
 	run      func()
 }
 
+func (a *App) canOpenPalette() bool {
+	return a.unlocked && !a.hasBlockingDialog(a.activeSessionTab())
+}
+
 func (a *App) openCommandPalette() {
-	if !a.unlocked || a.hasSecurityPromptOpen(a.activeSessionTab()) {
+	if !a.canOpenPalette() || a.commandPalette != nil {
 		return
 	}
 	a.touchActivity()
-	a.closeSiblingModals()
-	a.commandPalette = &commandPaletteState{
-		open:       true,
-		focusInput: true,
+	active := a.activeSessionTab()
+	p := &commandPaletteState{
+		open:           true,
+		focusInput:     true,
+		source:         active,
+		fromHostSearch: a.hostSearchFocused(),
 	}
+	if active != nil && active.remoteFiles.keyboardFocused() {
+		p.fromFiles = active.remoteFiles
+		p.fromFiles.releaseKeyboardFocus()
+	}
+	a.releaseHostSearchFocus()
+	a.closeTerminalFind()
+	a.terminalFocus = nil
+	a.commandPalette = p
 }
 
 func (a *App) toggleCommandPalette() {
-	if !a.unlocked {
-		return
-	}
 	if a.commandPalette != nil {
 		a.closeCommandPalette()
 		return
@@ -52,20 +68,20 @@ func (a *App) toggleCommandPalette() {
 }
 
 func (a *App) closeCommandPalette() {
-	if a.commandPalette == nil {
+	p := a.commandPalette
+	a.commandPalette = nil
+	if p == nil || !a.canOpenPalette() {
 		return
 	}
-	a.commandPalette = nil
-	if active := a.activeSessionTab(); active != nil && active.term != nil && !a.hasOtherBlockingModal(active) {
+	active := a.activeSessionTab()
+	switch {
+	case p.fromHostSearch && a.hostSearchVisible():
+		a.requestHostSearchFocus()
+	case p.fromFiles != nil && active == p.source && active != nil && active.remoteFiles == p.fromFiles:
+		p.fromFiles.requestListFocus()
+	case active != nil && a.terminalShouldAutoFocus(active):
 		a.terminalFocus = active.term
 	}
-}
-
-func (a *App) paletteShortcut(macAccel, otherAccel string) string {
-	if a.isDarwin() {
-		return macAccel
-	}
-	return otherAccel
 }
 
 func (a *App) collectPaletteItems() []paletteItem {
@@ -81,36 +97,33 @@ func (a *App) collectPaletteItems() []paletteItem {
 	}
 
 	// 1. Open sessions / panes
-	for _, t := range a.tabs {
-		if t == nil || t.closing {
+	for _, pane := range a.tabs {
+		if pane == nil || pane.closing {
 			continue
 		}
-		pane := t
-		title := pane.displayName()
-		subtitle := pane.statusText
-		if pane.kind == tabKindSSH {
-			if subtitle == "" {
-				subtitle = formatHostEndpoint(pane.host)
-			}
-			title = pane.promptTarget(title)
+		detail := pane.statusText
+		if pane.kind == tabKindSSH && detail == "" {
+			detail = formatHostEndpoint(pane.host)
 		}
 		items = append(items, paletteItem{
 			id:       fmt.Sprintf("tab:%d", pane.id),
-			category: a.tr("会话", "Session"),
-			title:    title,
-			subtitle: subtitle,
-			keywords: strings.Join([]string{"session", "tab", "pane", "switch", "切换", "会话", pane.host.Address, pane.host.Username}, " "),
-			run: func() {
-				a.focusTerminalPane(pane)
-			},
+			category: a.tr("切换", "Switch"),
+			title:    a.paneLabel(pane),
+			subtitle: detail,
+			keywords: strings.Join([]string{"session", "tab", "pane", "switch", "切换", "会话", pane.host.Name, pane.host.Address, pane.host.Username}, " "),
+			hostID:   pane.host.ID,
+			pane:     pane,
+			run:      func() { a.focusTerminalPane(pane) },
 		})
 	}
 
 	// 2. Saved hosts
-	for _, h := range a.hosts {
-		host := h
-		var kwParts []string
-		kwParts = append(kwParts, "host", "ssh", "connect", "连接", "主机", host.Name, host.Address, host.Username)
+	labels := a.inventoryLabels()
+	for _, host := range a.hosts {
+		if !canConnectHost(&host) {
+			continue
+		}
+		kwParts := []string{"host", "ssh", "connect", "连接", "主机", host.Name, host.Address, host.Username}
 		sub := formatHostEndpoint(host)
 		if g := groupNames[host.GroupID]; g != "" {
 			kwParts = append(kwParts, g)
@@ -123,8 +136,9 @@ func (a *App) collectPaletteItems() []paletteItem {
 		}
 		items = append(items, paletteItem{
 			id:       fmt.Sprintf("host:%d", host.ID),
-			category: a.tr("主机", "Host"),
-			title:    host.Name,
+			category: a.tr("新建连接", "New Connection"),
+			hostID:   host.ID,
+			title:    labels[host.ID],
 			subtitle: sub,
 			keywords: strings.Join(kwParts, " "),
 			run: func() {
@@ -153,7 +167,7 @@ func (a *App) collectPaletteItems() []paletteItem {
 			run:      a.openAddHostModal,
 		},
 	)
-	if len(a.bastionHosts()) > 0 {
+	if len(a.connectableBastions()) > 0 {
 		items = append(items, paletteItem{
 			id:       "action:quick_jump",
 			category: actionCat,
@@ -322,7 +336,7 @@ func (a *App) collectPaletteItems() []paletteItem {
 		paletteItem{
 			id:       "action:toggle_sidebar",
 			category: actionCat,
-			title:    a.tr("切换主机侧边栏", "Toggle Host Sidebar"),
+			title:    a.tr("切换侧边栏", "Toggle Sidebar"),
 			shortcut: a.paletteShortcut("⌘B", "Ctrl+Shift+B"),
 			keywords: "sidebar toggle host 侧边栏 显示 隐藏",
 			run:      a.toggleSidebar,
@@ -398,7 +412,7 @@ func scoreField(field, query string) int {
 		return 100
 	}
 	if idx := strings.Index(lower, query); idx >= 0 {
-		if idx > 0 && unicode.IsPunct(rune(lower[idx-1])) || idx > 0 && lower[idx-1] == ' ' {
+		if idx > 0 && (unicode.IsPunct(rune(lower[idx-1])) || lower[idx-1] == ' ') {
 			return 75
 		}
 		return 55
@@ -426,6 +440,7 @@ func filterPaletteItems(items []paletteItem, query string) []paletteItem {
 		return items
 	}
 	var scored []scoredPaletteItem
+	hostScores := make(map[int64]int)
 	for i, it := range items {
 		best := max(
 			scoreField(it.title, q)*2,
@@ -433,8 +448,18 @@ func filterPaletteItems(items []paletteItem, query string) []paletteItem {
 			scoreField(it.keywords, q),
 			scoreField(it.category, q),
 		)
+		if it.hostID != 0 && it.pane == nil {
+			hostScores[it.hostID] = best
+		}
 		if best > 0 {
 			scored = append(scored, scoredPaletteItem{item: it, score: best, order: i})
+		}
+	}
+	// A position suffix or a username prefix can lower a pane's match score.
+	// Keep the existing session ahead of its matching saved host on a tie.
+	for i, match := range scored {
+		if match.item.pane != nil {
+			scored[i].score = max(match.score, hostScores[match.item.hostID])
 		}
 	}
 	sort.SliceStable(scored, func(i, j int) bool {
@@ -452,101 +477,119 @@ func filterPaletteItems(items []paletteItem, query string) []paletteItem {
 }
 
 func (a *App) executePaletteItem(item paletteItem) {
+	p := a.commandPalette
+	if p == nil || !a.canOpenPalette() || item.run == nil {
+		return
+	}
+	if item.pane != nil && (item.pane.closing || a.findSessionTabByID(item.pane.id) != item.pane) {
+		return
+	}
+	if p.source != a.activeSessionTab() && item.pane == nil {
+		a.closeCommandPalette()
+		return
+	}
 	a.commandPalette = nil
 	a.touchActivity()
-	if item.run != nil {
-		item.run()
-	}
-	if active := a.activeSessionTab(); active != nil && active.term != nil && !a.hasOtherBlockingModal(active) {
+	item.run()
+	if active := a.activeSessionTab(); active != nil && a.terminalShouldAutoFocus(active) {
 		a.terminalFocus = active.term
 	}
 }
 
+// Preserve the selected target across live list changes. A missing target
+// requires an explicit selection, even if another item moved into its row.
+func (p *commandPaletteState) selection(items []paletteItem, changed bool) int {
+	if len(items) == 0 {
+		return -1
+	}
+	if changed || p.selectedID == "" {
+		p.selectedID = items[0].id
+		return 0
+	}
+	for i, item := range items {
+		if item.id == p.selectedID {
+			return i
+		}
+	}
+	return -1
+}
+
 func (a *App) renderCommandPalette(c *ui.Context) {
 	p := a.commandPalette
-	if p == nil || !a.unlocked {
+	if p == nil {
 		return
 	}
-	filtered := filterPaletteItems(a.collectPaletteItems(), p.query)
-	if p.selected >= len(filtered) {
-		p.selected = max(0, len(filtered)-1)
+	if !a.canOpenPalette() {
+		a.commandPalette = nil
+		return
 	}
-
-	c.OnWindowShortcut(0, ui.KeyEscape, a.closeCommandPalette)
-	c.OnWindowShortcut(0, ui.KeyDown, func() {
-		if len(filtered) > 0 && p.selected < len(filtered)-1 {
-			p.selected++
-		}
-	})
-	c.OnWindowShortcut(0, ui.KeyUp, func() {
-		if p.selected > 0 {
-			p.selected--
-		}
-	})
-
 	dialog := ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 560)
-
-		prevQuery := p.query
-		input := ui.SearchField(c.Key("command-palette-input"), &p.query).
-			Placeholder(a.tr("搜索主机、会话或操作…", "Search hosts, sessions, or actions...")).
-			Background(colInputBg).Border(1, colBorderStrong).Radius(8)
+		panel.Padding(12).Gap(8)
+		// SearchField consumes Escape to clear the query. The palette closes
+		// in one step, so let the dialog handle Escape for a regular input.
+		hint := a.tr("搜索主机、会话或操作…", "Search hosts, sessions, or actions...")
+		input := ui.TextInput(c.Key("command-palette-input"), &p.query).
+			Label(hint).Placeholder(hint).FillWidth().Height(36).
+			Background(colInputBg).Border(1, colBorderStrong).Radius(6)
 		if p.focusInput {
 			input.Focus()
 			p.focusInput = false
 		}
-		if p.query != prevQuery {
-			p.selected = 0
+		filtered := filterPaletteItems(a.collectPaletteItems(), p.query)
+		selected := p.selection(filtered, input.Changed())
+		previous := selected
+		if len(filtered) > 0 {
+			switch {
+			case input.Shortcut(0, ui.KeyDown):
+				selected = min(selected+1, len(filtered)-1)
+			case input.Shortcut(0, ui.KeyUp):
+				selected = max(0, selected-1)
+			}
+			if selected != previous {
+				p.selectedID = filtered[selected].id
+			}
 		}
-		if input.Submitted() && len(filtered) > 0 && p.selected < len(filtered) {
-			a.executePaletteItem(filtered[p.selected])
+		if input.Submitted() && selected >= 0 {
+			a.executePaletteItem(filtered[selected])
 			return
 		}
 
-		ui.Scroll(c.Key("command-palette-list")).MaxHeight(340).Children(func() {
-			ui.Column(c).Gap(3).FillWidth().Children(func() {
-				if len(filtered) == 0 {
-					ui.Box(c).Padding(24, 0).Center().Children(func() {
-						ui.Text(c, a.tr("未找到匹配项", "No matching commands or hosts")).FontSize(12).TextColor(colTextDim)
-					})
+		ui.Scroll(c.Key("command-palette-list")).MaxHeight(340).Gap(2).Children(func() {
+			if len(filtered) == 0 {
+				ui.Box(c).Padding(24, 0).Center().Children(func() {
+					ui.Text(c, a.tr("未找到匹配项", "No matching commands or hosts")).FontSize(13).TextColor(colTextMuted)
+				})
+				return
+			}
+			for i, item := range filtered {
+				row := ui.ButtonBase(c.Key("cp-"+item.id)).Label(item.category+" "+item.title).AccessSelected(i == selected).
+					FillWidth().Height(34).Padding(0, 10).Radius(6).Cursor(ui.CursorPointer).
+					Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10)
+				if i == selected {
+					row.Background(colSelection)
+					if selected != previous || input.Changed() {
+						row.ScrollIntoView()
+					}
+				} else if row.Hovered() {
+					row.Background(colCardBgHover)
+				}
+				if item.subtitle != "" {
+					row.Tooltip(item.subtitle)
+				}
+				row.Children(func() {
+					ui.Text(c, item.title).FontSize(13).TextColor(colTextPrimary).SingleLine().TruncateMiddle().Shrink(1)
+					if item.shortcut != "" {
+						ui.Text(c, item.shortcut).FontSize(12).TextColor(colTextMuted).SingleLine()
+					} else if item.pane != nil || item.hostID != 0 {
+						ui.Text(c, item.category).FontSize(12).TextColor(colTextSecondary).SingleLine()
+					}
+				})
+				if row.Clicked() {
+					a.executePaletteItem(item)
 					return
 				}
-				for i, item := range filtered {
-					idx := i
-					it := item
-					selected := idx == p.selected
-					row := ui.ButtonBase(c.Key("cp-"+it.id)).Label(it.title).
-						FillWidth().Padding(8, 10).Radius(7).Cursor(ui.CursorPointer)
-					if selected {
-						row.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.48))
-					} else if row.Hovered() {
-						row.Background(colCardBgHover).Border(1, colBorder)
-					} else {
-						row.Background(ui.Transparent).Border(1, ui.Transparent)
-					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).Children(func() {
-								ui.Box(c).Padding(2, 6).Radius(4).Background(colCardBg).Border(1, colBorder).Children(func() {
-									ui.Text(c, it.category).FontSize(10).TextColor(colTextMuted).SingleLine()
-								})
-								ui.Column(c).Gap(1).Shrink(1).Children(func() {
-									ui.Text(c, it.title).FontSize(12).Bold().TextColor(colTextPrimary).SingleLine()
-									if it.subtitle != "" {
-										ui.Text(c, it.subtitle).FontSize(11).TextColor(colTextMuted).SingleLine()
-									}
-								})
-							})
-							if it.shortcut != "" {
-								ui.Text(c, it.shortcut).Font("monospace").FontSize(11).TextColor(colTextDim).SingleLine()
-							}
-						})
-					})
-					if row.Clicked() {
-						a.executePaletteItem(it)
-					}
-				}
-			})
+			}
 		})
 	})
 	if dialog.Dismissed() {

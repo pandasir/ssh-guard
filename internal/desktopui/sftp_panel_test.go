@@ -67,8 +67,8 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 	if tester.HasText("SFTP · prod-web") {
 		t.Fatalf("drawer header duplicated host name: %v", tester.Texts())
 	}
-	if app.sftpSplitPct != defaultSFTPSplitPct {
-		t.Fatalf("sftpSplitPct = %v, want %v", app.sftpSplitPct, defaultSFTPSplitPct)
+	if app.effectiveFileWidth() != defaultFileWidth {
+		t.Fatalf("file width = %v, want %v", app.effectiveFileWidth(), defaultFileWidth)
 	}
 	if !app.terminalShouldAutoFocus(sshTab) {
 		t.Fatal("terminal should auto-focus when no drawer input or modal is active")
@@ -83,6 +83,66 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("example") || tester.HasText("SFTP") || tester.HasText("远程文件") {
 		t.Fatalf("local tab exposed SSH file actions: %v", tester.Texts())
+	}
+	app.activeTab = 0
+	app.appMenu = app.buildAppMenu("darwin")
+	app.platform = "darwin/arm64"
+	view := ui.NewTester(app.View, 1280, 820)
+	check := func(width int, sidebar bool, files float32) {
+		t.Helper()
+		view.SetSize(width, 640)
+		view.Frame()
+		_, shown := view.Find("侧边栏")
+		if shown != sidebar || app.appMenu.ItemByID(menuIDToggleSidebar).IsChecked() != sidebar || app.effectiveFileWidth() != files {
+			t.Fatalf("layout at %d: sidebar=%v, width=%v, expected %v/%v", width, shown, app.effectiveFileWidth(), sidebar, files)
+		}
+		if files > 0 {
+			box, ok := view.Find("SFTP")
+			if !ok || box.X < float32(width)-files || box.X > float32(width)-files+20 {
+				t.Fatalf("drawer at %d: heading at %v, width %v", width, box, files)
+			}
+		}
+	}
+	check(1280, true, 320)
+	check(1172, true, 320)
+	check(1171, false, 320)
+	check(960, false, 320)
+	if app.sidebarHidden {
+		t.Fatal("automatic layout changed saved visibility")
+	}
+	view.Key(ui.Super, ui.KeyB)
+	check(960, true, 320)
+	view.Key(0, ui.KeyEscape)
+	check(960, false, 320)
+	check(1280, true, 320)
+	view.Press(959, 400)
+	view.Move(923, 400)
+	view.Release(923, 400)
+	check(1280, true, 356)
+	if err := view.Click("文件栏布局"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("文件专注"); err != nil {
+		t.Fatal(err)
+	}
+	check(1280, false, 640)
+	check(1920, false, 960)
+	app.toggleFileFocus()
+	check(1280, true, 356)
+	view.Advance(time.Second)
+	view.ClickAt(923, 400)
+	view.ClickAt(923, 400)
+	check(1280, true, 320)
+	app.sidebarWidth = 282
+	check(1220, false, 320)
+	check(1242, true, 320)
+	check(960, false, 320)
+	app.toggleSidebar()
+	app.toggleSidebar()
+	app.activeTab = 1
+	check(1280, false, 0)
+	if !app.sidebarHidden {
+		t.Fatal("manual hide was lost after switching to a local terminal")
 	}
 }
 
@@ -122,6 +182,7 @@ func TestSFTPVaultLockSharesCleanupDeadline(t *testing.T) {
 	}
 
 	result := make(chan error, 2)
+	var confirmations []*sftpTransferTask
 	for i := 0; i < 2; i++ {
 		live, err := sshproxy.DialSession(context.Background(), sshproxy.BridgeConfig{
 			Store: app.store, Vault: app.vault, Host: host, DialConn: server.dial,
@@ -131,9 +192,15 @@ func TestSFTPVaultLockSharesCleanupDeadline(t *testing.T) {
 		}
 		conn := newTabConn(nil)
 		conn.live = live
-		app.tabs = append(app.tabs, &SessionTab{id: i + 1, kind: tabKindSSH, status: "connected", conn: conn})
+		panel := &remoteFilePanel{live: live}
+		pane := &SessionTab{id: i + 1, kind: tabKindSSH, status: "connected", conn: conn, remoteFiles: panel}
+		app.tabs = append(app.tabs, pane)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		confirmations = append(confirmations, panel.beginTransferTask(cancel, true))
+		app.requestDrawerClose(pane, panel)
 		defer live.Close()
-		go func() { _, err := live.ListRemoteFiles(context.Background(), ""); result <- err }()
+		go func() { _, err := live.ListRemoteFiles(ctx, ""); result <- err }()
 	}
 	for i := 0; i < 2; i++ {
 		select {
@@ -149,6 +216,11 @@ func TestSFTPVaultLockSharesCleanupDeadline(t *testing.T) {
 	}
 	if app.unlocked || app.vault.IsUnlocked() || len(app.tabs) != 0 {
 		t.Fatal("vault and SSH tabs were not cleared")
+	}
+	for _, task := range confirmations {
+		if task.confirmClose || !task.cancelled {
+			t.Fatal("lock did not invalidate pending close confirmation")
+		}
 	}
 	for i := 0; i < 2; i++ {
 		select {
@@ -602,4 +674,106 @@ func TestSFTPPreflightCancelledBeforeUIResult(t *testing.T) {
 			t.Fatal("stale preflight updated the panel after a vault lock")
 		}
 	})
+}
+
+func transferPanelFixture() (*App, *SessionTab, *remoteFilePanel) {
+	live := new(sshproxy.LiveSession)
+	p := &remoteFilePanel{live: live, list: sshproxy.RemoteDirectory{Path: "/srv", Entries: []fs.FileInfo{fakeFileInfo{name: "a.txt", mode: 0o600}}}}
+	tab := &SessionTab{id: 1, kind: tabKindSSH, host: store.Host{Name: "app"}, status: "connected", conn: &TabConn{live: live}, remoteFiles: p}
+	a := &App{unlocked: true, tabs: []*SessionTab{tab}}
+	return a, tab, p
+}
+
+func TestSFTPCloseFromEveryEntry(t *testing.T) {
+	for _, source := range []string{"关闭文件抽屉", "关闭文件面板", "菜单", "命令面板"} {
+		t.Run(source, func(t *testing.T) {
+			app, pane, panel := transferPanelFixture()
+			cancelCount := 0
+			task := panel.beginTransferTask(func() { cancelCount++ }, false)
+			panel.transfer = &activeTransfer{fileName: "a.txt", copied: 8, total: 10}
+			panel.requestListFocus()
+			view := ui.NewTester(app.renderWorkspace, 1280, 820)
+			view.Frame()
+			view.Key(0, ui.KeyEscape)
+			view.Frame()
+			if panel.confirmingClose() || pane.remoteFiles != panel || !view.HasText("80%") || cancelCount != 0 {
+				t.Fatal("escape cancelled or discarded progress")
+			}
+			switch source {
+			case "菜单":
+				item := app.buildAppMenu("darwin").ItemByID(menuIDSFTPDrawer)
+				item.Click(item, nil)
+			case "命令面板":
+				app.openCommandPalette()
+				for _, item := range app.collectPaletteItems() {
+					if item.id == "action:sftp" {
+						app.executePaletteItem(item)
+						break
+					}
+				}
+			default:
+				if err := view.Click(source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			view.Frame()
+			if !view.HasText("继续传输") || !panel.blocksWorkspace() || cancelCount != 0 {
+				t.Fatalf("missing transfer confirmation: %v", view.Texts())
+			}
+			view.Key(0, ui.KeyEscape)
+			view.Frame()
+			if panel.confirmingClose() || panel.task != task || cancelCount != 0 || !view.HasText("80%") {
+				t.Fatal("discarded close failed to preserve transfer")
+			}
+			app.toggleRemoteFiles(pane)
+			view.Frame()
+			if err := view.Click("取消并关闭"); err != nil {
+				t.Fatal(err)
+			}
+			app.toggleRemoteFiles(pane)
+			app.answerDrawerClose(pane, panel, task, true)
+			if cancelCount != 1 || pane.remoteFiles != panel || !panel.transfer.cancelling {
+				t.Fatal("dismissal must wait for a single cancellation")
+			}
+			app.finishTransferTask(pane, panel, task, false)
+			if pane.remoteFiles != nil {
+				t.Fatal("cancelled transfer left the drawer open")
+			}
+		})
+	}
+}
+
+func TestSFTPHoldPreflightUntilCloseResolved(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		app, tab, panel := transferPanelFixture()
+		tr := fileTransfer{remote: "/srv/a.txt", local: filepath.Join(t.TempDir(), "a.txt")}
+		if err := os.WriteFile(tr.local, []byte("local"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app.runUI(func() {
+			app.preflightRemoteTransfer(tab, panel, tr)
+			app.toggleRemoteFiles(tab)
+		})
+		waitForDrawer(t, app, "queued preflight", func() bool { return panel.task != nil && panel.task.deferredCheck != nil })
+		if panel.pending != nil || panel.transfer != nil || !panel.busy {
+			t.Fatal("preflight continued while awaiting dismissal")
+		}
+		app.answerDrawerClose(tab, panel, panel.task, cancel)
+		if cancel {
+			if tab.remoteFiles != nil || panel.pending != nil || panel.busy {
+				t.Fatal("cancelled preflight left a pending overwrite")
+			}
+			continue
+		}
+		if panel.pending == nil || !panel.pendingOpen || !panel.pending.overwrite {
+			t.Fatal("resumed preflight bypassed overwrite confirmation")
+		}
+		view := ui.NewTester(app.renderWorkspace, 1280, 820)
+		view.Frame()
+		view.Key(0, ui.KeyEscape)
+		view.Frame()
+		if panel.pending != nil || tab.remoteFiles == nil || panel.transfer != nil {
+			t.Fatal("escape in overwrite confirmation leaked to drawer")
+		}
+	}
 }

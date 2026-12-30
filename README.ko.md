@@ -122,7 +122,7 @@ make dev-desktop
 - **Windows**: `%AppData%\SSH-Guard`
 - **Linux**: `${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`
 
-사이드바 하단의 **데이터 디렉터리**에서 바로 열거나 환경 변수로 경로를 지정할 수 있습니다:
+사이드바 하단의 **더 보기(More)** 메뉴에서 **데이터 디렉터리(Data Directory)**를 선택해 엽니다. 다음 환경 변수로 경로를 지정할 수도 있습니다.
 
 | 환경 변수 | 설명 |
 | :--- | :--- |

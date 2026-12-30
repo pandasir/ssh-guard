@@ -2,6 +2,9 @@ package desktopui
 
 import (
 	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +14,129 @@ import (
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestBatchPreflightEscapeAndClose(t *testing.T) {
+	app, tab, panel := transferPanelFixture()
+	b := &sftpBatchDialog{open: true, upload: true, dir: panel.list.Path}
+	panel.batch = b
+	cancelCount := 0
+	task := panel.beginTransferTask(func() { cancelCount++ }, true)
+	view := ui.NewTester(app.renderWorkspace, 1280, 820)
+	view.Frame()
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if !b.open || !task.confirmClose || cancelCount != 0 || !view.HasText("继续检查") {
+		t.Fatalf("batch dialog bypassed confirmation: %v", view.Texts())
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if !b.open || task.confirmClose || cancelCount != 0 || !panel.busy {
+		t.Fatal("escape in batch dismissal stopped the check")
+	}
+	if err := view.Click("关闭"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	app.finishTransferCheck(tab, panel, task, func() { t.Fatal("cancelled check ran review") })
+	if task.deferredCheck == nil || !panel.busy {
+		t.Fatal("batch preflight was not held")
+	}
+	if err := view.Click("取消并关闭"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if cancelCount != 1 || tab.remoteFiles != nil || task.deferredCheck != nil {
+		t.Fatal("batch cancellation left a live result")
+	}
+}
+
+func TestBatchCloseOnlyCancelsMatchingTask(t *testing.T) {
+	app, tab, panel := transferPanelFixture()
+	old := panel.beginTransferTask(func() { t.Fatal("completed task was cancelled") }, false)
+	app.toggleRemoteFiles(tab)
+	app.finishTransferTask(tab, panel, old, false)
+	if tab.remoteFiles == nil || old.confirmClose {
+		t.Fatal("old close survived transfer completion")
+	}
+	cancelCount := 0
+	next := panel.beginTransferTask(func() { cancelCount++ }, false)
+	panel.batch = &sftpBatchDialog{running: true, plan: &sshproxy.SFTPBatchPlan{Items: []sshproxy.SFTPBatchItem{{Relative: "a.txt"}}}}
+	app.toggleRemoteFiles(tab)
+	app.answerDrawerClose(tab, panel, old, true)
+	if cancelCount != 0 || !next.confirmClose {
+		t.Fatal("late answer cancelled a new task")
+	}
+	view := ui.NewTester(app.renderWorkspace, 1280, 820)
+	view.Frame()
+	if err := view.Click("取消并关闭"); err != nil {
+		t.Fatal(err)
+	}
+	if !panel.batch.cancelling || cancelCount != 1 {
+		t.Fatal("expected a single cancellation of the original batch")
+	}
+	panel.batch.running = false
+	panel.batch.results = []sshproxy.SFTPBatchResult{{State: sshproxy.BatchUnknown, Detail: "check /srv/a.txt", Item: sshproxy.SFTPBatchItem{Target: "/srv/a.txt", Relative: "a.txt"}}}
+	app.finishTransferTask(tab, panel, next, batchNeedsReview(panel.batch.results))
+	if tab.remoteFiles != panel || panel.busy {
+		t.Fatal("unknown result was discarded")
+	}
+	view.Frame()
+	if err := view.Click("批次结果"); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("状态未知") || !view.HasText("check /srv/a.txt") {
+		t.Fatalf("missing details: %v", view.Texts())
+	}
+}
+
+func TestBatchTransferCompletesOnOriginalPane(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX paths")
+	}
+	// macOS places temporary files under /var, a link to /private/var.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, tab := newEditorTestApp(t, dir)
+	panel := &remoteFilePanel{live: tab.conn.liveSession(), list: sshproxy.RemoteDirectory{Path: dir}}
+	b := &sftpBatchDialog{open: true, dir: dir}
+	panel.batch = b
+	app.runUI(func() {
+		tab.remoteFiles = panel
+		app.planSFTPBatch(tab, panel, b, sshproxy.SFTPBatchSelection{RemoteDir: dir, LocalDestination: dest, RemoteNames: []string{"a.txt"}})
+		app.toggleRemoteFiles(tab)
+	})
+	waitForDrawer(t, app, "batch preflight", func() bool { return panel.task != nil && panel.task.deferredCheck != nil })
+	app.runUI(func() {
+		app.answerDrawerClose(tab, panel, panel.task, false)
+		if b.plan == nil || b.err != "" {
+			t.Fatalf("preflight failed: %s", b.err)
+		}
+		app.runSFTPBatch(tab, panel, b)
+		app.addWorkspaceTab(&SessionTab{id: 990, kind: tabKindLocal, title: "local"})
+	})
+	waitForDrawer(t, app, "background batch", func() bool { return !panel.busy })
+	if len(b.results) != 1 || b.results[0].State != sshproxy.BatchComplete || app.activeSessionTab().remoteFiles != nil {
+		t.Fatalf("wrong task result or pane: %v", b.results)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(data) != "fixture" {
+		t.Fatalf("expected download at original destination: %q, %v", data, err)
+	}
+	app.runUI(func() { app.activatePane(tab) })
+	view := ui.NewTester(app.View, 1280, 820)
+	view.Frame()
+	if !view.HasText("批次结果") {
+		t.Fatal("completed transfer not shown on original pane")
+	}
+}
 
 func TestBatchPickerRejectsStaleSelection(t *testing.T) {
 	for _, change := range []string{"tab", "directory", "connection", "lock", "cancel"} {

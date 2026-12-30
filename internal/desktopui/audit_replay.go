@@ -152,7 +152,7 @@ func (a *App) openRecordingsModal() {
 	a.closeSiblingModals()
 	recs, err := a.store.ListRecordings(100)
 	if err != nil {
-		a.pushToast("读取录像列表失败", err.Error(), "error")
+		a.pushToast(a.tr("读取录像列表失败", "Failed to Load Recordings"), err.Error(), "error")
 		return
 	}
 	a.recordings = recs
@@ -166,29 +166,33 @@ func (a *App) startReplay(rec store.Recording) {
 
 	cr, err := sshproxy.OpenRecordingReader(rec, a.vault)
 	if err != nil {
-		a.pushToast("打开录像失败", err.Error(), "error")
+		a.pushToast(a.tr("打开录像失败", "Failed to Open Recording"), err.Error(), "error")
 		return
 	}
 	if err := a.ensureTerminalRuntime(); err != nil {
 		_ = cr.Close()
-		a.pushToast("终端运行库初始化失败", err.Error(), "error")
+		a.pushToast(a.tr("终端运行库初始化失败", "Failed to Initialize Terminal"), err.Error(), "error")
 		return
 	}
 	hdr := cr.Header()
+	theme := a.terminalTheme()
 
 	term, err := terminal.New(terminal.Options{
-		Conn:          newBlockedReplayConn(),
-		ResizeByConn:  true,
-		NoBlink:       true,
-		NoExitMessage: true,
-		Scrollback:    a.scrollbackBytes,
-		ImageLimit:    -1,
-		Font:          terminal.Font{Size: 13},
-		Theme:         terminal.DarkTheme(),
+		Conn:            newBlockedReplayConn(),
+		ResizeByConn:    true,
+		NoBlink:         true,
+		NoExitMessage:   true,
+		Scrollback:      a.scrollbackBytes,
+		ImageLimit:      -1,
+		Font:            a.terminalFont(),
+		Theme:           theme,
+		DarkTheme:       theme,
+		PaddingColor:    terminal.PaddingExtend,
+		MinimumContrast: a.terminalMinimumContrast(),
 	})
 	if err != nil {
 		_ = cr.Close()
-		a.pushToast("初始化回放终端失败", err.Error(), "error")
+		a.pushToast(a.tr("初始化回放终端失败", "Failed to Initialize Replay"), err.Error(), "error")
 		return
 	}
 	term.Resize(hdr.Width, hdr.Height)
@@ -199,15 +203,15 @@ func (a *App) startReplay(rec store.Recording) {
 		recording: rec,
 		recID:     rec.ID,
 		hostName:  rec.HostName,
-		width:    hdr.Width,
-		height:   hdr.Height,
-		reader:   cr,
-		term:     term,
-		cancel:   cancel,
-		done:     done,
-		speed:    2,
-		speedStr: "2x",
-		changed:  make(chan struct{}),
+		width:     hdr.Width,
+		height:    hdr.Height,
+		reader:    cr,
+		term:      term,
+		cancel:    cancel,
+		done:      done,
+		speed:     2,
+		speedStr:  "2x",
+		changed:   make(chan struct{}),
 	}
 	a.replay = rc
 	a.replayOpen = true
@@ -322,13 +326,10 @@ func (a *App) renderAuditModal(c *ui.Context) {
 		styleModalPanel(backdrop, panel, 920)
 		panel.Height(560)
 
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.trf("安全审计日志 (%d 条)", "Audit Logs (%d)", len(a.auditLogs))).FontSize(16).Bold().TextColor(colTextPrimary)
-			if subtleButton(c, "×", 2, 8).Label(a.tr("关闭", "Close")).Tooltip(a.tr("关闭", "Close")).Clicked() {
-				a.auditOpen = false
-				a.auditLogs = nil
-				debug.FreeOSMemory()
-			}
+		a.modalHeader(c, a.trf("安全审计日志 (%d 条)", "Audit Logs (%d)", len(a.auditLogs)), func() {
+			a.auditOpen = false
+			a.auditLogs = nil
+			debug.FreeOSMemory()
 		})
 		ui.Row(c).Gap(7).AlignItems(ui.End).Children(func() {
 			hosts := make([]store.HostLabel, 0, len(a.hosts))
@@ -380,7 +381,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				ui.Text(c, a.tr("暂无审计日志", "No audit logs")).FontSize(13).TextColor(colTextMuted)
 			})
 		} else {
-			a.auditState.RowHeight = 30
+			a.auditState.RowHeight = 34
 			ui.Table(c.Key("audit-table"), &a.auditState, cols, len(a.auditLogs), func(row, col int) {
 				l := a.auditLogs[row]
 				switch col {
@@ -449,12 +450,12 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		{Title: a.tr("主机", "Host"), Width: 135},
 		{Title: a.tr("开始时间", "Started"), Width: 155},
 		{Title: a.tr("大小", "Size"), Width: 85, Align: ui.End},
-		{Title: a.tr("状态", "Status"), Width: 125},
+		{Title: a.tr("状态", "Status"), Width: 148},
 		{Title: a.tr("操作", "Actions"), Width: 165},
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 860)
+		styleModalPanel(backdrop, panel, 892)
 		panel.Height(520)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
@@ -504,7 +505,7 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 					if r.Format == "cast" || r.Format == "" {
 						status = a.tr("明文 · ", "Plain · ") + status
 					}
-					ui.Text(c, status).FontSize(11).SingleLine()
+					ui.Text(c, status).FontSize(12).SingleLine().Tooltip(status)
 				case 5:
 					rec := r
 					ui.Row(c).Gap(5).Children(func() {
@@ -550,7 +551,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 		if rc.hostName != "" {
 			title += " · " + rc.hostName
 		}
-		modalHeader(c, title, a.stopReplay)
+		a.modalHeader(c, title, a.stopReplay)
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			toggleLabel := a.tr("暂停", "Pause")
@@ -581,8 +582,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 
 		current := a.replay
 		if current != nil && current.term != nil {
-			ui.Box(c).Grow(1).FillWidth().Padding(6).Radius(8).
-				Background(colCanvasBg).Border(1, colBorder).Children(func() {
+			ui.Box(c).Grow(1).FillWidth().Border(1, colBorder).Children(func() {
 				terminal.View(c.Key(current), current.term).Fill()
 			})
 		}

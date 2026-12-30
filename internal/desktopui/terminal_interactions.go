@@ -3,6 +3,7 @@ package desktopui
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -11,13 +12,14 @@ import (
 )
 
 type pastePreviewDialog struct {
-	open           bool
-	tabID          int
-	localGen       uint64
-	text           string
-	lineCount      int
-	broadcastCount int
-	preview        string
+	open       bool
+	tabID      int
+	localGen   uint64
+	text       string
+	lineCount  int
+	broadcast  bool
+	recipients []syncRecipient
+	preview    string
 }
 
 func summarizeMultilinePaste(text string) (lineCount int, preview string) {
@@ -76,21 +78,16 @@ func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) b
 		return false
 	}
 	lineCount, preview := summarizeMultilinePaste(text)
-	broadcastCount := 0
-	if tab.workspace != nil && tab.workspace.syncInput.Load() {
-		if n := tab.workspace.root.count(); n >= 2 {
-			broadcastCount = n
-		}
-	}
 	a.touchActivity()
 	a.pastePreview = &pastePreviewDialog{
-		open:           true,
-		tabID:          tabID,
-		localGen:       localGen,
-		text:           text,
-		lineCount:      lineCount,
-		broadcastCount: broadcastCount,
-		preview:        preview,
+		open:       true,
+		tabID:      tabID,
+		localGen:   localGen,
+		text:       text,
+		lineCount:  lineCount,
+		broadcast:  tab.workspace != nil && tab.workspace.syncInput.Load(),
+		recipients: a.syncRecipients(tab),
+		preview:    preview,
 	}
 	return true
 }
@@ -99,6 +96,7 @@ func (a *App) clearPastePreview() {
 	if a.pastePreview != nil {
 		a.pastePreview.text = ""
 		a.pastePreview.preview = ""
+		a.pastePreview.recipients = nil
 		a.pastePreview = nil
 	}
 }
@@ -117,6 +115,7 @@ func (a *App) confirmPastePreview() {
 	text := d.text
 	tabID := d.tabID
 	localGen := d.localGen
+	recipients := d.recipients
 	a.clearPastePreview()
 
 	if !a.unlocked || text == "" {
@@ -124,6 +123,11 @@ func (a *App) confirmPastePreview() {
 	}
 	tab := a.findSessionTabByID(tabID)
 	if tab == nil || tab.closing || tab.localGen != localGen || tab.term == nil || tab != a.activeSessionTab() {
+		return
+	}
+	if d.broadcast != a.isSyncInputActive() || !slices.Equal(recipients, a.syncRecipients(tab)) || (d.broadcast && len(recipients) == 0) {
+		a.pushToast(a.tr("同步目标已变化，请重新粘贴", "Sync targets changed. Paste again."), "", "warning")
+		a.terminalFocus = tab.term
 		return
 	}
 	a.touchActivity()
@@ -156,14 +160,17 @@ func (a *App) renderPastePreviewModal(c *ui.Context) {
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 520)
 		title := a.trf("确认粘贴多行文本（共 %d 行）", "Confirm multi-line paste (%d lines)", d.lineCount)
-		if d.broadcastCount >= 2 {
+		if d.broadcast {
 			title = a.trf(
 				"确认粘贴多行文本（共 %d 行 · 同步至 %d 个窗格）",
 				"Confirm multi-line paste (%d lines · broadcast to %d panes)",
-				d.lineCount, d.broadcastCount,
+				d.lineCount, len(d.recipients),
 			)
 		}
-		modalHeader(c, title, a.cancelPastePreview)
+		a.modalHeader(c, title, a.cancelPastePreview)
+		for _, target := range d.recipients {
+			ui.Text(c, a.paneLabel(target.pane)).FontSize(12).TextColor(colWarn).SingleLine().TruncateMiddle()
+		}
 
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(6).
 			Background(colInputBg).Border(1, colBorderStrong).
@@ -273,7 +280,7 @@ func (a *App) renderOpenURLModal(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 480)
-		modalHeader(c, a.tr("打开外部链接？", "Open External Link?"), a.cancelOpenURLModal)
+		a.modalHeader(c, a.tr("打开外部链接？", "Open External Link?"), a.cancelOpenURLModal)
 
 		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).
 			Background(colInputBg).Border(1, colBorderStrong).

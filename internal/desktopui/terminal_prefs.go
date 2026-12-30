@@ -48,7 +48,7 @@ type termSchemeOption struct {
 }
 
 var terminalColorSchemes = []termSchemeOption{
-	{id: "default", label: "深海暗夜（默认）", labelEn: "Deep Ocean Dark (Default)"},
+	{id: "default", label: "石墨黑（默认）", labelEn: "Graphite (Default)"},
 	{id: "light", label: "经典亮色", labelEn: "Classic Light"},
 	{id: "high-contrast", label: "高对比度暗色", labelEn: "High Contrast Dark", ghosttyName: "GitHub Dark High Contrast"},
 	{id: "solarized-dark", label: "Solarized Dark", labelEn: "Solarized Dark", ghosttyName: "iTerm2 Solarized Dark"},
@@ -69,9 +69,9 @@ var terminalRightClickOptions = []termOptionItem{
 }
 
 var terminalCursorStyleOptions = []termOptionItem{
-	{id: "block", label: "方块（Block）", labelEn: "Block"},
-	{id: "bar", label: "竖线（Bar）", labelEn: "Bar"},
-	{id: "underline", label: "下划线（Underline）", labelEn: "Underline"},
+	{id: "block", label: "方块", labelEn: "Block"},
+	{id: "bar", label: "竖线", labelEn: "Bar"},
+	{id: "underline", label: "下划线", labelEn: "Underline"},
 }
 
 type termScrollbackOption struct {
@@ -81,7 +81,7 @@ type termScrollbackOption struct {
 }
 
 var terminalScrollbackOptions = []termScrollbackOption{
-	{kb: 256, label: "256 KiB（默认 · 低内存）", labelEn: "256 KiB (Default · Low RAM)"},
+	{kb: 256, label: "256 KiB（默认）", labelEn: "256 KiB (Default)"},
 	{kb: 1024, label: "1 MiB（约 2,000 行）", labelEn: "1 MiB (~2,000 lines)"},
 	{kb: 2048, label: "2 MiB（约 4,000 行）", labelEn: "2 MiB (~4,000 lines)"},
 }
@@ -174,11 +174,8 @@ func normalizeTerminalPreferences(p terminalPreferences) terminalPreferences {
 }
 
 func resolveTerminalTheme(schemeID string) *terminal.Theme {
-	switch schemeID {
-	case "light":
+	if schemeID == "light" {
 		return terminal.LightTheme()
-	case "default", "":
-		return terminal.DarkTheme()
 	}
 	for _, opt := range terminalColorSchemes {
 		if opt.id == schemeID && opt.ghosttyName != "" {
@@ -188,7 +185,9 @@ func resolveTerminalTheme(schemeID string) *terminal.Theme {
 			break
 		}
 	}
-	return terminal.DarkTheme()
+	th := terminal.DarkTheme()
+	th.Background = colTerminalBg
+	return th
 }
 
 func (a *App) terminalCopyOnSelect() terminal.CopyOnSelect {
@@ -440,144 +439,13 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 		return
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 520)
-		modalHeader(c, a.tr("终端偏好设置", "Terminal Preferences"), func() { a.termPrefsModal = nil })
+		styleModalPanel(backdrop, panel, 540)
+		panel.MaxHeightPercent(94)
+		a.modalHeader(c, a.tr("终端偏好设置", "Terminal Preferences"), func() { a.termPrefsModal = nil })
 
-		langOptions := []string{"简体中文", "English"}
-		curLang := "简体中文"
-		if a.isEnglish() {
-			curLang = "English"
-		}
-		ui.Field(c, a.tr("界面语言", "Interface Language"), func() {
-			if ui.Select(c.Key("term-pref-language"), &curLang, langOptions).Changed() {
-				if curLang == "English" {
-					a.setLanguage(LangEn)
-				} else {
-					a.setLanguage(LangZhCN)
-				}
-			}
+		ui.Scroll(c.Key("terminal-prefs-form")).Shrink(1).Gap(11).Children(func() {
+			a.renderTerminalPrefsForm(c, d)
 		})
-
-		schemeLabels := make([]string, len(terminalColorSchemes))
-		for i, item := range terminalColorSchemes {
-			schemeLabels[i] = a.tr(item.label, item.labelEn)
-		}
-		curScheme := a.schemeLabel(d.colorScheme)
-
-		contrastLabels := make([]string, len(terminalContrastOptions))
-		for i, item := range terminalContrastOptions {
-			contrastLabels[i] = a.tr(item.label, item.labelEn)
-		}
-		curContrast := a.contrastLabel(d.minimumContrast)
-
-		ui.Row(c).Gap(10).Children(func() {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("终端配色方案", "Color Scheme"), func() {
-					if ui.Select(c.Key("term-pref-scheme"), &curScheme, schemeLabels).Changed() {
-						d.colorScheme = schemeIDByLabel(curScheme)
-					}
-				})
-			})
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("最小对比度保护", "Minimum Contrast"), func() {
-					sel := ui.Select(c.Key("term-pref-contrast"), &curContrast, contrastLabels).
-						Tooltip(a.tr("自动微调低对比度前景色（WCAG），改善暗灰或深蓝文字可读性", "Adjust low-contrast foreground text (WCAG) to improve readability"))
-					if sel.Changed() {
-						d.minimumContrast = contrastRatioByLabel(curContrast)
-					}
-				})
-			})
-		})
-
-		ui.Row(c).Gap(10).Children(func() {
-			ui.Box(c).Grow(2).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("等宽字体族", "Font Family"), func() {
-					ui.TextInput(c.Key("term-pref-font-family"), &d.fontFamily).Placeholder(a.tr("留空使用系统等宽字体", "Leave empty for system monospace font"))
-				})
-			})
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("行高（1.0–1.5）", "Line Height (1.0–1.5)"), func() {
-					ui.TextInput(c.Key("term-pref-line-height"), &d.lineHeight).Placeholder("1.0")
-				})
-			})
-		})
-
-		rcLabels := make([]string, len(terminalRightClickOptions))
-		for i, item := range terminalRightClickOptions {
-			rcLabels[i] = a.tr(item.label, item.labelEn)
-		}
-		curRC := a.optionLabel(terminalRightClickOptions, d.rightClick)
-
-		cursorLabels := make([]string, len(terminalCursorStyleOptions))
-		for i, item := range terminalCursorStyleOptions {
-			cursorLabels[i] = a.tr(item.label, item.labelEn)
-		}
-		curCursor := a.optionLabel(terminalCursorStyleOptions, d.cursorStyle)
-
-		ui.Row(c).Gap(10).Children(func() {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("右键行为", "Right-Click Action"), func() {
-					sel := ui.Select(c.Key("term-pref-right-click"), &curRC, rcLabels).Tooltip(a.tr("新建终端窗格生效", "Applies to new terminal panes"))
-					if sel.Changed() {
-						d.rightClick = optionIDByLabel(terminalRightClickOptions, curRC)
-					}
-				})
-			})
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("光标形态", "Cursor Style"), func() {
-					sel := ui.Select(c.Key("term-pref-cursor"), &curCursor, cursorLabels).Tooltip(a.tr("保持默认静止光标，新建终端窗格生效", "Static cursor; applies to new terminal panes"))
-					if sel.Changed() {
-						d.cursorStyle = optionIDByLabel(terminalCursorStyleOptions, curCursor)
-					}
-				})
-			})
-		})
-
-		sbLabels := make([]string, len(terminalScrollbackOptions))
-		for i, item := range terminalScrollbackOptions {
-			sbLabels[i] = a.tr(item.label, item.labelEn)
-		}
-		curSB := a.scrollbackLabel(d.scrollbackKB)
-		ui.Field(c, a.tr("单窗格回滚缓冲上限", "Scrollback Limit per Pane"), func() {
-			sel := ui.Select(c.Key("term-pref-scrollback"), &curSB, sbLabels).
-				Tooltip(a.tr("新建终端窗格生效。调大档位会按窗格数量增加常驻内存（例如 4 窗格 2 MiB 约增加 7 MiB）", "Applies to new panes. Larger limits increase memory per pane."))
-			if sel.Changed() {
-				d.scrollbackKB = scrollbackKBByLabel(curSB)
-			}
-		})
-
-		hlLabels := make([]string, len(termhighlight.BuiltinSchemes))
-		for i, item := range termhighlight.BuiltinSchemes {
-			hlLabels[i] = item.Label
-		}
-		curHL := highlightSchemeLabel(d.highlightScheme)
-		ui.Row(c).Gap(10).AlignItems(ui.End).Children(func() {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, a.tr("默认语法高亮方案", "Syntax Highlight Scheme"), func() {
-					if ui.Select(c.Key("term-pref-highlight"), &curHL, hlLabels).Changed() {
-						d.highlightScheme = highlightSchemeIDByLabel(curHL)
-					}
-				})
-			})
-			if subtleButton(c.Key("term-pref-highlight-rules"), a.tr("自定义规则与标签绑定…", "Custom Rules & Tag Bindings..."), 6, 10).Clicked() {
-				a.openHighlightRulesModal()
-			}
-		})
-
-		ui.Row(c).Gap(16).Children(func() {
-			ui.Checkbox(c.Key("term-pref-ligatures"), &d.fontLigatures, a.tr("启用字体连字（calt / liga）", "Font Ligatures (calt / liga)")).
-				Tooltip(a.tr("关闭后禁用编程字体连字，逐字符精确对齐", "Disable programming ligatures for strict column alignment"))
-			if a.isDarwin() {
-				ui.Checkbox(c.Key("term-pref-thicken"), &d.fontThicken, a.tr("字体描边加粗（macOS）", "Font Thicken (macOS)")).
-					Tooltip(a.tr("增强高分屏暗色背景下的字体笔画清晰度", "Thicken font strokes on Retina dark backgrounds"))
-			}
-		})
-
-		ui.Checkbox(c.Key("term-pref-highlight-alt"), &d.highlightAltScreen, a.tr("在备用屏幕启用语法高亮（如 less）", "Highlight in Alternate Screen (e.g. less)")).
-			Tooltip(a.tr("默认在 vim、htop、tmux 等全屏应用自动静音；按需开启以高亮 less 日志", "Muted in vim, htop, and tmux by default; enable to highlight less output"))
-		ui.Checkbox(c.Key("term-pref-copy-on-select"), &d.copyOnSelect, a.tr("选中即复制（Copy-on-Select）", "Copy on Select"))
-		ui.Checkbox(c.Key("term-pref-notify-long"), &d.notifyLongCmd, a.tr("后台长耗时命令完成提醒（>10s / Bell / OSC 9）", "Notify on Background Command Completion (>10s / Bell / OSC 9)"))
-		ui.Checkbox(c.Key("term-pref-auto-reconnect"), &d.autoReconnect, a.tr("异常断线自动重连（指数退避）", "Auto-reconnect on unexpected disconnect (exponential backoff)"))
 
 		errorBanner(c, d.err)
 
@@ -593,4 +461,141 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 	if dialog.Dismissed() {
 		a.termPrefsModal = nil
 	}
+}
+
+func (a *App) renderTerminalPrefsForm(c *ui.Context, d *terminalPrefsDialog) {
+	langOptions := []string{"简体中文", "English"}
+	curLang := "简体中文"
+	if a.isEnglish() {
+		curLang = "English"
+	}
+	ui.Field(c, a.tr("界面语言", "Interface Language"), func() {
+		if ui.Select(c.Key("term-pref-language"), &curLang, langOptions).Changed() {
+			if curLang == "English" {
+				a.setLanguage(LangEn)
+			} else {
+				a.setLanguage(LangZhCN)
+			}
+		}
+	})
+
+	schemeLabels := make([]string, len(terminalColorSchemes))
+	for i, item := range terminalColorSchemes {
+		schemeLabels[i] = a.tr(item.label, item.labelEn)
+	}
+	curScheme := a.schemeLabel(d.colorScheme)
+
+	contrastLabels := make([]string, len(terminalContrastOptions))
+	for i, item := range terminalContrastOptions {
+		contrastLabels[i] = a.tr(item.label, item.labelEn)
+	}
+	curContrast := a.contrastLabel(d.minimumContrast)
+
+	ui.Row(c).Gap(10).Children(func() {
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("终端配色方案", "Color Scheme"), func() {
+				if ui.Select(c.Key("term-pref-scheme"), &curScheme, schemeLabels).Changed() {
+					d.colorScheme = schemeIDByLabel(curScheme)
+				}
+			})
+		})
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("最小对比度保护", "Minimum Contrast"), func() {
+				sel := ui.Select(c.Key("term-pref-contrast"), &curContrast, contrastLabels).
+					Tooltip(a.tr("自动微调低对比度前景色（WCAG），改善暗灰或深蓝文字可读性", "Adjust low-contrast foreground text (WCAG) to improve readability"))
+				if sel.Changed() {
+					d.minimumContrast = contrastRatioByLabel(curContrast)
+				}
+			})
+		})
+	})
+
+	ui.Row(c).Gap(10).Children(func() {
+		ui.Box(c).Grow(2).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("等宽字体族", "Font Family"), func() {
+				ui.TextInput(c.Key("term-pref-font-family"), &d.fontFamily).Placeholder(a.tr("留空使用系统等宽字体", "Leave empty for system monospace font"))
+			})
+		})
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("行高（1.0–1.5）", "Line Height (1.0–1.5)"), func() {
+				ui.TextInput(c.Key("term-pref-line-height"), &d.lineHeight).Placeholder("1.0")
+			})
+		})
+	})
+
+	rcLabels := make([]string, len(terminalRightClickOptions))
+	for i, item := range terminalRightClickOptions {
+		rcLabels[i] = a.tr(item.label, item.labelEn)
+	}
+	curRC := a.optionLabel(terminalRightClickOptions, d.rightClick)
+
+	cursorLabels := make([]string, len(terminalCursorStyleOptions))
+	for i, item := range terminalCursorStyleOptions {
+		cursorLabels[i] = a.tr(item.label, item.labelEn)
+	}
+	curCursor := a.optionLabel(terminalCursorStyleOptions, d.cursorStyle)
+
+	ui.Row(c).Gap(10).Children(func() {
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("右键行为", "Right-Click Action"), func() {
+				sel := ui.Select(c.Key("term-pref-right-click"), &curRC, rcLabels).Tooltip(a.tr("新建终端窗格生效", "Applies to new terminal panes"))
+				if sel.Changed() {
+					d.rightClick = optionIDByLabel(terminalRightClickOptions, curRC)
+				}
+			})
+		})
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("光标形态", "Cursor Style"), func() {
+				sel := ui.Select(c.Key("term-pref-cursor"), &curCursor, cursorLabels).Tooltip(a.tr("保持默认静止光标，新建终端窗格生效", "Static cursor; applies to new terminal panes"))
+				if sel.Changed() {
+					d.cursorStyle = optionIDByLabel(terminalCursorStyleOptions, curCursor)
+				}
+			})
+		})
+	})
+
+	sbLabels := make([]string, len(terminalScrollbackOptions))
+	for i, item := range terminalScrollbackOptions {
+		sbLabels[i] = a.tr(item.label, item.labelEn)
+	}
+	curSB := a.scrollbackLabel(d.scrollbackKB)
+	ui.Field(c, a.tr("单窗格回滚缓冲上限", "Scrollback Limit per Pane"), func() {
+		sel := ui.Select(c.Key("term-pref-scrollback"), &curSB, sbLabels).
+			Tooltip(a.tr("新建终端窗格生效。调大档位会按窗格数量增加常驻内存（例如 4 窗格 2 MiB 约增加 7 MiB）", "Applies to new panes. Larger limits increase memory per pane."))
+		if sel.Changed() {
+			d.scrollbackKB = scrollbackKBByLabel(curSB)
+		}
+	})
+
+	hlLabels := a.highlightOptions(false)
+	curHL := a.highlightSchemeLabel(d.highlightScheme)
+	ui.Row(c).Gap(10).AlignItems(ui.End).Children(func() {
+		ui.Box(c).Grow(1).Shrink(1).Children(func() {
+			ui.Field(c, a.tr("默认语法高亮方案", "Syntax Highlight Scheme"), func() {
+				if ui.Select(c.Key("term-pref-highlight"), &curHL, hlLabels).Changed() {
+					d.highlightScheme = a.highlightSchemeIDByLabel(curHL)
+				}
+			})
+		})
+		if subtleButton(c.Key("term-pref-highlight-rules"), a.tr("自定义规则与标签绑定…", "Custom Rules & Tag Bindings..."), 6, 10).Clicked() {
+			a.openHighlightRulesModal()
+		}
+	})
+
+	ui.Row(c).Gap(16).Children(func() {
+		ui.Checkbox(c.Key("term-pref-ligatures"), &d.fontLigatures, a.tr("字体连字", "Font Ligatures")).
+			Tooltip(a.tr("关闭后禁用编程字体连字，逐字符精确对齐", "Disable programming ligatures for strict column alignment"))
+		if a.isDarwin() {
+			ui.Checkbox(c.Key("term-pref-thicken"), &d.fontThicken, a.tr("加粗笔画", "Thicken Strokes")).
+				Tooltip(a.tr("增强高分屏暗色背景下的字体笔画清晰度", "Thicken font strokes on Retina dark backgrounds"))
+		}
+	})
+
+	ui.Checkbox(c.Key("term-pref-highlight-alt"), &d.highlightAltScreen, a.tr("备用屏幕语法高亮", "Highlight in Alternate Screen")).
+		Tooltip(a.tr("默认在 vim、htop、tmux 等全屏应用自动静音；按需开启以高亮 less 日志", "Muted in vim, htop, and tmux by default; enable to highlight less output"))
+	ui.Checkbox(c.Key("term-pref-copy-on-select"), &d.copyOnSelect, a.tr("选中即复制", "Copy on Select"))
+	ui.Checkbox(c.Key("term-pref-notify-long"), &d.notifyLongCmd, a.tr("后台命令完成提醒", "Notify on Background Command Completion")).
+		Tooltip(a.tr("后台长命令完成或收到终端通知时提醒", "Notify when a background command runs for over 10 seconds and finishes, or the terminal sends an alert"))
+	ui.Checkbox(c.Key("term-pref-auto-reconnect"), &d.autoReconnect, a.tr("异常断线自动重连", "Reconnect After Unexpected Disconnect")).
+		Tooltip(a.tr("重试间隔逐次延长", "Wait longer between successive attempts"))
 }

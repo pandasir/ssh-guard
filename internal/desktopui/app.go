@@ -118,7 +118,6 @@ type App struct {
 	tagFilter       int64
 	bastionFilter   int64
 	collapsedGroups map[int64]bool
-	hostMenuID      int64
 	hostLabels      hostLabelDialog
 	hostImport      *hostImportState
 	sshKeys         []store.HostLabel
@@ -149,8 +148,16 @@ type App struct {
 	terminalFind   *terminalFind
 	terminalFocus *terminal.Terminal
 	snippets      *snippetPanel
-	sidebarHidden bool
-	sftpSplitPct  float32
+	sidebar         sidebarState
+	sidebarHidden   bool
+	sidebarWidth    float32
+	sidebarOverlay  bool
+	sidebarDocked   bool
+	overlayReturn   *remoteFilePanel
+	sidebarResizing bool
+	workspaceWidth  float32
+	fileWidth       float32
+	fileFocus       bool
 	forwardPanel   *forwardPanel
 	splitPicker    splitPickerState
 	commandPalette *commandPaletteState
@@ -326,7 +333,7 @@ func (a *App) Run() error {
 			MinWidth:        960,
 			MinHeight:       640,
 			StateKey:        "ssh-guard-main",
-			BackgroundColor: "#070a0f",
+			BackgroundColor: "#17181B",
 			Content:         ui.View(a.View),
 		})
 		a.win.OnClosed(func() {
@@ -422,9 +429,9 @@ func (a *App) LockVault(reason string) {
 	a.closeSSHKeyEditor()
 	a.closeGuardRules()
 	a.closeSnippetPanel()
-	a.commandPalette = nil
 	a.splitPicker = splitPickerState{}
 	a.closeAllTabs()
+	a.resetWorkspaceView()
 	a.awaitTeardownsAndDrain(10 * time.Second)
 	a.stopReplay()
 	a.pendingToasts = nil
@@ -517,6 +524,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.closeGuardRules()
 		a.closeSnippetPanel()
 		a.closeAllTabs()
+		a.resetWorkspaceView()
 		a.awaitTeardownsAndDrain(10 * time.Second)
 		a.stopReplay()
 		if a.vault != nil {
@@ -551,7 +559,8 @@ func newDesktopTheme() *ui.Theme {
 	t.Success = colSuccess
 	t.Inverse = colSurfaceBtn
 	t.InverseText = colTextPrimary
-	t.Radius = 7
+	t.Radius = 6
+	t.FontSize = 13
 	return &t
 }
 
@@ -586,13 +595,7 @@ func (a *App) View(c *ui.Context) {
 		return
 	}
 
-	// Main workspace layout: optional left sidebar + expanding terminal workspace.
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Background(colCanvasBg).Children(func() {
-		if !a.sidebarHidden {
-			a.renderSidebar(c)
-		}
-		a.renderWorkspace(c)
-	})
+	a.renderWorkspace(c)
 
 	// Native modals rendered above the workspace.
 	if a.vaultDialog != nil {
@@ -662,19 +665,11 @@ func (a *App) closeSiblingModals() {
 	a.aboutOpen = false
 }
 
-func (a *App) toggleSidebar() {
-	if !a.unlocked {
-		return
-	}
-	a.touchActivity()
-	a.sidebarHidden = !a.sidebarHidden
-	a.saveUIPrefs()
-}
-
 type uiPrefs struct {
 	Language               string  `json:"language,omitempty"`
 	TermFontSize           float32 `json:"term_font_size"`
 	SidebarHidden          bool    `json:"sidebar_hidden"`
+	SidebarWidth           float32 `json:"sidebar_width,omitempty"`
 	TermCopyOnSelect       bool    `json:"term_copy_on_select,omitempty"`
 	TermRightClick         string  `json:"term_right_click,omitempty"`
 	TermColorScheme        string  `json:"term_color_scheme,omitempty"`
@@ -701,6 +696,7 @@ func (a *App) loadUIPrefs() {
 	a.lang = LangZhCN
 	a.termFontSize = DefaultTerminalFontSize
 	a.sidebarHidden = false
+	a.sidebarWidth = defaultSidebarWidth
 	a.termPrefs = defaultTerminalPreferences()
 	f, err := privatefile.OpenRegular(a.uiPrefsPath())
 	if err != nil {
@@ -719,6 +715,9 @@ func (a *App) loadUIPrefs() {
 		a.lang = normalizeLanguage(prefs.Language)
 	}
 	a.sidebarHidden = prefs.SidebarHidden
+	if prefs.SidebarWidth >= minSidebarWidth && prefs.SidebarWidth <= maxSidebarWidth {
+		a.sidebarWidth = prefs.SidebarWidth
+	}
 	size := prefs.TermFontSize
 	if size > 0 && !math.IsNaN(float64(size)) && !math.IsInf(float64(size), 0) {
 		if size < MinTerminalFontSize {
@@ -771,6 +770,7 @@ func (a *App) saveUIPrefs() {
 		Language:               a.language(),
 		TermFontSize:           a.terminalFontSize(),
 		SidebarHidden:          a.sidebarHidden,
+		SidebarWidth:           a.sidebarWidth,
 		TermCopyOnSelect:       tp.CopyOnSelect,
 		TermRightClick:         tp.RightClick,
 		TermColorScheme:        tp.ColorScheme,

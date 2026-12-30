@@ -242,10 +242,22 @@ func TestSyncInputBroadcastAndGuard(t *testing.T) {
 	if !app.handleTerminalPaste(paneA.id, 0, d) {
 		t.Fatal("expected multiline paste intercepted")
 	}
-	if app.pastePreview == nil || app.pastePreview.broadcastCount != 2 {
-		t.Fatalf("expected broadcastCount=2, got %+v", app.pastePreview)
+	if app.pastePreview == nil || len(app.pastePreview.recipients) != 2 {
+		t.Fatalf("expected two live recipients, got %+v", app.pastePreview)
 	}
 	app.clearPastePreview()
+	app.toggleWorkspacePaneZoom()
+	if !app.isActivePaneZoomed() || len(app.syncRecipients(paneB)) != 2 {
+		t.Fatal("zoom lost a hidden sync recipient")
+	}
+	app.handleTerminalPaste(paneB.id, 0, d)
+	paneA.dialAttempt++
+	app.confirmPastePreview()
+	paneA.dialAttempt--
+	if app.pastePreview != nil || len(app.pendingToasts) == 0 {
+		t.Fatal("paste was not invalidated after a recipient changed generation")
+	}
+	app.toggleWorkspacePaneZoom()
 
 	// High-danger command under sync input is still independently intercepted on guarded pane B.
 	if _, err := paneA.conn.Write([]byte("rm -rf /\r")); err != nil {

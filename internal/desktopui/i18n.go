@@ -70,3 +70,8 @@ func (a *App) setLanguage(lang string) {
 		}
 	}
 }
+
+// paletteShortcut displays the key combination used by this platform.
+func (a *App) paletteShortcut(macAccel, otherAccel string) string {
+	return menuShortcut(a.platform, macAccel, otherAccel)
+}

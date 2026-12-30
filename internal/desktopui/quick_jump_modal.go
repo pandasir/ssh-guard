@@ -3,6 +3,7 @@ package desktopui
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,16 +39,24 @@ func (a *App) bastionHosts() []store.Host {
 	return out
 }
 
+func (a *App) connectableBastions() []store.Host {
+	return slices.DeleteFunc(a.bastionHosts(), func(host store.Host) bool { return !canConnectHost(&host) })
+}
+
 func (a *App) openQuickJumpModal(bastionID int64) {
+	bastions := a.connectableBastions()
+	if !a.unlocked || len(bastions) == 0 {
+		return
+	}
+	if bastionID == 0 {
+		bastionID = bastions[0].ID
+	} else if !slices.ContainsFunc(bastions, func(host store.Host) bool { return host.ID == bastionID }) {
+		return
+	}
 	a.touchActivity()
 	a.closeSiblingModals()
 	a.quickJump.clearSecrets()
 	a.quickJump.bastionID = bastionID
-	if a.quickJump.bastionID == 0 {
-		if bastions := a.bastionHosts(); len(bastions) > 0 {
-			a.quickJump.bastionID = bastions[0].ID
-		}
-	}
 	a.quickJump.targetInput = ""
 	if len(a.sshKeys) > 0 {
 		a.quickJump.authType = store.AuthPrivateKey
@@ -96,6 +105,9 @@ func parseQuickJumpTarget(raw string) (user, addr string, port int, err error) {
 }
 
 func (a *App) submitQuickJump() {
+	if !a.unlocked || !a.quickJump.open {
+		return
+	}
 	a.touchActivity()
 	q := &a.quickJump
 	q.errMsg = ""
@@ -104,8 +116,11 @@ func (a *App) submitQuickJump() {
 		return
 	}
 	bastion, err := a.store.GetHost(q.bastionID)
-	if err != nil {
-		q.errMsg = "找不到所选跳板机配置"
+	if err != nil || !bastion.IsBastion || !canConnectHost(bastion) {
+		q.errMsg = a.tr("所选跳板机已不可用，请重新选择", "This bastion is unavailable. Select another host.")
+		q.bastionID = 0
+		q.clearSecrets()
+		_ = a.loadHosts()
 		return
 	}
 	user, addr, port, err := parseQuickJumpTarget(q.targetInput)
@@ -178,13 +193,18 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 		return
 	}
 	q := &a.quickJump
-	bastions := a.bastionHosts()
-	bastionChoices := make([]store.HostLabel, 0, len(bastions))
+	bastions := a.connectableBastions()
+	labels := a.inventoryLabels()
+	selected := a.tr("选择跳板机", "Select Bastion")
+	var selectedValid bool
 	for _, b := range bastions {
-		bastionChoices = append(bastionChoices, store.HostLabel{
-			ID:   b.ID,
-			Name: fmt.Sprintf("%s · %s", b.Name, formatHostEndpoint(b)),
-		})
+		if labels[b.ID] == b.Name {
+			labels[b.ID] += " · " + formatHostEndpoint(b)
+		}
+		if b.ID == q.bastionID {
+			selected = labels[b.ID]
+			selectedValid = true
+		}
 	}
 
 	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
@@ -196,9 +216,9 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			FontSize(11).TextColor(colTextMuted)
 
 		ui.Field(c, a.tr("跳板机 *", "Bastion *"), func() {
-			if len(bastionChoices) == 0 {
+			if len(bastions) == 0 {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, a.tr("暂无已标记为跳板机的主机", "No bastion hosts configured")).FontSize(12).TextColor(colWarn).Grow(1)
+					ui.Text(c, a.tr("暂无可用跳板机", "No available bastions")).FontSize(12).TextColor(colWarn).Grow(1)
 					if subtleButton(c, a.tr("去添加跳板机", "Add Bastion"), 3, 9).Clicked() {
 						a.openAddHostModal()
 						a.hostModal.isBastion = true
@@ -206,7 +226,14 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 					}
 				})
 			} else {
-				labelPicker(c.Key("quick-jump-bastion"), &q.bastionID, nil, bastionChoices)
+				ui.MenuButton(c.Key("quick-jump-bastion"), selected, func(m *ui.Menu) {
+					for _, b := range bastions {
+						if m.Item(labels[b.ID]).ID(strconv.FormatInt(b.ID, 10)).Radio(b.ID == q.bastionID).Chosen() {
+							q.bastionID = b.ID
+							q.errMsg = ""
+						}
+					}
+				}).Label(a.tr("选择跳板机", "Select Bastion")).FillWidth()
 			}
 		})
 
@@ -245,7 +272,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeQuickJumpModal()
 			}
-			if applyDisabledButton(glowPrimaryButton(c, a.tr("立即直连", "Connect"), 6, 16), len(bastionChoices) == 0).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, a.tr("立即直连", "Connect"), 6, 16), !selectedValid).Clicked() {
 				a.submitQuickJump()
 			}
 		})

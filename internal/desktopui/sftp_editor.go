@@ -62,28 +62,52 @@ func (a *App) openRemoteTextEditorPath(tab *SessionTab, panel *remoteFilePanel, 
 	a.cancelPaneSnippet(tab)
 	ctx, cancel := context.WithCancel(context.Background())
 	editor := &remoteTextEditor{open: true, loading: true, ctx: ctx, cancel: cancel, path: target}
+	panel.closePreview()
+	panel.releaseKeyboardFocus()
 	panel.editor, panel.status, panel.failed = editor, "", false
+	a.readRemoteText(tab, panel, editor)
+}
+
+// Both views use the same audited bounded read. Keep a reference to queued
+// bytes so a lock or a pane switch can clear them before the UI runs again.
+func (a *App) readRemoteText(tab *SessionTab, panel *remoteFilePanel, editor *remoteTextEditor) {
+	epoch := a.unlockEpoch.Load()
+	gen := panel.listGen
+	preview := panel.preview == editor
+	ctx := editor.ctx
 	go func() {
-		data, revision, err := panel.live.OpenRemoteText(ctx, target)
+		data, revision, err := panel.live.OpenRemoteText(ctx, editor.path)
 		editor.mu.Lock()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || epoch != a.unlockEpoch.Load() {
 			clear(data)
-		} else {
-			editor.pending = data
+			editor.mu.Unlock()
+			return
 		}
+		editor.pending = data
 		editor.mu.Unlock()
-		a.runUI(func() {
+		a.runUIEpoch(epoch, func() {
 			editor.mu.Lock()
 			content := editor.pending
 			editor.pending = nil
 			editor.mu.Unlock()
 			defer clear(content)
-			if !a.remoteEditorCurrent(tab, panel, editor) {
+			if preview {
+				if panel.preview != editor {
+					return
+				}
+				if gen != panel.listGen || tab != a.activeSessionTab() || ctx.Err() != nil || !a.remotePanelConnected(tab, panel) {
+					panel.closePreview()
+					return
+				}
+			} else if !a.remoteEditorCurrent(tab, panel, editor) {
 				return
 			}
 			editor.loading = false
 			if err != nil {
 				editor.message = err.Error()
+				if preview && errors.Is(err, sshproxy.ErrRemoteTextUnsupported) {
+					editor.message = a.tr("仅支持预览不超过 1 MiB 的 UTF-8 普通文本文件", "Preview supports regular UTF-8 text files up to 1 MiB.")
+				}
 				editor.needsReopen = true
 				return
 			}
@@ -91,7 +115,14 @@ func (a *App) openRemoteTextEditorPath(tab *SessionTab, panel *remoteFilePanel, 
 			editor.view.Buffer = editor.content
 			editor.view.NoAutoClose, editor.view.NoFolding = true, true
 			editor.view.SoftWrap = false
-			editor.view.Label = "文件内容"
+			editor.view.Label = a.tr("文件内容", "File contents")
+			if preview {
+				editor.view.ReadOnly = true
+				editor.view.Font = ui.Font{Family: "monospace", Size: 12}
+				editor.view.LineNumbers = codeeditor.LineNumbersOff
+				editor.view.NoIndentGuides, editor.view.NoActiveLine = true, true
+				editor.view.Label = a.tr("文件预览", "File preview")
+			}
 			editor.bytes, editor.sizeVersion = len(content), editor.content.Version()
 			editor.initialVersion = editor.sizeVersion
 			editor.revision = revision
@@ -109,6 +140,10 @@ func (a *App) closeRemoteTextEditor(panel *remoteFilePanel) {
 	}
 	editor := panel.editor
 	panel.editor = nil
+	editor.release()
+}
+
+func (editor *remoteTextEditor) release() {
 	editor.cancel()
 	if editor.content != nil {
 		editor.content.Reset("")
@@ -140,10 +175,15 @@ func (a *App) saveRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, edit
 		clear(data)
 		a.runUI(func() {
 			if !a.remoteEditorCurrent(tab, panel, editor) {
-				if err != nil && a.hasRemotePanel(tab, panel) {
-					var unknown *sshproxy.UnknownPublicationError
-					if errors.As(err, &unknown) {
+				var unknown *sshproxy.UnknownPublicationError
+				var cleanup *sshproxy.StagingCleanupError
+				if errors.As(err, &unknown) || errors.As(err, &cleanup) {
+					if a.remotePanelConnected(tab, panel) {
 						panel.status, panel.failed = err.Error(), true
+					} else if a.unlocked {
+						a.pushToast(a.tr("远程文件", "Remote Files"), err.Error(), "error")
+					} else if len(a.sftpNotices) < 16 {
+						a.sftpNotices = append(a.sftpNotices, err.Error())
 					}
 				}
 				return
@@ -157,7 +197,7 @@ func (a *App) saveRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, edit
 			}
 			a.closeRemoteTextEditor(panel)
 			a.terminalFocus = tab.term
-			a.pushToast("文件已保存", editor.path, "success")
+			a.pushToast(a.tr("文件已保存", "File Saved"), editor.path, "success")
 			a.loadRemoteFiles(tab, panel, panel.list.Path)
 		})
 	}()
@@ -185,26 +225,32 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 		})
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).Children(func() {
-				ui.Text(c, "编辑远程文本").FontSize(16).Bold().TextColor(colTextPrimary)
+				ui.Text(c, a.tr("编辑远程文本", "Edit Remote Text")).FontSize(16).Bold().TextColor(colTextPrimary)
 				if editor.dirty() {
 					ui.Box(c).Padding(2, 7).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-						ui.Text(c, "● 未保存").FontSize(11).TextColor(colWarn).SingleLine()
+						ui.Text(c, a.tr("● 未保存", "● Unsaved")).FontSize(11).TextColor(colWarn).SingleLine()
 					})
 				}
 			})
-			if subtleButton(c, "×", 2, 8).Label("关闭").Tooltip("关闭").Clicked() {
+			if iconToolButton(c, iconCloseSVG, a.tr("关闭", "Close"), false).Clicked() {
 				discardRequested = true
 			}
 		})
 		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+editor.path).FontSize(12).TextColor(colTextSecondary)
 		if editor.loading {
-			ui.Text(c, "正在读取文件…").TextColor(colTextMuted)
+			ui.Text(c, a.tr("正在读取文件…", "Loading file…")).TextColor(colTextMuted)
 		}
 		errorBanner(c, editor.message)
 		if editor.revision != nil {
+			editor.view.Label = a.tr("文件内容", "File contents")
 			editor.view.ReadOnly = editor.saving
 			codeeditor.View(c.Key("sftp-editor-content"), &editor.view).FillWidth().Height(325).AutoFocus().
-				OnUnmount(func() { editor.view = codeeditor.State{} })
+				OnUnmount(func() {
+					// The editor can remount while its draft is still live.
+					if editor.ctx.Err() != nil {
+						editor.view = codeeditor.State{}
+					}
+				})
 			curSize := editor.size()
 			sizeCol := colTextSecondary
 			if curSize > sshproxy.MaxRemoteTextBytes {
@@ -215,12 +261,12 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 		if editor.confirmDiscard && editor.dirty() {
 			ui.Row(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).
 				Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "有未保存修改，确认放弃吗？").FontSize(12).TextColor(colWarn)
+				ui.Text(c, a.tr("有未保存修改，确认放弃吗？", "Discard unsaved changes?")).FontSize(12).TextColor(colWarn)
 				ui.Row(c).Gap(6).Children(func() {
-					if subtleButton(c, "继续编辑", 4, 9).Clicked() {
+					if subtleButton(c, a.tr("继续编辑", "Keep Editing"), 4, 9).Clicked() {
 						editor.confirmDiscard = false
 					}
-					if dangerActionButton(c, "放弃并关闭", 4, 9).Clicked() {
+					if dangerActionButton(c, a.tr("放弃并关闭", "Discard and Close"), 4, 9).Clicked() {
 						a.closeRemoteTextEditor(panel)
 						a.terminalFocus = tab.term
 					}
@@ -228,15 +274,15 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 			})
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			label := "关闭编辑器"
+			label := a.tr("关闭编辑器", "Close Editor")
 			if editor.saving || editor.loading {
-				label = "取消并关闭"
+				label = a.tr("取消并关闭", "Cancel and Close")
 			}
 			if subtleButton(c, label, 5, 9).Clicked() {
 				discardRequested = true
 			}
 			if editor.needsReopen && !editor.loading {
-				if subtleButton(c, "重新加载", 5, 9).Clicked() {
+				if subtleButton(c, a.tr("重新加载", "Reload"), 5, 9).Clicked() {
 					targetPath := editor.path
 					a.closeRemoteTextEditor(panel)
 					a.openRemoteTextEditorPath(tab, panel, targetPath)
@@ -244,7 +290,7 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 				}
 			}
 			if editor.revision == nil && !editor.loading {
-				if subtleButton(c, "下载文件", 5, 9).Clicked() {
+				if subtleButton(c, a.tr("下载文件", "Download File"), 5, 9).Clicked() {
 					for _, entry := range panel.list.Entries {
 						if p, err := sshproxy.RemoteFilePath(panel.list.Path, entry.Name()); err == nil && p == editor.path {
 							a.closeRemoteTextEditor(panel)
@@ -255,16 +301,16 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 				}
 			}
 			if editor.revision != nil &&
-				applyDisabledButton(glowPrimaryButton(c, "保存并替换", 5, 10), editor.saving || editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes).
-					Tooltip("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。").Clicked() {
+				applyDisabledButton(glowPrimaryButton(c, a.tr("保存并替换", "Save and Replace"), 5, 10), editor.saving || editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes).
+					Tooltip(a.tr("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。", "Saving atomically replaces the file using mode 0600. Permissions, ownership or ACLs may change.")).Clicked() {
 				a.saveRemoteTextEditor(tab, panel, editor)
 			}
 		})
 	})
 	if panel.editor == editor && (discardRequested || dialog.Dismissed() || !editor.open) {
-		if editor.dirty() && !editor.confirmDiscard {
+		if editor.dirty() {
 			editor.open = true
-			editor.confirmDiscard = true
+			editor.confirmDiscard = !editor.confirmDiscard
 		} else {
 			a.closeRemoteTextEditor(panel)
 			a.terminalFocus = tab.term

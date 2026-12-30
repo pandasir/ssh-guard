@@ -122,7 +122,7 @@ make dev-desktop
 - **Windows**：`%AppData%\SSH-Guard`
 - **Linux**：`${XDG_CONFIG_HOME:-$HOME/.config}/SSH-Guard`
 
-可在应用侧边栏底部点击「数据目录」快速打开，或通过环境变量自定义：
+在侧边栏底部打开「更多」菜单，选择「数据目录」即可打开该目录。也可以通过以下环境变量自定义路径。
 
 | 环境变量 | 说明 |
 | :--- | :--- |

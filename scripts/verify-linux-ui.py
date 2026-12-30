@@ -49,17 +49,24 @@ def main(pid):
             raise SystemExit(f"SMOKE: could not enter text in {name!r}")
 
     setup = wait_for(
-        lambda: control(pyatspi.ROLE_PUSH_BUTTON, "创建保险库并进入"),
+        lambda: control(pyatspi.ROLE_PUSH_BUTTON, "创建保险库"),
         "vault setup button",
         5,
     )
     click(setup)
-    terminal = wait_for(
-        lambda: control(pyatspi.ROLE_PUSH_BUTTON, ">_ 打开本地终端"),
-        "local terminal button after vault setup",
+    menu_role = getattr(pyatspi, "ROLE_PUSH_BUTTON_MENU", pyatspi.ROLE_PUSH_BUTTON)
+    new_session = wait_for(
+        lambda: control(menu_role, "新建"),
+        "new session menu after vault setup",
         15,
     )
     print("SMOKE: initialized and opened the test vault", flush=True)
+    click(new_session)
+    terminal = wait_for(
+        lambda: control(pyatspi.ROLE_MENU_ITEM, "新建本地终端"),
+        "new local terminal menu item",
+        5,
+    )
     click(terminal)
 
 

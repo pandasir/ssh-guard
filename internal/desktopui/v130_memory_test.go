@@ -95,9 +95,22 @@ func TestFourPaneSearchAndEditorMemory(t *testing.T) {
 		app.uiMu.Unlock()
 		wait("remote file listed", func() bool { return len(current.remoteFiles.list.Entries) == 1 })
 		panel := current.remoteFiles
+		app.runUI(func() {
+			app.closeTerminalFind()
+			app.toggleFilePreview(current, panel, panel.list.Entries[0])
+		})
+		wait("1 MiB preview populated", func() bool {
+			return panel.preview != nil && panel.preview.content != nil && panel.preview.content.Len() == sshproxy.MaxRemoteTextBytes
+		})
+		preview := panel.preview
+		sample("four panes with a 1 MiB preview")
 		app.uiMu.Lock()
 		app.openRemoteTextEditor(current, panel, panel.list.Entries[0])
 		app.uiMu.Unlock()
+		tester.Frame()
+		if panel.preview != nil || preview.content.Len() != 0 || preview.view.Buffer != nil {
+			t.Fatal("preview retained when entering editor")
+		}
 		wait("1 MiB editor populated", func() bool {
 			return panel.editor != nil && panel.editor.content.Len() == sshproxy.MaxRemoteTextBytes
 		})

@@ -289,6 +289,7 @@ func (tc *TabConn) Close() error {
 // workspace tab keep distinct IDs, dial generations and terminal resources.
 type SessionTab struct {
 	id              int
+	sequence        int
 	workspace       *terminalWorkspaceTab
 	kind            tabKind
 	title           string
@@ -337,21 +338,6 @@ func (tab *SessionTab) displayName() string {
 	return tab.host.Name
 }
 
-func (tab *SessionTab) countKey() string {
-	if tab.kind == tabKindLocal {
-		return "local:" + tab.displayName()
-	}
-	return fmt.Sprintf("ssh:%d", tab.host.ID)
-}
-
-func (tab *SessionTab) stripLabel(seen int) string {
-	label := tab.displayName()
-	if seen > 1 {
-		label = fmt.Sprintf("%s #%d", label, seen)
-	}
-	return label
-}
-
 func sanitizeTerminalTitle(raw string) string {
 	if raw == "" {
 		return ""
@@ -381,16 +367,20 @@ func sanitizeTerminalTitle(raw string) string {
 	return cleaned
 }
 
+func canConnectHost(host *store.Host) bool {
+	return !host.RoutePending && host.AuthType != store.AuthPending
+}
+
 func (a *App) connectHost(hostID int64) {
 	a.touchActivity()
 	host, err := a.store.GetHost(hostID)
 	if err != nil {
-		a.pushToast("连接失败", "读取主机配置失败: "+err.Error(), "error")
+		a.pushToast(a.tr("连接失败", "Connection failed"), a.tr("读取主机配置失败: ", "Could not load host: ")+err.Error(), "error")
 		return
 	}
 	tab, err := a.newSSHPane(*host)
 	if err != nil {
-		a.pushToast("终端初始化失败", err.Error(), "error")
+		a.pushToast(a.tr("连接失败", "Connection failed"), err.Error(), "error")
 		return
 	}
 	a.addWorkspaceTab(tab)
@@ -403,7 +393,6 @@ func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
 	if err != nil {
 		return err
 	}
-	tab.statusText = fmt.Sprintf("正在连接 %s", formatHostEndpoint(host))
 	tab.ephemeral = true
 	tab.ephemeralPass = tempPass
 	a.addWorkspaceTab(tab)
@@ -412,6 +401,10 @@ func (a *App) openEphemeralHostTab(host store.Host, tempPass []byte) error {
 }
 
 func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
+	// Recheck the saved host in case it changed after the user opened a menu.
+	if !canConnectHost(&host) {
+		return nil, errors.New(a.tr("请先在主机设置中完成路由和认证配置", "Complete the host's route and authentication settings first."))
+	}
 	if err := a.ensureTerminalRuntime(); err != nil {
 		return nil, err
 	}
@@ -569,7 +562,7 @@ func (a *App) openLocalTerminal() {
 		title:       title,
 		term:        term,
 		status:      "connected",
-		statusText:  "已就绪",
+		statusText:  a.tr("已就绪", "Ready"),
 		localGen:    gen,
 		localClosed: closed,
 	}
@@ -610,7 +603,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	tab.term = newTerm
 	tab.shellTitle = ""
 	tab.status = "connected"
-	tab.statusText = "已就绪"
+	tab.statusText = a.tr("已就绪", "Ready")
 	a.attachTabHighlighter(tab)
 	if a.activeSessionTab() == tab {
 		a.terminalFocus = newTerm
@@ -618,8 +611,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	debug.FreeOSMemory()
 }
 
-// localTerminalTitleChanged updates the status bar title of an active local tab
-// when its shell emits an OSC title update, ignoring stale callbacks.
+// Keep shell title updates in the session details so the tree label stays stable.
 func (a *App) localTerminalTitleChanged(tabID int, gen uint64, title string) {
 	tab := a.findTabByID(tabID)
 	if tab == nil || tab.closing || tab.kind != tabKindLocal || tab.localGen != gen {
@@ -632,7 +624,7 @@ func (a *App) localTerminalTitleChanged(tabID int, gen uint64, title string) {
 	if title != "" {
 		tab.statusText = title
 	} else {
-		tab.statusText = "已就绪"
+		tab.statusText = a.tr("已就绪", "Ready")
 	}
 }
 
@@ -646,11 +638,11 @@ func (a *App) localTerminalExited(tabID int, gen uint64, code int) {
 	tab.status = "idle"
 	switch {
 	case code < 0:
-		tab.statusText = "启动失败"
+		tab.statusText = a.tr("启动失败", "Failed to start")
 	case code == 0:
-		tab.statusText = "本地会话已结束"
+		tab.statusText = a.tr("本地会话已结束", "Local session ended")
 	default:
-		tab.statusText = fmt.Sprintf("本地会话已结束 (退出码 %d)", code)
+		tab.statusText = a.trf("本地会话已结束 (退出码 %d)", "Local session ended (exit %d)", code)
 	}
 	debug.FreeOSMemory()
 }
@@ -833,6 +825,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 	a.closeFindForTab(tab)
 	a.cancelPaneSnippet(tab)
 	a.closeRemoteTextEditor(tab.remoteFiles)
+	a.leaveFilePane(tab.remoteFiles)
 	a.cancelSFTPFollow(tab.remoteFiles)
 	a.removeTofuForTab(tab.id)
 	tab.remoteFiles = nil
@@ -924,9 +917,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 					cur.hardwareWaiting = waiting
 					if waiting {
-						cur.statusText = "等待硬件签名，请按设备要求操作"
+						cur.statusText = a.tr("等待硬件签名，请按设备要求操作", "Waiting for security key")
 					} else {
-						cur.statusText = "正在验证 SSH 认证"
+						cur.statusText = a.tr("正在验证 SSH 认证", "Checking SSH authentication")
 					}
 				})
 			},
@@ -1065,6 +1058,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				a.cancelAutoReconnect(cur)
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
+				a.leaveFilePane(cur.remoteFiles)
 				a.cancelSFTPFollow(cur.remoteFiles)
 				cur.dialCancel = nil
 				a.clearPastePreviewForTab(cur.id)
@@ -1096,6 +1090,26 @@ func (a *App) startTabDial(tab *SessionTab) {
 			if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil || tc.liveSession() != live {
 				return
 			}
+			if old := cur.remoteFiles; old != nil && old.live != live {
+				// The previous connection may have finished a batch during backoff.
+				if old.batch != nil {
+					for _, result := range old.batch.results {
+						if result.State == sshproxy.BatchUnknown {
+							a.pushToast(a.tr("SFTP 批量传输", "SFTP Batch Transfer"), result.Detail, "error")
+						}
+					}
+				}
+				if old.cancel != nil {
+					old.cancel()
+				}
+				cur.remoteFiles = nil
+				if a.overlayReturn == old {
+					a.overlayReturn = nil
+				}
+				if a.activeSessionTab() == cur {
+					a.fileFocus = false
+				}
+			}
 			cur.hardwareWaiting = false
 			a.cancelAutoReconnect(cur)
 			cur.status = "connected"
@@ -1122,9 +1136,11 @@ func (a *App) activeSessionTab() *SessionTab {
 
 func (a *App) selectSessionTab(index int) {
 	if a.activeTab != index {
+		a.fileFocus = false
 		if previous := a.activeSessionTab(); previous != nil {
 			a.cancelPaneSnippet(previous)
 			a.closeRemoteTextEditor(previous.remoteFiles)
+			a.leaveFilePane(previous.remoteFiles)
 			a.cancelSFTPFollow(previous.remoteFiles)
 		}
 		a.closeTerminalFind()
@@ -1142,37 +1158,26 @@ func (a *App) selectSessionTab(index int) {
 	}
 }
 
-func (a *App) isTabInActiveWorkspace(tab *SessionTab) bool {
-	active := a.activeSessionTab()
-	if tab == nil || active == nil {
-		return false
-	}
-	if tab == active {
-		return true
-	}
-	return tab.workspace != nil && tab.workspace == active.workspace
-}
-
 func (a *App) handleCommandCompletion(tab *SessionTab, ev sshproxy.CommandCompletion) {
 	if !a.unlocked || tab == nil || tab.closing || ev.Duration < longCommandNotifyThreshold {
 		return
 	}
-	if a.isTabInActiveWorkspace(tab) {
+	if tab == a.activeSessionTab() {
 		return
 	}
 	state := "ok"
 	level := "success"
-	detail := fmt.Sprintf("耗时 %s", ev.Duration.Round(time.Second))
+	detail := a.trf("耗时 %s", "Duration %s", ev.Duration.Round(time.Second))
 	if ev.HasCode && ev.ExitCode != 0 {
 		state = "err"
 		level = "error"
-		detail = fmt.Sprintf("退出码 %d · 耗时 %s", ev.ExitCode, ev.Duration.Round(time.Second))
+		detail = a.trf("退出码 %d · 耗时 %s", "Exit %d · Duration %s", ev.ExitCode, ev.Duration.Round(time.Second))
 	}
 	if tab.notifyState != "err" || state == "err" {
 		tab.notifyState = state
 	}
 	if a.termPrefs.NotifyLongCmd {
-		a.pushToast(tab.displayName()+" 命令已完成", detail, level)
+		a.pushToast(a.trf("%s 命令已完成", "%s command completed", a.paneLabel(tab)), detail, level)
 	}
 }
 
@@ -1181,14 +1186,14 @@ func (a *App) handleTerminalBellOrNotify(tabID int, title, body string) {
 		return
 	}
 	tab := a.findTabByID(tabID)
-	if tab == nil || tab.closing || a.isTabInActiveWorkspace(tab) {
+	if tab == nil || tab.closing || tab == a.activeSessionTab() {
 		return
 	}
 	if tab.notifyState == "" {
 		tab.notifyState = "info"
 	}
 	if a.termPrefs.NotifyLongCmd && (strings.TrimSpace(title) != "" || strings.TrimSpace(body) != "") {
-		a.pushToast(tab.displayName()+" 终端提醒", "后台标签有新通知", "info")
+		a.pushToast(a.trf("%s 终端提醒", "%s terminal notification", a.paneLabel(tab)), a.tr("后台会话有新通知", "New notification in a background session"), "info")
 	}
 }
 
@@ -1214,6 +1219,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.cancelAutoReconnect(pane)
 		a.cancelPaneSnippet(pane)
 		a.closeRemoteTextEditor(pane.remoteFiles)
+		a.leaveFilePane(pane.remoteFiles)
 		a.cancelSFTPFollow(pane.remoteFiles)
 		a.closeFindForTab(pane)
 		a.clearPastePreviewForTab(pane.id)
@@ -1256,6 +1262,9 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.focusTerminalPane(group.active)
 	case len(a.tabs) > 0:
 		a.focusTerminalPane(a.tabs[min(index, len(a.tabs)-1)])
+	default:
+		a.fileFocus = false
+		a.revealActiveSession()
 	}
 	if a.openLocalTabCount() == 0 {
 		a.nextLocalSeq = 0

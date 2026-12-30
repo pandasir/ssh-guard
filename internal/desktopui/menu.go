@@ -66,23 +66,23 @@ const (
 // enabled and checked flags. Diffing against lastMenuState avoids redundant
 // native menu rebuilds on steady-state frames.
 type menuState struct {
-	unlocked       bool
-	canLock        bool
-	canRestore     bool
-	hasBastions    bool
-	hasTabs        bool
-	canFind        bool
-	canSnippets    bool
-	canClear       bool
-	canSplit       bool
-	canCyclePane   bool
-	paneZoomed     bool
-	syncInputOn    bool
-	canCycleTab    bool
-	canForward     bool
-	canSFTP        bool
-	canReconnect   bool
-	sidebarVisible bool
+	unlocked        bool
+	canLock         bool
+	canRestore      bool
+	hasBastions     bool
+	canClose        bool
+	canFind         bool
+	canSnippets     bool
+	canClear        bool
+	canSplit        bool
+	canCyclePane    bool
+	paneZoomed      bool
+	syncInputOn     bool
+	canCycleTab     bool
+	canForward      bool
+	canSFTP         bool
+	canReconnect    bool
+	sidebarVisible  bool
 	canZoomIn       bool
 	canZoomOut      bool
 	canResetZoom    bool
@@ -157,7 +157,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Accelerator: menuShortcut(goos, "Cmd+Shift+J", "Ctrl+Shift+J"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					if !a.unlocked || len(a.bastionHosts()) == 0 {
+					if !a.unlocked || a.hasOtherBlockingModal(a.activeSessionTab()) || len(a.connectableBastions()) == 0 {
 						return
 					}
 					a.touchActivity()
@@ -191,18 +191,22 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Accelerator: menuShortcut(goos, "Cmd+W", "Ctrl+Shift+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					a.closeActivePane()
+					if a.canCloseSessions() {
+						a.closeActivePane()
+					}
 					a.syncAppMenu()
 				})
 			},
 		},
 		{
 			ID:          menuIDCloseWorkspaceTab,
-			Label:       a.tr("关闭当前标签页", "Close Tab"),
+			Label:       a.tr("关闭当前会话组", "Close Session Group"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+W", "Ctrl+Alt+Shift+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					a.closeActiveTab()
+					if a.canCloseSessions() {
+						a.closeActiveTab()
+					}
 					a.syncAppMenu()
 				})
 			},
@@ -213,7 +217,9 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Accelerator: menuShortcut(goos, "Cmd+Alt+W", "Ctrl+Alt+W"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					a.requestCloseAllTabs()
+					if a.canCloseSessions() {
+						a.requestCloseAllTabs()
+					}
 					a.syncAppMenu()
 				})
 			},
@@ -504,9 +510,9 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:          menuIDToggleSidebar,
-			Label:       a.tr("显示主机侧边栏", "Show Host Sidebar"),
+			Label:       a.tr("显示侧边栏", "Show Sidebar"),
 			Type:        mygo.MenuItemCheckbox,
-			Checked:     !a.sidebarHidden,
+			Checked:     a.sidebarVisible(),
 			Accelerator: menuShortcut(goos, "Cmd+B", "Ctrl+Shift+B"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -539,7 +545,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:          menuIDPrevTab,
-			Label:       a.tr("上一个标签页", "Previous Tab"),
+			Label:       a.tr("上一个会话", "Previous Session"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+[", "Ctrl+Shift+PageUp"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -552,7 +558,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 		},
 		{
 			ID:          menuIDNextTab,
-			Label:       a.tr("下一个标签页", "Next Tab"),
+			Label:       a.tr("下一个会话", "Next Session"),
 			Accelerator: menuShortcut(goos, "Cmd+Shift+]", "Ctrl+Shift+PageDown"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
@@ -732,9 +738,14 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 	return mygo.NewMenu(top)
 }
 
-func (a *App) computeMenuState() menuState {
-	unlocked := a.unlocked && a.vaultDialog == nil
+func (a *App) canCloseSessions() bool {
 	active := a.activeSessionTab()
+	return a.unlocked && active != nil && !active.closing && !a.hasBlockingModal(active)
+}
+
+func (a *App) computeMenuState() menuState {
+	active := a.activeSessionTab()
+	unlocked := a.unlocked && !a.hasOtherBlockingModal(active)
 	hasTabs := unlocked && len(a.tabs) > 0
 	blocking := a.hasBlockingModal(active)
 	canReconnect := unlocked && !blocking && active != nil && !active.closing && (active.status == "idle" || active.status == "error")
@@ -747,23 +758,23 @@ func (a *App) computeMenuState() menuState {
 	fontSize := a.terminalFontSize()
 
 	return menuState{
-		unlocked:       unlocked,
-		canLock:        a.unlocked,
-		canRestore:     !a.initialized && a.vaultDialog == nil,
-		hasBastions:    unlocked && len(a.bastionHosts()) > 0,
-		hasTabs:        hasTabs,
-		canFind:        a.canFindTerminal(active),
-		canSnippets:    unlocked && !a.hasSecurityPromptOpen(active),
-		canClear:       hasTabs && !blocking,
-		canSplit:       unlocked && !blocking && a.canSplitActiveSSH(),
-		canCyclePane:   unlocked && !blocking && active != nil && active.workspace != nil && active.workspace.root.count() >= 2,
-		paneZoomed:     unlocked && a.isActivePaneZoomed(),
-		syncInputOn:    unlocked && a.isSyncInputActive(),
-		canCycleTab:    unlocked && !blocking && len(a.workspaceTabs()) >= 2,
-		canForward:     unlocked && !blocking && active != nil && active.kind == tabKindSSH && active.status == "connected",
-		canSFTP:        unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
-		canReconnect:   canReconnect,
-		sidebarVisible: !a.sidebarHidden,
+		unlocked:        unlocked,
+		canLock:         a.unlocked,
+		canRestore:      !a.initialized && a.vaultDialog == nil,
+		hasBastions:     unlocked && len(a.connectableBastions()) > 0,
+		canClose:        a.canCloseSessions(),
+		canFind:         a.canFindTerminal(active),
+		canSnippets:     unlocked && !a.hasSecurityPromptOpen(active),
+		canClear:        hasTabs && !blocking,
+		canSplit:        unlocked && !blocking && a.canSplitActiveSSH(),
+		canCyclePane:    unlocked && !blocking && active != nil && active.workspace != nil && active.workspace.root.count() >= 2,
+		paneZoomed:      unlocked && a.isActivePaneZoomed(),
+		syncInputOn:     unlocked && a.isSyncInputActive(),
+		canCycleTab:     unlocked && !blocking && len(a.workspaceTabs()) >= 2,
+		canForward:      unlocked && !blocking && active != nil && active.kind == tabKindSSH && active.status == "connected",
+		canSFTP:         unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
+		canReconnect:    canReconnect,
+		sidebarVisible:  a.sidebarVisible(),
 		canZoomIn:       unlocked && fontSize < MaxTerminalFontSize,
 		canZoomOut:      unlocked && fontSize > MinTerminalFontSize,
 		canResetZoom:    unlocked && fontSize != DefaultTerminalFontSize,
@@ -771,7 +782,7 @@ func (a *App) computeMenuState() menuState {
 		highlightScheme: a.resolveTabHighlightScheme(active),
 		canRecord:       canRecord,
 		recordingOn:     recordingOn,
-		canPalette:      unlocked && !a.hasSecurityPromptOpen(active),
+		canPalette:      a.canOpenPalette(),
 		lang:            a.language(),
 	}
 }
@@ -799,9 +810,9 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDQuickJump, next.hasBastions)
 	setEnabled(menuIDImportConfig, next.unlocked)
 	setEnabled(menuIDReconnect, next.canReconnect)
-	setEnabled(menuIDCloseTab, next.hasTabs)
-	setEnabled(menuIDCloseWorkspaceTab, next.hasTabs)
-	setEnabled(menuIDCloseAllTabs, next.hasTabs)
+	setEnabled(menuIDCloseTab, next.canClose)
+	setEnabled(menuIDCloseWorkspaceTab, next.canClose)
+	setEnabled(menuIDCloseAllTabs, next.canClose)
 	setEnabled(menuIDOpenDataDir, next.unlocked)
 
 	setEnabled(menuIDTerminalFind, next.canFind)

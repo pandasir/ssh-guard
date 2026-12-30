@@ -100,13 +100,22 @@ func TestTerminalThemePresets(t *testing.T) {
 			t.Fatalf("preset %q resolved to nil theme", opt.id)
 		}
 		if opt.ghosttyName != "" {
-			if _, err := terminal.GhosttyTheme(opt.ghosttyName); err != nil {
+			if preset, err := terminal.GhosttyTheme(opt.ghosttyName); err != nil {
 				t.Fatalf("GhosttyTheme(%q) failed: %v", opt.ghosttyName, err)
+			} else if *th != *preset {
+				t.Fatalf("modified named theme %q", opt.id)
 			}
 		}
 	}
-	if fallback := resolveTerminalTheme("nonexistent-scheme"); fallback == nil {
-		t.Fatalf("expected non-nil fallback theme")
+	if *resolveTerminalTheme("light") != *terminal.LightTheme() {
+		t.Fatal("light theme was altered")
+	}
+	want := *terminal.DarkTheme()
+	want.Background = ui.Hex("#121316")
+	for _, preset := range []string{"default", "", "nonexistent-scheme"} {
+		if *resolveTerminalTheme(preset) != want {
+			t.Fatalf("expected graphite background and original ANSI palette for %q", preset)
+		}
 	}
 }
 
@@ -178,4 +187,37 @@ func TestTabConnResizePixels(t *testing.T) {
 		ResizePixels(cols, rows, cellWidth, cellHeight int) error
 	}
 	var _ pixelResizer = tc
+}
+
+func TestTerminalSchemeAndFullScreenPadding(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for _, scheme := range []string{"default", "light", "high-contrast"} {
+		t.Run(scheme, func(t *testing.T) {
+			th := resolveTerminalTheme(scheme)
+			term, err := terminal.New(terminal.Options{
+				Conn: newBlockedReplayConn(), Theme: th, DarkTheme: th, NoBlink: true,
+				PaddingColor: terminal.PaddingExtend, Padding: terminal.Padding{X: 8, Y: 8},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			view := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill() }, 400, 240)
+			checkEdge := func(want ui.Color) {
+				t.Helper()
+				view.Frame()
+				c := view.Image().RGBAAt(2, 40)
+				if got := ui.RGB(c.R, c.G, c.B); got != want {
+					t.Fatalf("edge background %v, want %v", got, want)
+				}
+			}
+			checkEdge(th.Background)
+			term.Feed([]byte("\x1b[?1049h\x1b[48;2;25;45;65m\x1b[2J"))
+			checkEdge(ui.RGB(25, 45, 65))
+			term.Feed([]byte("\x1b[0m\x1b[?1049l"))
+			checkEdge(th.Background)
+		})
+	}
 }

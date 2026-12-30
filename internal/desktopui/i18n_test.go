@@ -2,6 +2,10 @@ package desktopui
 
 import (
 	"testing"
+	"time"
+
+	"ssh-guard/internal/store"
+	"ssh-guard/internal/termhighlight"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -77,12 +81,96 @@ func TestI18nDefaultAndRuntimeSwitch(t *testing.T) {
 	}
 	t2 := ui.NewTester(override.View, 1280, 820)
 	t2.Frame()
-	if !t2.HasText("Select a host or open a local terminal") || !t2.HasText("+ Host") {
+	if !t2.HasText("Add Host") || !t2.HasText("Import OpenSSH Config") || !t2.HasText("Hosts") || !t2.HasText("Sessions") {
 		t.Fatalf("expected English workspace/sidebar, got %v", t2.Texts())
 	}
 	override.openTerminalPrefsModal()
 	t2.Frame()
 	if !t2.HasText("Terminal Preferences") || !t2.HasText("Interface Language") {
 		t.Fatalf("expected English terminal prefs modal, got %v", t2.Texts())
+	}
+}
+
+func TestLocalizedDesktopControls(t *testing.T) {
+	for _, tc := range []struct{ lang, platform, label, shortcut string }{
+		{LangZhCN, "darwin/arm64", "锁定", "⌘⇧L"},
+		{LangEn, "windows/amd64", "Lock", "Ctrl+Shift+L"},
+		{LangEn, "linux/arm64", "Lock", "Ctrl+Shift+L"},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			app := &App{lang: tc.lang, platform: tc.platform}
+			view := ui.NewTester(func(c *ui.Context) {
+				c.SetTheme(newDesktopTheme())
+				ui.Column(c).Fill().Center().Children(func() {
+					label := app.tr("锁定", "Lock")
+					tip := label + " (" + app.paletteShortcut("⌘⇧L", "Ctrl+Shift+L") + ")"
+					iconToolButtonWithTip(c, iconLockSVG, label, tip, true)
+				})
+			}, 360, 180)
+			view.Frame()
+			button, ok := view.Find(tc.label)
+			if !ok || button.W < 16 || button.H < 16 || view.HasText(tc.shortcut) {
+				t.Fatalf("unexpected icon or visible shortcut: %+v %v", button, view.Texts())
+			}
+			view.Move(button.X+button.W/2, button.Y+button.H/2)
+			view.Advance(700 * time.Millisecond)
+			view.Frame()
+			if !view.HasText(tc.label + " (" + tc.shortcut + ")") {
+				t.Fatalf("missing localized tooltip: %v", view.Texts())
+			}
+		})
+	}
+}
+
+func TestEnglishHostAndPreferencesAtMinimumWindow(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	app.setLanguage(LangEn)
+	view := ui.NewTester(app.View, 960, 640)
+	app.openAddHostModal()
+	app.saveHostForm()
+	view.Frame()
+	for _, name := range []string{"New SSH Host", "Name, host and username are required", "Connection & Auth", "Routing & Network", "Group & Notes", "Close"} {
+		if !view.HasText(name) {
+			t.Fatalf("missing %q in host editor: %v", name, view.Texts())
+		}
+	}
+	app.hosts = []store.Host{{ID: 7, Name: "bastion"}}
+	app.hostModal.activeTab = 1
+	app.hostModal.jumpIDs = []int64{7}
+	app.hostModal.forwardAgent = true
+	view.Frame()
+	for _, name := range []string{"Test Route", "Jump Hosts in Connection Order", "Warning: Agent Forwarding"} {
+		if !view.HasText(name) {
+			t.Fatalf("missing %q in route settings: %v", name, view.Texts())
+		}
+	}
+	app.hostModal.activeTab = 2
+	view.Frame()
+	if !view.HasText("Use Global or Tag Setting") {
+		t.Fatalf("missing localized inheritance option: %v", view.Texts())
+	}
+	app.closeHostModal()
+	app.openTerminalPrefsModal()
+	view.Frame()
+	if save, ok := view.Find("Save"); !ok || save.Y+save.H > 640 {
+		t.Fatalf("preferences save hidden in minimum window: %+v", save)
+	}
+	app.termPrefsModal.lineHeight = "bad"
+	app.saveTerminalPrefsModal(app.termPrefsModal)
+	view.Frame()
+	if !view.HasText("Line height must be between 1.0 and 1.5.") {
+		t.Fatalf("missing localized validation: %v", view.Texts())
+	}
+	for _, lang := range []string{LangZhCN, LangEn} {
+		app.setLanguage(lang)
+		for _, opt := range app.highlightOptions(true) {
+			id := app.hostHighlightIDByLabel(opt)
+			if got := app.hostHighlightLabel(id); got != opt {
+				t.Fatalf("highlight option %q mapped to %q", opt, got)
+			}
+		}
+	}
+	if app.highlightSchemeIDByLabel("Network") != termhighlight.SchemeNetwork {
+		t.Fatal("Network selection did not preserve its scheme identifier")
 	}
 }

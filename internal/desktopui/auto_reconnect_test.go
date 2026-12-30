@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -112,6 +113,14 @@ func TestAutoReconnectUnexpectedDropAndCancel(t *testing.T) {
 		return len(app.tabs) == 1 && app.tabs[0].status == "connected"
 	}, "initial connect")
 	tab := app.tabs[0]
+	app.runUI(func() {
+		tab.remoteFiles = &remoteFilePanel{
+			live:  tab.conn.liveSession(),
+			batch: &sftpBatchDialog{results: []sshproxy.SFTPBatchResult{{State: sshproxy.BatchUnknown, Detail: "check /srv/log"}}},
+		}
+		app.fileFocus = true
+		app.overlayReturn = tab.remoteFiles
+	})
 
 	mu.Lock()
 	_ = activeSConn.Close()
@@ -122,6 +131,17 @@ func TestAutoReconnectUnexpectedDropAndCancel(t *testing.T) {
 		defer app.uiMu.Unlock()
 		return dialCount.Load() >= 3 && tab.status == "connected" && !tab.autoReconnecting
 	}, "auto-reconnect after transient failure")
+	app.runUI(func() {
+		if tab.remoteFiles != nil || app.fileFocus || app.overlayReturn != nil {
+			t.Fatal("auto-reconnect retained drawer or focus from the old connection")
+		}
+		for _, toast := range app.pendingToasts {
+			if toast.Description == "check /srv/log" {
+				return
+			}
+		}
+		t.Fatal("auto-reconnect dropped a pending transfer warning")
+	})
 
 	// 2. Clean exit does NOT trigger auto-reconnect.
 	beforeClean := dialCount.Load()

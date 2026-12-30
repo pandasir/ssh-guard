@@ -19,14 +19,14 @@ type sftpBatchDialog struct {
 	running    bool
 	cancelling bool
 	dir        string
-	gen       uint64
-	locals    []string
-	plan      *sshproxy.SFTPBatchPlan
-	inspect   []int
-	approved  map[string]bool
-	results   []sshproxy.SFTPBatchResult
-	listState ui.ListState
-	err       string
+	gen        uint64
+	locals     []string
+	plan       *sshproxy.SFTPBatchPlan
+	inspect    []int
+	approved   map[string]bool
+	results    []sshproxy.SFTPBatchResult
+	listState  ui.ListState
+	err        string
 
 	current   string
 	processed int
@@ -116,14 +116,17 @@ func (a *App) planSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatc
 	}
 	a.touchActivity()
 	ctx, cancel := context.WithCancel(context.Background())
-	panel.busy, panel.cancel = true, cancel
+	task := panel.beginTransferTask(cancel, true)
+	epoch := a.unlockEpoch.Load()
 	b.err = ""
 	go func() {
-		defer cancel()
 		plan, err := panel.live.PlanSFTPBatch(ctx, selection)
-		a.runUI(func() {
-			if a.hasRemotePanel(tab, panel) && panel.batch == b {
-				panel.busy, panel.cancel = false, nil
+		cancel()
+		a.runUIEpoch(epoch, func() {
+			a.finishTransferCheck(tab, panel, task, func() {
+				if panel.batch != b {
+					return
+				}
 				if !a.batchSelectionCurrent(tab, panel, b) {
 					panel.batch = nil
 					panel.status, panel.failed = "原会话或目录已变更，请重新选择批次。", true
@@ -140,7 +143,7 @@ func (a *App) planSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatc
 						b.inspect = append(b.inspect, i)
 					}
 				}
-			}
+			})
 		})
 	}()
 }
@@ -151,20 +154,20 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 	}
 	a.touchActivity()
 	ctx, cancel := context.WithCancel(context.Background())
-	panel.busy, panel.cancel = true, cancel
+	task := panel.beginTransferTask(cancel, false)
 	panel.status, panel.failed = "", false
 	b.running, b.open = true, false
 	go func() {
 		defer cancel()
 		result, err := panel.live.RunSFTPBatch(ctx, b.plan, b.approved, func(processed, _ int, item sshproxy.SFTPBatchItem, copied, total int64) {
 			a.runUI(func() {
-				if a.hasRemotePanel(tab, panel) && panel.batch == b && b.running {
+				if a.hasRemotePanel(tab, panel) && panel.task == task && panel.batch == b && b.running {
 					b.current, b.processed, b.copied, b.bytes = item.Relative, processed, copied, total
 				}
 			})
 		})
 		a.runUI(func() {
-			if !a.hasRemotePanel(tab, panel) || panel.batch != b {
+			if !a.hasRemotePanel(tab, panel) || panel.task != task || panel.batch != b {
 				for _, entry := range result {
 					if entry.State == sshproxy.BatchUnknown {
 						if a.unlocked {
@@ -176,8 +179,10 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 				}
 				return
 			}
-			panel.busy, panel.cancel = false, nil
 			b.running, b.cancelling, b.results = false, false, result
+			if a.finishTransferTask(tab, panel, task, err != nil || batchNeedsReview(result)) {
+				return
+			}
 			b.listState = ui.ListState{}
 			if err != nil {
 				panel.status, panel.failed = err.Error(), true
@@ -191,7 +196,7 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 				toastLevel = "error"
 			}
 			a.pushToast("SFTP 批量传输完成", summary, toastLevel)
-			if b.upload && a.remotePanelConnected(tab, panel) && panel.list.Path == b.dir {
+			if b.upload && !task.closeAfterCancel && a.remotePanelConnected(tab, panel) && panel.list.Path == b.dir {
 				a.loadRemoteFiles(tab, panel, b.dir)
 			}
 		})
@@ -297,6 +302,10 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 	dialog := ui.DialogBase(c, &b.open, func(backdrop, body ui.Element) {
 		styleModalPanel(backdrop, body, 660)
 		body.MaxHeight(650)
+		if panel.confirmingClose() {
+			a.renderDrawerCloseActions(c, tab, panel, panel.task)
+			return
+		}
 		title := "批量下载"
 		if b.upload {
 			title = "批量上传"
@@ -340,11 +349,16 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 		})
 	})
 	if !b.running && (dialog.Dismissed() || !b.open) {
-		if panel.cancel != nil && b.results == nil {
-			panel.cancel()
-			panel.busy, panel.cancel = false, nil
+		if task := panel.task; task != nil && task.checking {
+			b.open = true
+			if task.confirmClose {
+				a.answerDrawerClose(tab, panel, task, false)
+			} else {
+				a.requestDrawerClose(tab, panel)
+			}
+			return
 		}
-		if b.results == nil && !b.running {
+		if b.results == nil {
 			panel.batch = nil
 		}
 	}

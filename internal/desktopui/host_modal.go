@@ -3,6 +3,7 @@ package desktopui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -234,7 +235,7 @@ func (a *App) saveHostForm() {
 	address := strings.TrimSpace(f.address)
 	if name == "" || address == "" || username == "" {
 		f.activeTab = 0
-		f.errMsg = "名称、地址和用户名不能为空"
+		f.errMsg = a.tr("名称、地址和用户名不能为空", "Name, host and username are required")
 		return
 	}
 	portStr := strings.TrimSpace(f.port)
@@ -243,7 +244,7 @@ func (a *App) saveHostForm() {
 		parsed, err := strconv.Atoi(portStr)
 		if err != nil || parsed <= 0 || parsed > 65535 {
 			f.activeTab = 0
-			f.errMsg = "端口必须为 1 到 65535 之间的整数"
+			f.errMsg = a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535")
 			return
 		}
 		port = parsed
@@ -263,7 +264,7 @@ func (a *App) saveHostForm() {
 		seconds, err := strconv.Atoi(raw)
 		if err != nil || seconds < 0 || seconds > 3600 {
 			f.activeTab = 1
-			f.errMsg = "SSH 心跳间隔必须介于 0 和 3600 秒之间。"
+			f.errMsg = a.tr("SSH 心跳间隔必须介于 0 和 3600 秒之间。", "Keep-alive interval must be between 0 and 3600 seconds.")
 			return
 		}
 		keepAliveSeconds = seconds
@@ -280,7 +281,7 @@ func (a *App) saveHostForm() {
 	case store.RoutePTYJump:
 		if len(f.jumpIDs) == 0 {
 			f.activeTab = 1
-			f.errMsg = "交互式 PTY 跳板模式至少需要选择一台跳板机"
+			f.errMsg = a.tr("交互式 PTY 跳板模式至少需要选择一台跳板机", "Choose at least one jump host for interactive PTY mode")
 			return
 		}
 		var err error
@@ -309,7 +310,7 @@ func (a *App) saveHostForm() {
 	if f.editingID != 0 {
 		h, err = a.store.GetHost(f.editingID)
 		if err != nil {
-			f.errMsg = "读取原主机配置失败: " + err.Error()
+			f.errMsg = a.tr("读取原主机配置失败: ", "Could not read the saved host: ") + err.Error()
 			return
 		}
 	}
@@ -368,7 +369,7 @@ func (a *App) saveHostForm() {
 		crypto.Zeroize(buf)
 		if err != nil {
 			f.activeTab = 1
-			f.errMsg = "加密 PTY 二级密码失败: " + err.Error()
+			f.errMsg = a.tr("加密 PTY 二级密码失败: ", "Could not encrypt the PTY credential: ") + err.Error()
 			return
 		}
 		h.EncPTYSecretDEK, h.EncPTYSecretData = env.EncDEK, env.EncSecret
@@ -379,7 +380,7 @@ func (a *App) saveHostForm() {
 		crypto.Zeroize(buf)
 		if err != nil {
 			f.activeTab = 1
-			f.errMsg = "加密 PTY TOTP 密钥失败: " + err.Error()
+			f.errMsg = a.tr("加密 PTY TOTP 密钥失败: ", "Could not encrypt the PTY TOTP key: ") + err.Error()
 			return
 		}
 		h.EncPTYTOTPDEK, h.EncPTYTOTPData = env.EncDEK, env.EncSecret
@@ -389,14 +390,14 @@ func (a *App) saveHostForm() {
 	if h.ID == 0 {
 		id, err := writer.CreateHost(h)
 		if err != nil {
-			f.errMsg = "保存主机失败: " + err.Error()
+			f.errMsg = a.tr("保存主机失败: ", "Could not save host: ") + err.Error()
 			return
 		}
 		a.store.AddAuditLog(id, h.Name, "HOST_CREATE", "INFO", "desktop-local",
 			fmt.Sprintf("新增主机 %s@%s:%d (%s)", h.Username, h.Address, h.Port, h.AuthType))
 	} else {
 		if err := writer.UpdateHost(h); err != nil {
-			f.errMsg = "更新主机失败: " + err.Error()
+			f.errMsg = a.tr("更新主机失败: ", "Could not update host: ") + err.Error()
 			return
 		}
 		if a.jumpPool != nil {
@@ -406,7 +407,7 @@ func (a *App) saveHostForm() {
 	}
 	a.closeHostModal()
 	_ = a.loadHosts()
-	a.pushToast("主机已保存", name, "info")
+	a.pushToast(a.tr("主机已保存", "Host Saved"), name, "info")
 }
 
 func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, phrase string) error {
@@ -436,7 +437,7 @@ func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, ph
 		return nil
 	}
 	if auth != store.AuthPassword && auth != store.AuthPrivateKey {
-		return fmt.Errorf("请选择有效的认证方式")
+		return errors.New(a.tr("请选择有效的认证方式", "Choose an authentication method"))
 	}
 	if auth == store.AuthPrivateKey && keyID != 0 {
 		h.AuthType, h.SSHKeyID = auth, keyID
@@ -446,14 +447,14 @@ func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, ph
 	}
 	changed := auth != h.AuthType || h.SSHKeyID != 0
 	if secret == "" && (changed || h.EncSecretData == "") {
-		return fmt.Errorf("请填写认证凭据")
+		return errors.New(a.tr("请填写认证凭据", "Enter credentials"))
 	}
 	if secret != "" {
 		buf := []byte(secret)
 		env, err := a.vault.EncryptSecret(buf)
 		crypto.Zeroize(buf)
 		if err != nil {
-			return fmt.Errorf("加密凭据失败: %w", err)
+			return fmt.Errorf(a.tr("加密凭据失败: %w", "Could not encrypt credentials: %w"), err)
 		}
 		h.EncSecretDEK, h.EncSecretData = env.EncDEK, env.EncSecret
 	}
@@ -465,7 +466,7 @@ func (a *App) saveHostCredentials(h *store.Host, form *hostFormState, secret, ph
 		env, err := a.vault.EncryptSecret(buf)
 		crypto.Zeroize(buf)
 		if err != nil {
-			return fmt.Errorf("加密私钥口令失败: %w", err)
+			return fmt.Errorf(a.tr("加密私钥口令失败: %w", "Could not encrypt passphrase: %w"), err)
 		}
 		h.EncPassDEK, h.EncPassData = env.EncDEK, env.EncSecret
 	}
@@ -489,7 +490,7 @@ func (a *App) triggerPickPrivateKey() {
 			}
 			a.hostModal.pickingKey = false
 			if err != nil {
-				a.hostModal.errMsg = "读取私钥文件失败: " + err.Error()
+				a.hostModal.errMsg = a.tr("读取私钥文件失败: ", "Could not read the key file: ") + err.Error()
 				return
 			}
 			if content != "" {
@@ -505,60 +506,36 @@ func (a *App) renderHostModal(c *ui.Context) {
 		return
 	}
 	f := &a.hostModal
-	title := "新增 SSH 主机"
+	title := a.tr("新增 SSH 主机", "New SSH Host")
 	secretHint := " *"
 	if f.editingID != 0 {
-		title = "编辑 SSH 主机"
-		secretHint = "（留空则保留原加密凭据）"
+		title = a.tr("编辑 SSH 主机", "Edit SSH Host")
+		secretHint = a.tr("（留空则保留原加密凭据）", " (leave blank to keep the saved credential)")
 	}
 
 	m := ui.DialogBase(c, &a.hostOpen, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 560)
-		panel.MaxHeight(660)
+		_, height := c.Size()
+		panel.MaxHeight(min(660, height-32))
 
-		modalHeader(c, title, a.closeHostModal)
+		a.modalHeader(c, title, a.closeHostModal)
 
-		// 3-tab segmented bar with configuration badges.
-		routeBadge := ""
-		var routeParts []string
-		if len(f.jumpIDs) > 0 {
-			routeParts = append(routeParts, fmt.Sprintf("%d 跳", len(f.jumpIDs)))
-		}
-		if f.proxyKind == store.ProxyHTTP {
-			routeParts = append(routeParts, "HTTP")
-		} else if f.proxyKind == store.ProxySOCKS5 {
-			routeParts = append(routeParts, "SOCKS5")
-		}
-		if f.routePending && len(f.jumpIDs) == 0 && !f.confirmDirect {
-			routeParts = append(routeParts, "待确认")
-		}
-		if len(routeParts) > 0 {
-			routeBadge = " · " + strings.Join(routeParts, " / ")
-		}
-		metaCount := len(f.tagIDs)
-		if f.groupID != 0 {
-			metaCount++
-		}
-		metaBadge := ""
-		if metaCount > 0 {
-			metaBadge = fmt.Sprintf(" (%d)", metaCount)
-		}
 		tabItems := []struct {
 			idx   int
 			label string
 		}{
 			{0, a.tr("连接与认证", "Connection & Auth")},
-			{1, a.tr("路由与网络", "Routing & Network") + routeBadge},
-			{2, a.tr("分组与备注", "Group & Notes") + metaBadge},
+			{1, a.tr("路由与网络", "Routing & Network")},
+			{2, a.tr("分组与备注", "Group & Notes")},
 		}
-		ui.Row(c).Gap(6).Padding(4).Radius(9).Background(colInputBg).Border(1, colBorder).Children(func() {
+		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(colInputBg).Children(func() {
 			for _, item := range tabItems {
 				selected := f.activeTab == item.idx
 				tabBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-tab-%d", item.idx))).Grow(1).Padding(6, 10).Radius(6).Cursor(ui.CursorPointer)
 				if selected {
-					tabBtn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+					tabBtn.Background(colSelection)
 				} else if tabBtn.Hovered() {
-					tabBtn.Background(ui.RGBA(148, 163, 184, 0.08))
+					tabBtn.Background(colSurfaceBtnHover)
 				}
 				fg := colTextMuted
 				if selected {
@@ -602,10 +579,9 @@ func (a *App) renderHostModal(c *ui.Context) {
 }
 
 func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secretHint string) {
-	sectionBg := ui.RGBA(15, 23, 42, 0.55)
 
-	// Card 1: Basic connection (2 clean rows: Name, then Address + Port + Username)
-	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(8).Children(func() {
+	// Connection settings.
+	ui.Column(c).Padding(6, 2).Gap(8).Children(func() {
 		ui.Field(c, a.tr("主机名称 *", "Name *"), func() {
 			if ui.TextInput(c.Key("host-name"), &f.name).Placeholder(a.tr("例如：生产-Web-01", "e.g. prod-web-01")).AutoFocus().Submitted() {
 				a.saveHostForm()
@@ -636,8 +612,8 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		})
 	})
 
-	// Card 2: Authentication (single-row 4-way segmented control + credential fields)
-	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(9).Children(func() {
+	ui.Divider(c).Background(colDivider)
+	ui.Column(c).Padding(6, 2).Gap(9).Children(func() {
 		authChoices := []struct {
 			kind  store.AuthType
 			label string
@@ -653,10 +629,10 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 				btn := ui.ButtonBase(c.Key(fmt.Sprintf("auth-opt-%s", opt.kind))).Grow(1).Padding(6, 6).Radius(6).Cursor(ui.CursorPointer)
 				fg := colTextMuted
 				if selected {
-					btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+					btn.Background(colSelection)
 					fg = colTextPrimary
 				} else if btn.Hovered() {
-					btn.Background(ui.RGBA(148, 163, 184, 0.08))
+					btn.Background(colSurfaceBtnHover)
 					fg = colTextSecondary
 				}
 				btn.Center().Children(func() {
@@ -720,7 +696,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 	})
 
 	// Compact single-row security, OTP and recording toggles
-	ui.Row(c).Padding(9, 12).Radius(8).Background(ui.RGBA(15, 23, 42, 0.42)).Border(1, colBorder).
+	ui.Row(c).Padding(10, 2, 4, 2).BorderWidth(1, 0, 0, 0).BorderColor(colDivider).
 		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
 		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, a.tr("高危命令守卫", "Command Guard")).
 			Tooltip(a.tr("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界", "Client-side guard against destructive commands like rm -rf /, mkfs, and dd"))
@@ -734,8 +710,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 }
 
 func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
-	sectionBg := ui.RGBA(15, 23, 42, 0.55)
-	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
+	ui.Column(c).Padding(6, 2).Gap(10).Children(func() {
 		ui.Field(c, a.tr("路由模式", "Route Mode"), func() {
 			modes := []struct {
 				mode  store.RouteMode
@@ -751,10 +726,10 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 					btn := ui.ButtonBase(c.Key("route-mode-"+string(item.mode))).Grow(1).Padding(5, 6).Radius(6).Cursor(ui.CursorPointer)
 					fg := colTextMuted
 					if selected {
-						btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+						btn.Background(colSelection)
 						fg = colTextPrimary
 					} else if btn.Hovered() {
-						btn.Background(ui.RGBA(148, 163, 184, 0.08))
+						btn.Background(colSurfaceBtnHover)
 						fg = colTextSecondary
 					}
 					btn.Center().Children(func() {
@@ -794,21 +769,21 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 		}
 
 		if f.routeMode == store.RoutePTYJump {
-			ui.Field(c, "交互式堡垒机模板", func() {
+			ui.Field(c, a.tr("交互式堡垒机模板", "Interactive Bastion Template"), func() {
 				templates := []struct {
 					id    string
 					label string
 				}{
 					{sshproxy.PTYTemplateJumpServerV4TUI, "JumpServer v4 (TUI)"},
 					{sshproxy.PTYTemplateJumpServerDirect, "JumpServer (Opt>)"},
-					{sshproxy.PTYTemplateMenuSelect, "菜单选号"},
-					{sshproxy.PTYTemplateSecondarySSH, "二级 ssh"},
+					{sshproxy.PTYTemplateMenuSelect, a.tr("菜单选号", "Menu Selection")},
+					{sshproxy.PTYTemplateSecondarySSH, a.tr("二级 ssh", "Nested SSH")},
 				}
 				ui.Row(c).Wrap().Gap(6).Children(func() {
 					for _, tmpl := range templates {
 						btn := subtleButton(c.Key("pty-tmpl-"+tmpl.id), tmpl.label, 4, 9)
 						if f.ptyTemplate == tmpl.id {
-							btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
+							btn.Background(colSelection)
 						}
 						if btn.Clicked() {
 							f.applyPTYTemplate(tmpl.id)
@@ -818,39 +793,39 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 			})
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Column(c).Grow(2).Children(func() {
-					ui.Field(c, "目标 Shell 提示符正则", func() {
+					ui.Field(c, a.tr("目标 Shell 提示符正则", "Target Shell Prompt Pattern"), func() {
 						if ui.TextInput(c.Key("pty-prompt-re"), &f.ptyPromptRegex).Placeholder(`[$#>]\s*$`).Submitted() {
 							a.saveHostForm()
 						}
 					})
 				})
 				ui.Column(c).Width(100).Children(func() {
-					ui.Field(c, "步骤超时(秒)", func() {
+					ui.Field(c, a.tr("步骤超时(秒)", "Timeout (s)"), func() {
 						if ui.TextInput(c.Key("pty-timeout"), &f.ptyTimeoutSec).Placeholder("15").Submitted() {
 							a.saveHostForm()
 						}
 					})
 				})
 			})
-			ui.Field(c, "Expect/Send 步骤 (JSON)", func() {
+			ui.Field(c, a.tr("Expect/Send 步骤 (JSON)", "Expect/Send Steps (JSON)"), func() {
 				ui.TextArea(c.Key("pty-steps-json"), &f.ptyStepsJSON).Height(78).
-					Tooltip("自动登录阶段将暂停录像以保护二次凭据")
+					Tooltip(a.tr("自动登录阶段将暂停录像以保护二次凭据", "Recording pauses during automatic login to protect credentials"))
 			})
-			secHint := "（可选）"
+			secHint := a.tr("（可选）", " (optional)")
 			if f.hasPTYSecret {
-				secHint = "（已保存，留空保留原值）"
+				secHint = a.tr("（已保存，留空保留原值）", " (saved, leave blank to keep)")
 			}
-			totpHint := "（可选 Base32）"
+			totpHint := a.tr("（可选 Base32）", " (optional Base32)")
 			if f.hasPTYTOTP {
-				totpHint = "（已保存，留空保留原值）"
+				totpHint = a.tr("（已保存，留空保留原值）", " (saved, leave blank to keep)")
 			}
-			ui.Field(c, "PTY 二级密码"+secHint, func() {
-				if ui.TextInput(c.Key(fmt.Sprintf("pty-sec-%d", f.secretGen)), &f.ptySecret).Password().Placeholder("留空不修改").Submitted() {
+			ui.Field(c, a.tr("PTY 二级密码", "PTY Secondary Secret")+secHint, func() {
+				if ui.TextInput(c.Key(fmt.Sprintf("pty-sec-%d", f.secretGen)), &f.ptySecret).Password().Placeholder(a.tr("留空不修改", "Leave blank to keep")).Submitted() {
 					a.saveHostForm()
 				}
 			})
-			ui.Field(c, "PTY TOTP 密钥"+totpHint, func() {
-				if ui.TextInput(c.Key(fmt.Sprintf("pty-totp-%d", f.secretGen)), &f.ptyTOTP).Password().Placeholder("Base32 密钥，如 JBSWY3DPEHPK3PXP").Submitted() {
+			ui.Field(c, a.tr("PTY TOTP 密钥", "PTY TOTP Key")+totpHint, func() {
+				if ui.TextInput(c.Key(fmt.Sprintf("pty-totp-%d", f.secretGen)), &f.ptyTOTP).Password().Placeholder(a.tr("Base32 密钥", "Base32 key")).Submitted() {
 					a.saveHostForm()
 				}
 			})
@@ -883,14 +858,13 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 }
 
 func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
-	sectionBg := ui.RGBA(15, 23, 42, 0.55)
-	ui.Column(c).Padding(12).Radius(9).Background(sectionBg).Border(1, colBorder).Gap(10).Children(func() {
+	ui.Column(c).Padding(6, 2).Gap(10).Children(func() {
 		a.renderHostFormLabels(c, f)
-		hlOpts := hostHighlightOptions()
-		curHL := hostHighlightLabel(f.highlightScheme)
+		hlOpts := a.highlightOptions(true)
+		curHL := a.hostHighlightLabel(f.highlightScheme)
 		ui.Field(c, a.tr("语法高亮", "Syntax Highlighting"), func() {
 			if ui.Select(c.Key("host-highlight-scheme"), &curHL, hlOpts).Changed() {
-				f.highlightScheme = hostHighlightIDByLabel(curHL)
+				f.highlightScheme = a.hostHighlightIDByLabel(curHL)
 			}
 		})
 		ui.Field(c, a.tr("备注", "Notes"), func() {
@@ -903,18 +877,18 @@ func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
 
 func (a *App) renderAgentFields(c *ui.Context, f *hostFormState) {
 	if !strings.HasPrefix(a.platform, "windows/") {
-		ui.Text(c, "使用 SSH_AUTH_SOCK 指向的本机 Agent。").TextColor(colTextMuted)
+		ui.Text(c, a.tr("使用 SSH_AUTH_SOCK 指向的本机 Agent。", "Use the local agent from SSH_AUTH_SOCK.")).TextColor(colTextMuted)
 		return
 	}
 	ui.Field(c, "Windows SSH Agent", func() {
 		ui.RadioGroup(c, func() {
-			ui.Radio(c, &f.agentProvider, store.AgentOpenSSH, "系统 OpenSSH")
+			ui.Radio(c, &f.agentProvider, store.AgentOpenSSH, a.tr("系统 OpenSSH", "System OpenSSH"))
 			ui.Radio(c, &f.agentProvider, store.AgentPageant, "Pageant")
 		}).Row().Gap(10)
 	})
 	if f.agentProvider == store.AgentPageant {
-		ui.Field(c, "Pageant 本机命名管道", func() {
-			if ui.TextInput(c.Key("host-pageant-pipe"), &f.agentPipe).Placeholder("粘贴 Pageant 导出的 IdentityAgent 路径").Submitted() {
+		ui.Field(c, a.tr("Pageant 本机命名管道", "Pageant Local Named Pipe"), func() {
+			if ui.TextInput(c.Key("host-pageant-pipe"), &f.agentPipe).Placeholder(a.tr("粘贴 Pageant 导出的 IdentityAgent 路径", "Paste the IdentityAgent path exported by Pageant")).Submitted() {
 				a.saveHostForm()
 			}
 		})

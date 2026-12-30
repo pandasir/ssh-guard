@@ -105,7 +105,7 @@ func TestDesktopAppBootstrapAndUnlockScreen(t *testing.T) {
 	defer app.Shutdown()
 
 	tt := ui.NewTester(app.View, 1280, 820)
-	if !tt.HasText("SSH-GUARD") {
-		t.Fatalf("expected SSH-GUARD badge on unlock view, got %q", tt.Texts())
+	if !tt.HasText("主密码") || !tt.HasText("创建保险库") || !tt.HasText("从加密备份恢复") {
+		t.Fatalf("expected first-run vault controls, got %q", tt.Texts())
 	}
 }

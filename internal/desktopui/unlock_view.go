@@ -82,45 +82,20 @@ func (a *App) submitUnlock() {
 
 func (a *App) renderUnlockView(c *ui.Context) {
 	title := a.tr("解锁凭证保险库", "Unlock Vault")
-	btnLabel := a.tr("解锁进入面板", "Unlock")
+	btnLabel := a.tr("解锁", "Unlock")
 	if !a.initialized {
 		title = a.tr("初始化主密钥 (首次启动)", "Create Master Password")
-		btnLabel = a.tr("创建保险库并进入", "Create Vault")
+		btnLabel = a.tr("创建保险库", "Create Vault")
 	}
 
-	ui.Column(c).Fill().Center().Background(colCanvasBg).
-		RadialGradient(ui.RadialGradient{
-			Center: ui.Point{X: 0.5, Y: 0.42},
-			Radius: 420,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
-				{Color: ui.RGBA(26, 72, 164, 0.24), At: 0},
-				{Color: ui.RGBA(14, 34, 78, 0.10), At: 0.48},
-				{Color: colCanvasBg, At: 1},
-			},
-		}).Children(func() {
-		ui.Column(c).Width(430).Padding(28).Gap(15).Radius(14).
+	ui.Column(c).Fill().Center().Background(colCanvasBg).Children(func() {
+		ui.Column(c).Width(410).Padding(24).Gap(14).Radius(12).
 			Background(colModalBg).Border(1, colBorderStrong).
-			Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, 0.58)).
 			Children(func() {
-				// Brand row
 				ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(30, 30).Radius(8).Center().
-							LinearGradient(ui.LinearGradient{
-								From:  ui.RGBA(77, 143, 248, 0.26),
-								To:    ui.RGBA(31, 91, 212, 0.34),
-								Angle: 145,
-							}).
-							Border(1, ui.RGBA(147, 197, 253, 0.32)).
-							Children(func() {
-								ui.Icon(c, iconShieldLockSVG).Size(16, 16).TextColor(colAccentText)
-							})
-						ui.Box(c).Padding(3, 9).Radius(999).
-							Background(ui.RGBA(59, 130, 246, 0.14)).Border(1, ui.RGBA(96, 165, 250, 0.34)).
-							Children(func() {
-								ui.Text(c, "SSH-GUARD").FontSize(11).Bold().LetterSpacing(0.4).TextColor(colAccentText)
-							})
+						ui.Icon(c, iconLockSVG).Size(18, 18).TextColor(colTextSecondary)
+						ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(colTextPrimary)
 					})
 					toggleLabel := "EN"
 					nextLang := LangEn
@@ -130,25 +105,19 @@ func (a *App) renderUnlockView(c *ui.Context) {
 						nextLang = LangZhCN
 						tip = "切换到简体中文"
 					}
-					if subtleButton(c.Key("unlock-lang-toggle"), toggleLabel, 3, 8).Tooltip(tip).Clicked() {
+					if subtleButton(c.Key("unlock-lang-toggle"), toggleLabel, 3, 8).Label(tip).Tooltip(tip).Clicked() {
 						a.setLanguage(nextLang)
 					}
 				})
 
-				ui.Text(c, title).FontSize(20).Bold().TextColor(colTextPrimary)
-				if !a.initialized {
-					ui.Text(c, a.tr("主密码仅在内存中用于解密本地凭据，绝不写入磁盘。", "Your master password stays in memory only and is never written to disk.")).
-						FontSize(12).LineHeight(1.55).TextColor(colTextMuted)
-				}
-
 				if a.unlockInfo != "" {
 					bg, border, fg := colWarnBg, colWarnBorder, colWarn
 					if strings.HasPrefix(a.unlockInfo, "已") || strings.HasPrefix(a.unlockInfo, "Restored") || strings.HasPrefix(a.unlockInfo, "Vault") {
-						bg = ui.RGBA(59, 130, 246, 0.14)
-						border = ui.RGBA(96, 165, 250, 0.36)
+						bg = colSelection
+						border = colBorderStrong
 						fg = colAccentText
 					}
-					ui.Box(c).Padding(8, 10).Radius(7).
+					ui.Box(c).Padding(8, 10).Radius(6).
 						Background(bg).Border(1, border).
 						Children(func() {
 							ui.Text(c, a.unlockInfo).FontSize(12).TextColor(fg)
@@ -182,13 +151,7 @@ func (a *App) renderUnlockView(c *ui.Context) {
 					}
 				})
 
-				if a.unlockErr != "" {
-					ui.Box(c).Padding(8, 10).Radius(7).
-						Background(colDangerBg).Border(1, colDangerBorder).
-						Children(func() {
-							ui.Text(c, a.unlockErr).FontSize(12).TextColor(colDanger)
-						})
-				}
+				errorBanner(c, a.unlockErr)
 
 				if glowPrimaryButton(c, btnLabel, 9, 16).FillWidth().Clicked() {
 					a.submitUnlock()

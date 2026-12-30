@@ -6,6 +6,8 @@ import (
 
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func newUnlockedTestApp(t *testing.T) *App {
@@ -135,7 +137,16 @@ func TestBastionQuickJumpParsingFocusIsolationAndLockCleanup(t *testing.T) {
 	bastionID := app.hosts[0].ID
 
 	// Quick-jump modal must block terminal auto-focus.
-	app.openQuickJumpModal(bastionID)
+	view := ui.NewTester(app.View, 960, 640)
+	if err := view.RightClick("选择主机 jump-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("临时直连"); err != nil {
+		t.Fatal(err)
+	}
+	if app.quickJump.bastionID != bastionID {
+		t.Fatal("sidebar quick jump lost source bastion")
+	}
 	if !app.hasBlockingModal(nil) || app.terminalShouldAutoFocus(nil) {
 		t.Fatal("quick-jump modal did not isolate terminal focus")
 	}
@@ -186,6 +197,55 @@ func TestBastionQuickJumpParsingFocusIsolationAndLockCleanup(t *testing.T) {
 	}
 	if app.jumpPool.ActiveCount() != 0 {
 		t.Fatalf("LockVault did not drain jumpPool, active=%d", app.jumpPool.ActiveCount())
+	}
+}
+
+func TestBastionQuickJumpChoiceByIDAndStaleRoute(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	writer := testCredentialWriter(t, app)
+	host := store.Host{IsBastion: true, Name: "gateway", Username: "ops", Address: "192.0.2.1", Port: 22, AuthType: store.AuthAgent}
+	first, err := writer.CreateHost(&host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := writer.CreateHost(&host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.loadHosts(); err != nil {
+		t.Fatal(err)
+	}
+	pending := store.Host{ID: 88, Name: "pending", IsBastion: true, AuthType: store.AuthPending}
+	app.hosts = append([]store.Host{pending}, app.hosts...)
+	app.openQuickJumpModal(pending.ID)
+	if app.quickJump.open {
+		t.Fatal("pending bastion opened quick jump")
+	}
+	app.openQuickJumpModal(first)
+	view := ui.NewTester(app.View, 960, 640)
+	clickNavigation(t, view, "选择跳板机")
+	labels := app.inventoryLabels()
+	if labels[first] == labels[second] || len(view.Menu()) != 2 {
+		t.Fatalf("ambiguous or pending choice: %v", view.Menu())
+	}
+	if err := view.ChooseMenuItem(labels[second]); err != nil {
+		t.Fatal(err)
+	}
+	if app.quickJump.bastionID != second {
+		t.Fatal("same-endpoint choice lost its saved ID")
+	}
+	host.ID = second
+	host.RoutePending = true
+	if err := writer.UpdateHost(&host); err != nil {
+		t.Fatal(err)
+	}
+	app.quickJump.targetInput = "ops@192.0.2.20"
+	app.submitQuickJump()
+	if len(app.tabs) != 0 || app.quickJump.bastionID != 0 || app.quickJump.errMsg == "" {
+		t.Fatal("stale route accepted or silently redirected")
+	}
+	if len(app.bastionHosts()) != 2 || len(app.connectableBastions()) != 1 {
+		t.Fatal("pending bastions must remain available for inventory filtering only")
 	}
 }
 

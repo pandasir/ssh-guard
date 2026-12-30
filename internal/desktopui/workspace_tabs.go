@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"ssh-guard/internal/sshproxy"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,12 +41,8 @@ func (a *App) cycleWorkspacePane(delta int) {
 	if active == nil || active.workspace == nil {
 		return
 	}
-	var panes []*SessionTab
-	for _, t := range a.tabs {
-		if t.workspace == active.workspace {
-			panes = append(panes, t)
-		}
-	}
+	var storage [maxWorkspacePanes]*SessionTab
+	panes := active.workspace.root.orderedPanes(storage[:0])
 	if len(panes) < 2 {
 		return
 	}
@@ -69,6 +67,7 @@ func (pane *SessionTab) promptTarget(name string) string {
 
 type terminalWorkspaceTab struct {
 	id        int
+	collapsed bool
 	root      *terminalPaneLayout
 	active    *SessionTab
 	zoomed    *SessionTab
@@ -108,12 +107,27 @@ func (a *App) isSyncInputActive() bool {
 	return a.canToggleSyncInput() && active.workspace.syncInput.Load()
 }
 
-func (a *App) syncInputPaneCount() int {
-	active := a.activeSessionTab()
-	if active == nil || active.workspace == nil {
-		return 0
+type syncRecipient struct {
+	pane    *SessionTab
+	live    *sshproxy.LiveSession
+	attempt uint64
+}
+
+// Use the same live connections as TabConn.Write, including zoomed-out panes.
+func (a *App) syncRecipients(source *SessionTab) []syncRecipient {
+	if source == nil || source.workspace == nil || !source.workspace.syncInput.Load() {
+		return nil
 	}
-	return active.workspace.root.count()
+	var recipients []syncRecipient
+	for _, pane := range a.tabs {
+		if pane.workspace != source.workspace || pane.closing || pane.conn == nil {
+			continue
+		}
+		if live := pane.conn.liveSession(); live != nil {
+			recipients = append(recipients, syncRecipient{pane, live, pane.dialAttempt})
+		}
+	}
+	return recipients
 }
 
 func (a *App) toggleWorkspaceSyncInput() {
@@ -245,13 +259,13 @@ func (a *App) splitTerminalPane(source *SessionTab, hostID int64, vertical bool)
 		var err error
 		host, err = a.store.GetHost(hostID)
 		if err != nil {
-			a.pushToast("无法分屏", "读取主机配置失败: "+err.Error(), "error")
+			a.pushToast(a.tr("无法分屏", "Could not split pane"), a.tr("读取主机配置失败: ", "Could not load host: ")+err.Error(), "error")
 			return
 		}
 	}
 	pane, err := a.newSSHPane(*host)
 	if err != nil {
-		a.pushToast("无法分屏", err.Error(), "error")
+		a.pushToast(a.tr("无法分屏", "Could not split pane"), err.Error(), "error")
 		return
 	}
 	if sameEphemeral {
@@ -263,6 +277,7 @@ func (a *App) splitTerminalPane(source *SessionTab, hostID int64, vertical bool)
 		}
 	}
 	pane.workspace = group
+	pane.sequence = a.nextSessionSequence(pane)
 	*leaf = terminalPaneLayout{
 		first: &terminalPaneLayout{pane: source}, second: &terminalPaneLayout{pane: pane},
 		vertical: vertical, percent: 50,
@@ -301,7 +316,12 @@ func (node *terminalPaneLayout) forPane(pane *SessionTab) *terminalPaneLayout {
 
 func (a *App) focusTerminalPane(pane *SessionTab) {
 	a.activatePane(pane)
-	if a.activeSessionTab() == pane {
+	if pane != nil && a.activeSessionTab() == pane {
+		a.releaseHostSearchFocus()
+		if pane.remoteFiles != nil {
+			pane.remoteFiles.releaseKeyboardFocus()
+		}
+		a.revealActiveSession()
 		a.terminalFocus = pane.term
 	}
 }
@@ -377,51 +397,21 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 	if pane == nil || pane.kind != tabKindSSH || pane.workspace == nil {
 		return
 	}
-	atLimit := pane.workspace.root.count() >= maxWorkspacePanes
-	rightTip := a.tr("左右分屏 (⌘D)", "Split Right (⌘D)")
-	downTip := a.tr("上下分屏 (⌘⇧D)", "Split Down (⌘⇧D)")
-	pickTip := a.tr("选择主机分屏", "Split with Host")
-	if !a.isDarwin() {
-		rightTip = a.tr("左右分屏 (Ctrl+Shift+D)", "Split Right (Ctrl+Shift+D)")
-		downTip = a.tr("上下分屏 (Ctrl+Alt+D)", "Split Down (Ctrl+Alt+D)")
+	limit := pane.workspace.root.count() >= maxWorkspacePanes
+	button := func(key string, icon *ui.SVG, label, tip string) ui.Element {
+		if limit {
+			tip = a.tr("已达 4 窗格上限", "4-pane limit reached")
+		}
+		return iconToolButtonWithTip(c.Key(key), icon, label, tip, false, limit)
 	}
-	if atLimit {
-		limitMsg := a.tr("已达 4 窗格上限", "4-pane limit reached")
-		rightTip, downTip, pickTip = limitMsg, limitMsg, limitMsg
-	}
-
-	ui.Row(c.Key("terminal-split-group")).Height(28).Radius(7).AlignItems(ui.Center).
-		Background(colSurfaceBtn).Border(1, colBorder).Children(func() {
-		segBtn := func(key, label, tip string, w float32, icon *ui.SVG, iconSize float32) bool {
-			btn := ui.ButtonBase(c.Key(key)).Label(label).Tooltip(tip).
-				Size(w, 26).Center().Radius(5).Cursor(ui.CursorPointer)
-			if atLimit {
-				applyDisabledButton(btn, true)
-			} else if btn.Hovered() {
-				btn.Background(colSurfaceBtnHover)
-			}
-			btn.Children(func() {
-				col := colTextSecondary
-				if btn.Hovered() && !atLimit {
-					col = colTextPrimary
-				}
-				ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(col)
-			})
-			return btn.Clicked() && !atLimit
-		}
-
-		if segBtn("split-right", a.tr("左右分屏", "Split Right"), rightTip, 28, iconSplitRightSVG, 14) {
-			a.splitTerminalPane(pane, pane.host.ID, false)
-		}
-		ui.Box(c).Size(1, 14).Background(colDivider)
-		if segBtn("split-down", a.tr("上下分屏", "Split Down"), downTip, 28, iconSplitDownSVG, 14) {
-			a.splitTerminalPane(pane, pane.host.ID, true)
-		}
-		ui.Box(c).Size(1, 14).Background(colDivider)
-		if segBtn("split-picker", a.tr("选择主机分屏", "Split with Host"), pickTip, 22, iconChevronDownSVG, 12) {
-			a.openSplitPicker(false)
-		}
-	})
+	right := a.tr("左右分屏", "Split Right")
+	down := a.tr("上下分屏", "Split Down")
+	picker := a.tr("选择主机分屏", "Split with Host")
+	button("split-right", iconSplitRightSVG, right, right+" ("+a.paletteShortcut("⌘D", "Ctrl+Shift+D")+")").
+		OnClick(func() { a.splitTerminalPane(pane, pane.host.ID, false) })
+	button("split-down", iconSplitDownSVG, down, down+" ("+a.paletteShortcut("⌘⇧D", "Ctrl+Alt+D")+")").
+		OnClick(func() { a.splitTerminalPane(pane, pane.host.ID, true) })
+	button("split-picker", iconChevronDownSVG, picker, picker).Size(18, 26).OnClick(func() { a.openSplitPicker(false) })
 }
 
 func (a *App) renderSplitPickerModal(c *ui.Context) {
@@ -521,17 +511,21 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 						a.splitTerminalPane(active, active.host.ID, a.splitPicker.vertical)
 					})
 				}
+				labels := a.inventoryLabels()
 				for _, h := range a.hosts {
-					if h.ID == active.host.ID {
+					if h.ID == active.host.ID || !canConnectHost(&h) {
 						continue
 					}
 					if !matchHost(h.Name, h.Address, h.Username) {
 						continue
 					}
 					shown++
-					host := h
-					renderRow(fmt.Sprintf("split-host-%d", host.ID), host.Name, formatHostEndpoint(host), "", func() {
-						a.splitTerminalPane(active, host.ID, a.splitPicker.vertical)
+					detail := formatHostEndpoint(h)
+					if labels[h.ID] != h.Name {
+						detail = ""
+					}
+					renderRow(fmt.Sprintf("split-host-%d", h.ID), labels[h.ID], detail, "", func() {
+						a.splitTerminalPane(active, h.ID, a.splitPicker.vertical)
 					})
 				}
 				if shown == 0 {
@@ -576,91 +570,42 @@ func (a *App) renderTerminalPaneWithSafeguard(c *ui.Context, pane *SessionTab) {
 	})
 }
 
+func (a *App) renderPaneActions(c *ui.Context, pane *SessionTab) {
+	// Keep the hit area at the top right, clear of the terminal's input line.
+	bar := ui.Row(c.Key("pane-actions")).Absolute().Top(3).Right(4).Height(26).Width(104).
+		Radius(6).AlignItems(ui.Center).Justify(ui.End).ZIndex(1)
+	if !bar.Hovered() && !bar.FocusWithin() {
+		return
+	}
+	bar.Background(colModalBg).Children(func() {
+		split := func(icon *ui.SVG, name string, vertical bool) {
+			iconToolButton(c, icon, name, false, pane.workspace.root.count() >= maxWorkspacePanes).OnClick(func() {
+				a.focusTerminalPane(pane)
+				a.splitTerminalPane(pane, pane.host.ID, vertical)
+			})
+		}
+		split(iconSplitRightSVG, a.tr("向右分屏", "Split Right"), false)
+		split(iconSplitDownSVG, a.tr("向下分屏", "Split Down"), true)
+		iconToolButton(c, iconExpandPaneSVG, a.tr("放大窗格", "Zoom Pane"), false).OnClick(func() {
+			a.focusTerminalPane(pane)
+			a.toggleWorkspacePaneZoom()
+		})
+		iconToolButton(c, iconCloseSVG, a.tr("关闭窗格", "Close Pane"), false, !a.canCloseSessions()).
+			OnClick(func() { a.closeTabByID(pane.id) })
+	})
+}
+
 func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 	if pane := node.pane; pane != nil {
-		isFocused := pane == a.activeSessionTab()
-		atLimit := pane.workspace != nil && pane.workspace.root.count() >= maxWorkspacePanes
 		ui.Column(c.Key(pane.id)).Fill().Children(func() {
-			// 2px top focus / environment safeguard indicator bar
-			focusBarCol := colDivider
-			if sev := a.hostEnvSeverity(pane); sev != envNone {
-				focusBarCol = envAccentColor(sev)
-			} else if isFocused {
-				focusBarCol = colAccent
-			}
-			ui.Box(c).FillWidth().Height(2).Background(focusBarCol)
-
-			headerBg := colSidebarBg
-			if isFocused {
-				headerBg = colTabStripBg
-			}
-			header := ui.Row(c.Key("pane-title")).Height(28).Padding(0, 8).Gap(6).
-				AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(headerBg).
-				BorderWidth(0, 0, 1, 0).BorderColor(colDivider)
-			showActions := header.Hovered() || isFocused
-			header.Children(func() {
-				label := pane.displayName()
-				if pane.authPrompt != nil {
-					label += a.tr(" · 待认证", " · Auth")
-				}
-				if pane.guardPrompt != nil {
-					label += a.tr(" · 待确认", " · Confirm")
-				}
-				titleBtn := ui.ButtonBase(c.Key("activate-pane")).
-					Label(a.trf("切换窗格 %d %s", "Focus pane %d %s", pane.id, pane.displayName())).
-					Padding(2, 4).Radius(5).Cursor(ui.CursorPointer)
-				if titleBtn.Hovered() {
-					titleBtn.Background(colSurfaceBtnHover)
-				}
-				titleBtn.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(6, 6).Radius(999).Background(statusDotColor(pane.status))
-						textCol := colTextMuted
-						if isFocused {
-							textCol = colTextPrimary
-						}
-						ui.Text(c, label).FontSize(11).TextColor(textCol).SingleLine()
-					})
-				})
-				if titleBtn.Clicked() {
-					a.focusTerminalPane(pane)
-					a.touchActivity()
-				}
-
-				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-					if showActions && !atLimit && pane.kind == tabKindSSH {
-						miniSplit := func(key, tip string, icon *ui.SVG, vertical bool) {
-							btn := ui.ButtonBase(c.Key(key)).Label(tip).Tooltip(tip).
-								Size(20, 20).Center().Radius(4).Cursor(ui.CursorPointer)
-							if btn.Hovered() {
-								btn.Background(colSurfaceBtnHover)
-							}
-							btn.Children(func() {
-								ui.Icon(c, icon).Size(12, 12).TextColor(colTextSecondary)
-							})
-							if btn.Clicked() {
-								a.focusTerminalPane(pane)
-								a.splitTerminalPane(pane, pane.host.ID, vertical)
-							}
-						}
-						miniSplit("pane-split-right", a.tr("向右分屏", "Split Right"), iconSplitRightSVG, false)
-						miniSplit("pane-split-down", a.tr("向下分屏", "Split Down"), iconSplitDownSVG, true)
-					}
-					closeBtn := ui.ButtonBase(c.Key("close-pane")).
-						Label(a.trf("关闭窗格 %d", "Close pane %d", pane.id)).Tooltip(a.tr("关闭窗格", "Close Pane")).
-						Size(20, 20).Center().Radius(4).Cursor(ui.CursorPointer)
-					if closeBtn.Hovered() {
-						closeBtn.Background(colSurfaceBtnHover)
-					}
-					closeBtn.Children(func() {
-						ui.Text(c, "×").FontSize(13).TextColor(colTextMuted).SingleLine()
-					})
-					if closeBtn.Clicked() {
-						a.closeTabByID(pane.id)
-					}
-				})
-			})
+			ui.Box(c).Height(2).FillWidth().Background(envAccentColor(a.hostEnvSeverity(pane)))
 			a.renderTerminalPane(c, pane)
+			if pane == a.activeSessionTab() && a.terminalShouldAutoFocus(pane) {
+				ui.Box(c).Absolute().Top(3).Left(0).Width(2).Height(24).Background(colAccent).PassThrough()
+			}
+			if !a.hasBlockingModal(a.activeSessionTab()) {
+				a.renderPaneActions(c, pane)
+			}
 		})
 		return
 	}
@@ -678,9 +623,13 @@ func (a *App) addWorkspaceTab(pane *SessionTab) {
 		id: pane.id, root: &terminalPaneLayout{pane: pane}, active: pane,
 	}
 	pane.workspace = ws
+	pane.sequence = a.nextSessionSequence(pane)
 	a.tabs = append(a.tabs, pane)
 	ws.refreshSyncPanes(a.tabs)
 	a.selectSessionTab(len(a.tabs) - 1)
+	a.releaseHostSearchFocus()
+	a.revealActiveSession()
+	a.terminalFocus = pane.term
 }
 
 func (a *App) activatePane(pane *SessionTab) {

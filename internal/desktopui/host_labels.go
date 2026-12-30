@@ -58,28 +58,62 @@ func labelPicker(c *ui.Context, selected *int64, defaults, labels []store.HostLa
 	return false
 }
 
-func (a *App) renderInventoryFilters(c *ui.Context) {
-	hasFilter := a.groupFilter != 0 || a.tagFilter != 0 || strings.TrimSpace(a.hostQuery) != ""
-	if len(a.hostTags) == 0 && !hasFilter {
+func (a *App) inventoryFiltered() bool {
+	return strings.TrimSpace(a.hostQuery) != "" || a.groupFilter != 0 || a.tagFilter != 0 || a.bastionFilter != 0
+}
+
+func (a *App) resetInventoryFilters() {
+	a.touchActivity()
+	a.hostQuery = ""
+	a.groupFilter, a.tagFilter, a.bastionFilter = 0, 0, 0
+}
+
+func (a *App) inventoryFilterMenu(m *ui.Menu) {
+	if !a.unlocked || a.hasOtherBlockingModal(a.activeSessionTab()) {
 		return
 	}
-	ui.Row(c).Padding(2, 12, 4, 12).Gap(5).AlignItems(ui.Center).Children(func() {
-		if len(a.hostTags) > 0 {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				if labelPicker(c.Key("tag-filter"), &a.tagFilter, []store.HostLabel{{Name: a.tr("所有标签", "All Tags")}}, a.hostTags) {
-					a.touchActivity()
-				}
-			})
+	addFilter := func(title string, options []store.HostLabel, selected *int64, all string) {
+		if len(options) == 0 {
+			return
 		}
-		if hasFilter {
-			if subtleButton(c, a.tr("清除筛选", "Clear"), 4, 8).Clicked() {
+		m.Submenu(title, func(sub *ui.Menu) {
+			if sub.Item(all).Radio(*selected == 0).Chosen() {
 				a.touchActivity()
-				a.groupFilter = 0
-				a.tagFilter = 0
-				a.hostQuery = ""
+				*selected = 0
 			}
-		}
-	})
+			for _, opt := range options {
+				if sub.Item(opt.Name).ID(fmt.Sprintf("%s-%d", title, opt.ID)).Radio(*selected == opt.ID).Chosen() {
+					a.touchActivity()
+					*selected = opt.ID
+				}
+			}
+		})
+	}
+	if len(a.hostGroups) > 0 {
+		groups := append(slices.Clone(a.hostGroups), store.HostLabel{ID: ungroupedHostFilter, Name: a.tr("未分组", "Ungrouped")})
+		addFilter(a.tr("分组", "Groups"), groups, &a.groupFilter, a.tr("所有分组", "All Groups"))
+	}
+	addFilter(a.tr("标签", "Tags"), a.hostTags, &a.tagFilter, a.tr("所有标签", "All Tags"))
+	var bastions []store.HostLabel
+	labels := a.inventoryLabels()
+	for _, h := range a.bastionHosts() {
+		bastions = append(bastions, store.HostLabel{ID: h.ID, Name: labels[h.ID]})
+	}
+	addFilter(a.tr("跳板机", "Bastions"), bastions, &a.bastionFilter, a.tr("全部", "All"))
+	if len(a.hostGroups)+len(a.hostTags)+len(bastions) > 0 {
+		m.Separator()
+	}
+	if m.Item(a.tr("管理分组和标签", "Manage Groups & Tags")).Chosen() {
+		a.touchActivity()
+		a.closeSiblingModals()
+		a.hostLabels = hostLabelDialog{open: true}
+	}
+	if m.Item(a.tr("SSH 密钥库", "SSH Key Library")).Chosen() {
+		a.openSSHKeyEditor()
+	}
+	if m.Item(a.tr("导入 OpenSSH 配置", "Import OpenSSH Config")).Chosen() {
+		a.openHostImport()
+	}
 }
 
 func (a *App) renderHostFormLabels(c *ui.Context, form *hostFormState) {

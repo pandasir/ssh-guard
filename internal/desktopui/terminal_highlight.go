@@ -227,48 +227,51 @@ func (a *App) setActiveTabHighlightScheme(schemeID string) {
 
 // --- Highlight scheme option helpers ---
 
-func highlightSchemeLabel(id string) string {
-	norm := termhighlight.NormalizeScheme(id)
-	for _, item := range termhighlight.BuiltinSchemes {
-		if item.ID == norm {
-			return item.Label
-		}
+func (a *App) highlightSchemeLabel(id string) string {
+	switch termhighlight.NormalizeScheme(id) {
+	case termhighlight.SchemeLogs:
+		return a.tr("日志", "Logs")
+	case termhighlight.SchemeNetwork:
+		return a.tr("网络设备", "Network")
+	case termhighlight.SchemeOff:
+		return a.tr("关闭", "Off")
+	default:
+		return "Linux / Shell"
 	}
-	return termhighlight.BuiltinSchemes[0].Label
 }
 
-func highlightSchemeIDByLabel(label string) string {
+func (a *App) highlightSchemeIDByLabel(label string) string {
 	for _, item := range termhighlight.BuiltinSchemes {
-		if item.Label == label {
+		if a.highlightSchemeLabel(item.ID) == label {
 			return item.ID
 		}
 	}
 	return termhighlight.SchemeLinux
 }
 
-const highlightInheritLabel = "跟随全局 / 标签"
-
-func hostHighlightOptions() []string {
+func (a *App) highlightOptions(inherit bool) []string {
 	opts := make([]string, 0, len(termhighlight.BuiltinSchemes)+1)
-	opts = append(opts, highlightInheritLabel)
+	if inherit {
+		opts = append(opts, a.hostHighlightLabel(termhighlight.SchemeInherit))
+	}
 	for _, item := range termhighlight.BuiltinSchemes {
-		opts = append(opts, item.Label)
+		opts = append(opts, a.highlightSchemeLabel(item.ID))
 	}
 	return opts
 }
 
-func hostHighlightLabel(id string) string {
+func (a *App) hostHighlightLabel(id string) string {
 	if termhighlight.NormalizeBindingScheme(id) == termhighlight.SchemeInherit {
-		return highlightInheritLabel
+		return a.tr("跟随全局 / 标签", "Use Global or Tag Setting")
 	}
-	return highlightSchemeLabel(id)
+	return a.highlightSchemeLabel(id)
 }
 
-func hostHighlightIDByLabel(label string) string {
-	if label == highlightInheritLabel {
+func (a *App) hostHighlightIDByLabel(label string) string {
+	if label == a.hostHighlightLabel(termhighlight.SchemeInherit) {
 		return termhighlight.SchemeInherit
 	}
-	return highlightSchemeIDByLabel(label)
+	return a.highlightSchemeIDByLabel(label)
 }
 
 // --- Custom Highlight Rules & Tag Bindings Modal ---
@@ -357,7 +360,7 @@ func (a *App) saveHighlightRuleModal(d *highlightRulesDialog) {
 	if raw := strings.TrimSpace(d.priority); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < -1000 || v > 1000 {
-			d.err = "优先级需为 -1000 到 1000 之间的整数。"
+			d.err = a.tr("优先级需为 -1000 到 1000 之间的整数。", "Priority must be an integer between -1000 and 1000.")
 			return
 		}
 		prio = v
@@ -394,7 +397,7 @@ func (a *App) saveHighlightRuleModal(d *highlightRulesDialog) {
 		return
 	}
 	d.resetEditor()
-	d.info = "规则已保存并即时生效。"
+	d.info = a.tr("规则已保存并即时生效。", "Rule saved.")
 	a.reloadHighlightConfig()
 }
 
@@ -461,12 +464,13 @@ func (a *App) exportHighlightRulesAsync(d *highlightRulesDialog) {
 	}
 	d.busyIO = true
 	d.err, d.info = "", ""
+	title, filter := a.tr("导出高亮规则", "Export Highlight Rules"), a.tr("JSON 规则", "JSON Rules")
 	go func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      a.win,
-			Title:       "导出高亮规则",
+			Title:       title,
 			DefaultPath: "ssh-guard-highlight-rules.json",
-			Filters:     []mygo.FileFilter{{Name: "JSON 规则", Extensions: []string{"json"}}},
+			Filters:     []mygo.FileFilter{{Name: filter, Extensions: []string{"json"}}},
 		})
 		if err == nil && path != "" {
 			err = os.WriteFile(path, data, 0o600)
@@ -477,11 +481,11 @@ func (a *App) exportHighlightRulesAsync(d *highlightRulesDialog) {
 			}
 			d.busyIO = false
 			if err != nil {
-				d.err = "导出失败：" + err.Error()
+				d.err = a.tr("导出失败：", "Export failed: ") + err.Error()
 				return
 			}
 			if path != "" {
-				d.info = fmt.Sprintf("已导出 %d 条规则。", len(a.highlightRules))
+				d.info = a.trf("已导出 %d 条规则。", "Exported %d rules.", len(a.highlightRules))
 			}
 		})
 	}()
@@ -493,11 +497,12 @@ func (a *App) importHighlightRulesAsync(d *highlightRulesDialog) {
 	}
 	d.busyIO = true
 	d.err, d.info = "", ""
+	title, filter := a.tr("导入高亮规则", "Import Highlight Rules"), a.tr("JSON 规则", "JSON Rules")
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:  a.win,
-			Title:   "导入高亮规则",
-			Filters: []mygo.FileFilter{{Name: "JSON 规则", Extensions: []string{"json"}}},
+			Title:   title,
+			Filters: []mygo.FileFilter{{Name: filter, Extensions: []string{"json"}}},
 		})
 		var imported []termhighlight.CustomRule
 		if err == nil && len(paths) > 0 && paths[0] != "" {
@@ -529,7 +534,7 @@ func (a *App) importHighlightRulesAsync(d *highlightRulesDialog) {
 				return
 			}
 			d.resetEditor()
-			d.info = fmt.Sprintf("已导入 %d 条规则并即时生效。", len(imported))
+			d.info = a.trf("已导入 %d 条规则并即时生效。", "Imported %d rules.", len(imported))
 			a.reloadHighlightConfig()
 		})
 	}()
@@ -542,14 +547,14 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 680)
-		modalHeader(c, "终端语法高亮规则", func() { a.closeHighlightRulesModal() })
+		a.modalHeader(c, a.tr("终端语法高亮规则", "Syntax Highlighting Rules"), a.closeHighlightRulesModal)
 
 		// Compact tab switcher: Custom Rules | Tag Bindings
 		ui.Row(c).Gap(6).Children(func() {
-			for idx, label := range []string{"自定义规则", "标签方案绑定"} {
+			for idx, label := range []string{a.tr("自定义规则", "Custom Rules"), a.tr("标签方案绑定", "Tag Bindings")} {
 				btn := subtleButton(c.Key(fmt.Sprintf("hl-tab-%d", idx)), label, 4, 10)
 				if d.activeTab == idx {
-					btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.5))
+					btn.Background(colSelection)
 				}
 				if btn.Clicked() {
 					d.activeTab = idx
@@ -572,15 +577,15 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 			ui.Row(c).Gap(6).Children(func() {
 				if d.activeTab == 0 {
-					if subtleButton(c.Key("hl-export"), "导出 JSON", 5, 10).Clicked() {
+					if subtleButton(c.Key("hl-export"), a.tr("导出 JSON", "Export JSON"), 5, 10).Clicked() {
 						a.exportHighlightRulesAsync(d)
 					}
-					if subtleButton(c.Key("hl-import"), "导入 JSON", 5, 10).Clicked() {
+					if subtleButton(c.Key("hl-import"), a.tr("导入 JSON", "Import JSON"), 5, 10).Clicked() {
 						a.importHighlightRulesAsync(d)
 					}
 				}
 			})
-			if subtleButton(c.Key("hl-close"), "完成", 6, 14).Clicked() {
+			if subtleButton(c.Key("hl-close"), a.tr("完成", "Done"), 6, 14).Clicked() {
 				a.closeHighlightRulesModal()
 			}
 		})
@@ -593,15 +598,15 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDialog) {
 	// Rule list
 	ui.Scroll(c.Key("hl-rules-scroll")).MaxHeight(200).Gap(4).Padding(6).Radius(8).
-		Background(ui.RGBA(15, 23, 42, 0.45)).Border(1, colBorder).Children(func() {
+		Background(colInputBg).Border(1, colBorder).Children(func() {
 		if len(a.highlightRules) == 0 {
-			ui.Text(c, "暂无自定义规则，可在下方新增关键词或正则高亮规则。").FontSize(11.5).TextColor(colTextMuted)
+			ui.Text(c, a.tr("暂无自定义规则，可在下方新增关键词或正则高亮规则。", "No custom rules")).FontSize(11.5).TextColor(colTextMuted)
 			return
 		}
 		for _, r := range a.highlightRules {
 			rule := r
 			ui.Row(c.Key(fmt.Sprintf("hl-rule-%d", rule.ID))).Padding(5, 8).Radius(6).
-				Background(ui.RGBA(30, 41, 59, 0.45)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+				Background(colCardBg).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
 					en := rule.Enabled
 					if ui.Checkbox(c.Key(fmt.Sprintf("hl-en-%d", rule.ID)), &en, "").Changed() {
@@ -611,16 +616,16 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 					ui.Text(c, rule.Pattern).FontSize(11).TextColor(colTextMuted).SingleLine()
 				})
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					if subtleButton(c.Key(fmt.Sprintf("hl-up-%d", rule.ID)), "↑", 2, 6).Tooltip("提高优先级").Clicked() {
+					if subtleButton(c.Key(fmt.Sprintf("hl-up-%d", rule.ID)), "↑", 2, 6).Tooltip(a.tr("提高优先级", "Raise Priority")).Clicked() {
 						a.bumpHighlightRulePriority(rule, 5)
 					}
-					if subtleButton(c.Key(fmt.Sprintf("hl-dn-%d", rule.ID)), "↓", 2, 6).Tooltip("降低优先级").Clicked() {
+					if subtleButton(c.Key(fmt.Sprintf("hl-dn-%d", rule.ID)), "↓", 2, 6).Tooltip(a.tr("降低优先级", "Lower Priority")).Clicked() {
 						a.bumpHighlightRulePriority(rule, -5)
 					}
-					if subtleButton(c.Key(fmt.Sprintf("hl-ed-%d", rule.ID)), "编辑", 2, 7).Clicked() {
+					if subtleButton(c.Key(fmt.Sprintf("hl-ed-%d", rule.ID)), a.tr("编辑", "Edit"), 2, 7).Clicked() {
 						d.loadRule(rule)
 					}
-					if subtleButton(c.Key(fmt.Sprintf("hl-del-%d", rule.ID)), "删除", 2, 7).Clicked() {
+					if subtleButton(c.Key(fmt.Sprintf("hl-del-%d", rule.ID)), a.tr("删除", "Delete"), 2, 7).Clicked() {
 						a.deleteHighlightRule(rule.ID)
 					}
 				})
@@ -629,46 +634,51 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 	})
 
 	// Rule editor
-	ui.Column(c).Gap(8).Padding(10).Radius(8).Background(ui.RGBA(15, 23, 42, 0.55)).Border(1, colBorder).Children(func() {
+	ui.Column(c).Gap(8).Padding(10).Radius(8).Background(colCardBg).Border(1, colBorder).Children(func() {
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, "规则名称", func() {
-					ui.TextInput(c.Key("hl-form-name"), &d.name).Placeholder("例如：核心告警")
+				ui.Field(c, a.tr("规则名称", "Rule Name"), func() {
+					ui.TextInput(c.Key("hl-form-name"), &d.name).Placeholder(a.tr("例如：核心告警", "e.g. Service Alerts"))
 				})
 			})
 			ui.Box(c).Grow(2).Shrink(1).Children(func() {
-				ui.Field(c, "匹配内容 *", func() {
-					ui.TextInput(c.Key("hl-form-pattern"), &d.pattern).Placeholder("关键词或 Go 正则表达式")
+				ui.Field(c, a.tr("匹配内容 *", "Pattern *"), func() {
+					ui.TextInput(c.Key("hl-form-pattern"), &d.pattern).Placeholder(a.tr("关键词或 Go 正则表达式", "Keyword or Go regular expression"))
 				})
 			})
 		})
 
-		modeOptions := []string{"字面量", "正则"}
-		curMode := "字面量"
+		modeOptions := []string{a.tr("字面量", "Literal"), a.tr("正则", "Regex")}
+		curMode := modeOptions[0]
 		if d.matchMode == termhighlight.MatchModeRegex {
-			curMode = "正则"
+			curMode = modeOptions[1]
 		}
 
-		scopeOptions := []string{"全部方案", "Linux / Shell", "日志（Logs）", "网络设备（Network）"}
-		curScope := "全部方案"
+		scopeOptions := []string{
+			a.tr("全部方案", "All"),
+			a.highlightSchemeLabel(termhighlight.SchemeLinux),
+			a.highlightSchemeLabel(termhighlight.SchemeLogs),
+			a.highlightSchemeLabel(termhighlight.SchemeNetwork),
+		}
+		curScope := scopeOptions[0]
 		if d.scope != termhighlight.SchemeAll {
-			curScope = highlightSchemeLabel(d.scope)
+			curScope = a.highlightSchemeLabel(d.scope)
 		}
 
 		colorLabels := make([]string, len(termhighlight.ColorSlots))
-		curColor := termhighlight.ColorSlots[0].Label
+		curColor := ""
 		for i, cs := range termhighlight.ColorSlots {
-			colorLabels[i] = cs.Label
-			if cs.ID == d.colorSlot {
-				curColor = cs.Label
+			colorLabels[i] = a.tr(cs.Label, cs.ID)
+			if i == 0 || cs.ID == d.colorSlot {
+				curColor = colorLabels[i]
 			}
 		}
 
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, "匹配模式", func() {
+				ui.Field(c, a.tr("匹配模式", "Match Mode"), func() {
 					if ui.Select(c.Key("hl-form-mode"), &curMode, modeOptions).Changed() {
-						if curMode == "正则" {
+						if curMode == modeOptions[1] {
 							d.matchMode = termhighlight.MatchModeRegex
 						} else {
 							d.matchMode = termhighlight.MatchModeLiteral
@@ -677,21 +687,21 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 				})
 			})
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, "生效方案", func() {
+				ui.Field(c, a.tr("生效方案", "Scheme"), func() {
 					if ui.Select(c.Key("hl-form-scope"), &curScope, scopeOptions).Changed() {
-						if curScope == "全部方案" {
+						if curScope == scopeOptions[0] {
 							d.scope = termhighlight.SchemeAll
 						} else {
-							d.scope = highlightSchemeIDByLabel(curScope)
+							d.scope = a.highlightSchemeIDByLabel(curScope)
 						}
 					}
 				})
 			})
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				ui.Field(c, "语义色", func() {
+				ui.Field(c, a.tr("语义色", "Color"), func() {
 					if ui.Select(c.Key("hl-form-color"), &curColor, colorLabels).Changed() {
-						for _, cs := range termhighlight.ColorSlots {
-							if cs.Label == curColor {
+						for i, cs := range termhighlight.ColorSlots {
+							if colorLabels[i] == curColor {
 								d.colorSlot = cs.ID
 								break
 							}
@@ -700,30 +710,30 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 				})
 			})
 			ui.Box(c).Width(72).Children(func() {
-				ui.Field(c, "优先级", func() {
+				ui.Field(c, a.tr("优先级", "Priority"), func() {
 					ui.TextInput(c.Key("hl-form-prio"), &d.priority).Placeholder("10")
 				})
 			})
 		})
 
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c.Key("hl-form-icase"), &d.ignoreCase, "忽略大小写")
-			ui.Checkbox(c.Key("hl-form-bold"), &d.bold, "粗体")
-			ui.Checkbox(c.Key("hl-form-ul"), &d.underline, "下划线")
-			ui.Checkbox(c.Key("hl-form-dim"), &d.dim, "淡化")
-			ui.Checkbox(c.Key("hl-form-override"), &d.overrideFG, "覆盖原生 ANSI 颜色").
-				Tooltip("默认仅对无自定义前景色的字符生效；勾选后将强制覆盖程序原有配色")
+			ui.Checkbox(c.Key("hl-form-icase"), &d.ignoreCase, a.tr("忽略大小写", "Ignore Case"))
+			ui.Checkbox(c.Key("hl-form-bold"), &d.bold, a.tr("粗体", "Bold"))
+			ui.Checkbox(c.Key("hl-form-ul"), &d.underline, a.tr("下划线", "Underline"))
+			ui.Checkbox(c.Key("hl-form-dim"), &d.dim, a.tr("淡化", "Dim"))
+			ui.Checkbox(c.Key("hl-form-override"), &d.overrideFG, a.tr("覆盖原生 ANSI 颜色", "Override ANSI Colors")).
+				Tooltip(a.tr("默认仅对无自定义前景色的字符生效；勾选后将强制覆盖程序原有配色", "Apply highlighting even to text with an explicit ANSI foreground color"))
 		})
 
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if d.editingID != 0 {
-				if subtleButton(c.Key("hl-form-reset"), "取消编辑", 4, 10).Clicked() {
+				if subtleButton(c.Key("hl-form-reset"), a.tr("取消编辑", "Cancel Edit"), 4, 10).Clicked() {
 					d.resetEditor()
 				}
 			}
-			label := "添加规则"
+			label := a.tr("添加规则", "Add Rule")
 			if d.editingID != 0 {
-				label = "更新规则"
+				label = a.tr("更新规则", "Update Rule")
 			}
 			if glowPrimaryButton(c.Key("hl-form-save"), label, 5, 12).Clicked() {
 				a.saveHighlightRuleModal(d)
@@ -733,22 +743,22 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 }
 
 func (a *App) renderHighlightTagBindingsTab(c *ui.Context, d *highlightRulesDialog) {
-	opts := hostHighlightOptions()
+	opts := a.highlightOptions(true)
 	ui.Scroll(c.Key("hl-tags-scroll")).MaxHeight(320).Gap(6).Padding(8).Radius(8).
-		Background(ui.RGBA(15, 23, 42, 0.45)).Border(1, colBorder).Children(func() {
+		Background(colInputBg).Border(1, colBorder).Children(func() {
 		if len(a.hostTags) == 0 {
-			ui.Text(c, "暂无主机标签。可在主机分组/标签管理中创建标签后再绑定默认高亮方案。").FontSize(11.5).TextColor(colTextMuted)
+			ui.Text(c, a.tr("暂无主机标签。可在主机分组/标签管理中创建标签后再绑定默认高亮方案。", "No host tags")).FontSize(11.5).TextColor(colTextMuted)
 			return
 		}
 		for _, tag := range a.hostTags {
 			tg := tag
 			curID := a.tagHighlightMap[strings.ToLower(strings.TrimSpace(tg.Name))]
-			curLabel := hostHighlightLabel(curID)
+			curLabel := a.hostHighlightLabel(curID)
 			ui.Row(c.Key(fmt.Sprintf("hl-tag-%d", tg.ID))).Padding(4, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 				ui.Text(c, "#"+tg.Name).FontSize(12).FontWeight(500).TextColor(colTextPrimary)
 				ui.Box(c).Width(200).Children(func() {
 					if ui.Select(c.Key(fmt.Sprintf("hl-tag-sel-%d", tg.ID)), &curLabel, opts).Changed() {
-						nextID := hostHighlightIDByLabel(curLabel)
+						nextID := a.hostHighlightIDByLabel(curLabel)
 						if a.store != nil {
 							if err := a.store.SetTagHighlightScheme(tg.ID, nextID); err != nil {
 								d.err = err.Error()

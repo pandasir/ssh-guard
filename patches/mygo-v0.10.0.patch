@@ -1,3 +1,71 @@
+diff --git a/internal/darwin/menu.go b/internal/darwin/menu.go
+--- a/internal/darwin/menu.go
++++ b/internal/darwin/menu.go
+@@ -1387,20 +1387,25 @@ func keyEquivalent(acc string) (string, uint) {
+-	if len(a.Key) == 1 {
+-		return a.Key, mods
+-	}
+-	named := map[string]rune{
+-		"Enter": '\r', "Tab": '\t', "Space": ' ', "Backspace": 0x08, "Delete": 0xF728, "Escape": 0x1b,
+-		"Up": 0xF700, "Down": 0xF701, "Left": 0xF702, "Right": 0xF703, "Home": 0xF729, "End": 0xF72B,
+-		"PageUp": 0xF72C, "PageDown": 0xF72D, "Insert": 0xF727, "PrintScreen": 0xF72E,
+-	}
+-	if r, ok := named[a.Key]; ok {
+-		return string(r), mods
+-	}
+-	var n int
+-	if len(a.Key) > 1 && a.Key[0] == 'F' {
+-		for _, c := range a.Key[1:] {
+-			n = n*10 + int(c-'0')
+-		}
+-		return string(rune(0xF704 + n - 1)), mods
+-	}
+-	return "", 0
++	if len(a.Key) == 1 {
++		// AppKit matches printable letters by their shifted character. Keeping
++		// both equivalents lowercase lets Cmd+Shift+K consume Cmd+K as well.
++		if a.Has(accelerator.Shift) && a.Key[0] >= 'a' && a.Key[0] <= 'z' {
++			return strings.ToUpper(a.Key), mods
++		}
++		return a.Key, mods
++	}
++	named := map[string]rune{
++		"Enter": '\r', "Tab": '\t', "Space": ' ', "Backspace": 0x08, "Delete": 0xF728, "Escape": 0x1b,
++		"Up": 0xF700, "Down": 0xF701, "Left": 0xF702, "Right": 0xF703, "Home": 0xF729, "End": 0xF72B,
++		"PageUp": 0xF72C, "PageDown": 0xF72D, "Insert": 0xF727, "PrintScreen": 0xF72E,
++	}
++	if r, ok := named[a.Key]; ok {
++		return string(r), mods
++	}
++	var n int
++	if len(a.Key) > 1 && a.Key[0] == 'F' {
++		for _, c := range a.Key[1:] {
++			n = n*10 + int(c-'0')
++		}
++		return string(rune(0xF704 + n - 1)), mods
++	}
++	return "", 0
+ }
+diff --git a/internal/darwin/ssh_guard_menu_test.go b/internal/darwin/ssh_guard_menu_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/darwin/ssh_guard_menu_test.go
+@@ -0,0 +1,15 @@
++//go:build darwin && !ios
++
++package darwin
++
++import "testing"
++
++func TestSSHGuardShiftedMenuKeys(t *testing.T) {
++	for _, key := range []string{"K", "W", "D", "R"} {
++		plain, cmd := keyEquivalent("Cmd+" + key)
++		shifted, mods := keyEquivalent("Cmd+Shift+" + key)
++		if plain == shifted || shifted != key || mods != cmd | (1 << 17) {
++			t.Errorf("ambiguous Cmd+%s mapping: %q / %q", key, plain, shifted)
++		}
++	}
++}
 diff --git a/plugins/terminal/highlight.go b/plugins/terminal/highlight.go
 new file mode 100644
 index 0000000..7442c3d

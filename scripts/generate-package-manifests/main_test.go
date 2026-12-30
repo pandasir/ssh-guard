@@ -55,7 +55,7 @@ func TestGenerateAllManifests(t *testing.T) {
 		`sha256 "` + fixtureMacSHA + `"`,
 		`url "https://github.com/pandasir/ssh-guard/releases/download/v#{version}/SSH-Guard-macOS-arm64.dmg"`,
 		`depends_on arch: :arm64`,
-		`depends_on macos: ">= :ventura"`,
+		`depends_on macos: :ventura`,
 		`app "SSH-Guard.app"`,
 		`"~/Library/Application Support/SSH-Guard"`,
 		`xattr -dr com.apple.quarantine /Applications/SSH-Guard.app`,

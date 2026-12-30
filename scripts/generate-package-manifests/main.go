@@ -214,14 +214,13 @@ func renderHomebrewCask(version, repo, sha256Hex string) string {
   version "%s"
   sha256 "%s"
 
-  url "https://github.com/%s/releases/download/v#{version}/%s",
-      verified: "github.com/%s/"
+  url "https://github.com/%s/releases/download/v#{version}/%s"
   name "SSH-Guard"
   desc "Local-first zero-trust native SSH desktop client"
   homepage "%s"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "SSH-Guard.app"
 
@@ -237,7 +236,7 @@ func renderHomebrewCask(version, repo, sha256Hex string) string {
       https://github.com/%s/blob/main/scripts/fix-mac-gatekeeper.sh
   EOS
 end
-`, version, sha256Hex, repo, macDMGAsset, repo, defaultHomepage, repo)
+`, version, sha256Hex, repo, macDMGAsset, defaultHomepage, repo)
 }
 
 type scoopArch64 struct {

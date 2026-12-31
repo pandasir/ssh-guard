@@ -312,12 +312,16 @@ type SessionTab struct {
 	guardPrompt    *guardConfirmationDialog
 	closing         bool
 	remoteFiles     *remoteFilePanel
+	transfers       []*queuedTransfer
 	remoteForwardOK bool
 	snippet         *paneSnippetOperation
 	snippetDone    <-chan struct{}
 	ephemeral      bool
+	savedAsID      int64
 	ephemeralPass  []byte
 	ephemeralTrust *store.KnownHost
+	restoreFiles   string
+	restoreDir     string
 
 	localGen          uint64
 	localClosed       *atomic.Bool
@@ -435,6 +439,9 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 		OnPaste: func(d transfer.Data) bool {
 			return a.handleTerminalPaste(tabID, 0, d)
 		},
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			return mods == 0 && key == ui.KeyRight && a.acceptCompletion(tabID)
+		},
 		OpenLink: func(link string) bool {
 			return a.handleTerminalOpenLink(tabID, link)
 		},
@@ -466,11 +473,13 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 	return tab, nil
 }
 
-func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool) (*terminal.Terminal, error) {
-	home, _ := os.UserHomeDir()
+func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Bool, dir string) (*terminal.Terminal, error) {
+	if dir == "" {
+		dir, _ = os.UserHomeDir()
+	}
 	termTheme := a.terminalTheme()
 	return terminal.New(terminal.Options{
-		Dir:              home,
+		Dir:              dir,
 		ShellIntegration: true,
 		Scrollback:       a.effectiveScrollbackBytes(),
 		ImageLimit:       -1,
@@ -534,20 +543,26 @@ func (a *App) openLocalTerminal() {
 	if !a.unlocked {
 		return
 	}
-	if err := a.ensureTerminalRuntime(); err != nil {
-		a.pushToast("终端运行库初始化失败", err.Error(), "error")
+	tab, err := a.newLocalPane("")
+	if err != nil {
+		a.pushToast(a.tr("本地终端初始化失败", "Failed to Open Local Terminal"), err.Error(), "error")
 		return
 	}
+	a.addWorkspaceTab(tab)
+}
 
+func (a *App) newLocalPane(dir string) (*SessionTab, error) {
+	if err := a.ensureTerminalRuntime(); err != nil {
+		return nil, err
+	}
 	tabID := a.nextTabSeq + 1
 	localSeq := a.nextLocalSeq + 1
 	gen := uint64(1)
 	closed := &atomic.Bool{}
 
-	term, err := a.newLocalTerminalInstance(tabID, gen, closed)
+	term, err := a.newLocalTerminalInstance(tabID, gen, closed, dir)
 	if err != nil {
-		a.pushToast("本地终端初始化失败", err.Error(), "error")
-		return
+		return nil, err
 	}
 
 	a.nextTabSeq = tabID
@@ -567,7 +582,7 @@ func (a *App) openLocalTerminal() {
 		localClosed: closed,
 	}
 	a.attachTabHighlighter(tab)
-	a.addWorkspaceTab(tab)
+	return tab, nil
 }
 
 // restartLocalTerminal starts a fresh local login shell in-place inside an
@@ -584,7 +599,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 
 	newGen := tab.localGen + 1
 	newClosed := &atomic.Bool{}
-	newTerm, err := a.newLocalTerminalInstance(tab.id, newGen, newClosed)
+	newTerm, err := a.newLocalTerminalInstance(tab.id, newGen, newClosed, "")
 	if err != nil {
 		a.pushToast("本地终端重启失败", err.Error(), "error")
 		return
@@ -699,6 +714,8 @@ func (a *App) cancelConnectingTab(tab *SessionTab) {
 }
 
 func (a *App) stopTabDial(tab *SessionTab) {
+	a.stopPaneMonitor(tab)
+	a.suspendTransfers(tab)
 	if tab.dialCancel != nil {
 		tab.dialCancel()
 		tab.dialCancel = nil
@@ -854,6 +871,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 	sweepSignal := a.recordingSweepSignal
 	var hardwareStatusSequence atomic.Uint64
 	var directoryUpdateQueued atomic.Bool
+	historyDisabled := a.termPrefs.DisableHistory
 	var ephemPassCopy []byte
 	if len(tab.ephemeralPass) > 0 {
 		ephemPassCopy = make([]byte, len(tab.ephemeralPass))
@@ -924,6 +942,19 @@ func (a *App) startTabDial(tab *SessionTab) {
 				})
 			},
 			OnRecordingFinished: func() { signalRecordingSweep(sweepSignal) },
+			HistoryDisabled: historyDisabled,
+			OnHistoryChange: func(err error) {
+				// Never make the disk writer wait for a UI lock during teardown.
+				go a.runUIEpoch(epoch, func() {
+					if err != nil {
+						a.pushToast(a.tr("命令历史保存失败", "Could Not Save History"), err.Error(), "error")
+						return
+					}
+					if pane := a.activeSessionTab(); pane != nil && pane.host.ID == hostCopy.ID {
+						a.refreshHistory(pane)
+					}
+				})
+			},
 			OnWorkingDirectory: func() {
 				if !directoryUpdateQueued.CompareAndSwap(false, true) {
 					return
@@ -1055,6 +1086,9 @@ func (a *App) startTabDial(tab *SessionTab) {
 					return
 				}
 				cur.clearGuardPrompt()
+				a.stopPaneMonitor(cur)
+				a.suspendTransfers(cur)
+				a.clearPaneHistory(cur)
 				a.cancelAutoReconnect(cur)
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
@@ -1114,6 +1148,15 @@ func (a *App) startTabDial(tab *SessionTab) {
 			a.cancelAutoReconnect(cur)
 			cur.status = "connected"
 			cur.statusText = formatHostEndpoint(hostCopy)
+			live.SetHistoryEnabled(!a.termPrefs.DisableHistory)
+			if cur == a.activeSessionTab() {
+				a.refreshHistory(cur)
+			}
+			if cur.restoreFiles != "" && !live.IsPTYJump() {
+				cur.remoteFiles = &remoteFilePanel{live: live}
+				a.loadRemoteFiles(cur, cur.remoteFiles, cur.restoreFiles)
+				cur.restoreFiles, cur.restoreDir = "", ""
+			}
 		})
 	}()
 }
@@ -1136,6 +1179,8 @@ func (a *App) activeSessionTab() *SessionTab {
 
 func (a *App) selectSessionTab(index int) {
 	if a.activeTab != index {
+		a.stopMonitor()
+		a.history.clear()
 		a.fileFocus = false
 		if previous := a.activeSessionTab(); previous != nil {
 			a.cancelPaneSnippet(previous)
@@ -1146,6 +1191,7 @@ func (a *App) selectSessionTab(index int) {
 		a.closeTerminalFind()
 		a.terminalFocus = nil
 		a.activeTab = index
+		a.refreshHistory(a.activeSessionTab())
 	}
 	if pane := a.activeSessionTab(); pane != nil {
 		pane.notifyState = ""
@@ -1216,6 +1262,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 	affectedWS := make(map[*terminalWorkspaceTab]struct{})
 	for _, pane := range panes {
 		pane.closing = true
+		a.clearPaneHistory(pane)
 		a.cancelAutoReconnect(pane)
 		a.cancelPaneSnippet(pane)
 		a.closeRemoteTextEditor(pane.remoteFiles)
@@ -1230,6 +1277,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 			a.forwardPanel = nil
 		}
 		a.stopTabDial(pane)
+		a.closeTransfers(pane)
 		if pane.kind == tabKindLocal && pane.localClosed != nil {
 			pane.localClosed.Store(true)
 		}

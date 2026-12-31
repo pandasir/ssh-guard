@@ -21,6 +21,34 @@ func createPrivateLocal(path string) (*os.File, error) {
 	return privatefile.Create(path, false)
 }
 
+func reopenPrivatePart(name string) (*os.File, error) {
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.READ_CONTROL, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	var meta windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &meta); err == nil {
+		if meta.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.NumberOfLinks != 1 {
+			err = errors.New("临时文件已被替换")
+		} else {
+			err = privatefile.VerifyDACL(h, user.User.Sid)
+		}
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), name), nil
+}
+
 func openBatchLocal(root *os.Root, name string) (*os.File, error) {
 	return root.Open(name)
 }

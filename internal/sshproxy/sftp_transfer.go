@@ -59,17 +59,8 @@ func LocalTargetExists(target string) (bool, error) {
 }
 
 func regularTarget(stat func(string) (fs.FileInfo, error), target string) (bool, error) {
-	meta, err := stat(target)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !IsRegularTransferFile(meta) {
-		return false, fmt.Errorf("目标 %q 不是普通文件", target)
-	}
-	return true, nil
+	meta, err := transferTarget(stat, target)
+	return meta != nil, err
 }
 
 // IsRegularTransferFile rejects remote metadata without a confirmed type.
@@ -157,7 +148,7 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 		}
 	}()
 	meta, err := dst.Stat()
-	if err == nil && (!IsRegularTransferFile(meta) || meta.Mode().Perm()&0o177 != 0 || meta.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0) {
+	if err == nil && !privateRemoteStage(meta) {
 		err = errors.New("服务器未按要求创建私有临时文件")
 	}
 	if err == nil {
@@ -177,11 +168,19 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 	if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
 		return transferError(ctx, err)
 	}
+	if err := a.commitUpload(ctx, staging, remote, overwrite); err != nil {
+		return err
+	}
+	removeStaging = !overwrite
+	return nil
+}
+
+func (a *sftpAccess) commitUpload(ctx context.Context, staging, remote string, overwrite bool) error {
 	if err := a.operation.beginPublish(ctx, remote); err != nil {
 		return err
 	}
 	replyDeadline := time.AfterFunc(sftpPublishReplyTimeout, a.operation.cancel)
-	err = a.client.publish(staging, remote, overwrite)
+	err := a.client.publish(staging, remote, overwrite)
 	replyDeadline.Stop()
 	if err != nil {
 		var status *sshfx.StatusPacket
@@ -197,7 +196,6 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 		return fmt.Errorf("服务器拒绝写入目标 %q: %w", remote, err)
 	}
 	a.operation.finishPublish(true)
-	removeStaging = !overwrite
 	return nil
 }
 

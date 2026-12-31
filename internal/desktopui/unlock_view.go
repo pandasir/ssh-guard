@@ -69,6 +69,9 @@ func (a *App) submitUnlock() {
 	if err := a.loadHosts(); err != nil {
 		a.pushToast(a.tr("加载主机列表失败", "Failed to load hosts"), err.Error(), "error")
 	}
+	if err := a.loadWorkspaces(); err != nil {
+		a.pushToast(a.tr("加载工作区失败", "Failed to load workspaces"), err.Error(), "error")
+	}
 	if a.idle != nil {
 		a.idle.Start(func(reason string) {
 			a.runUIEpoch(epoch, func() {

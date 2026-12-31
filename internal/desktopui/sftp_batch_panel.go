@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync/atomic"
 
 	"ssh-guard/internal/sshproxy"
 
@@ -17,6 +18,7 @@ type sftpBatchDialog struct {
 	upload     bool
 	picking    bool
 	running    bool
+	pause      atomic.Pointer[chan struct{}]
 	cancelling bool
 	dir        string
 	gen        uint64
@@ -160,6 +162,15 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 	go func() {
 		defer cancel()
 		result, err := panel.live.RunSFTPBatch(ctx, b.plan, b.approved, func(processed, _ int, item sshproxy.SFTPBatchItem, copied, total int64) {
+			// A batch keeps its pinned directory roots, overwrite selections
+			// and audit IDs while the worker waits between progress updates.
+			if wait := b.pause.Load(); wait != nil {
+				select {
+				case <-*wait:
+				case <-ctx.Done():
+				case <-panel.live.Done():
+				}
+			}
 			a.runUI(func() {
 				if a.hasRemotePanel(tab, panel) && panel.task == task && panel.batch == b && b.running {
 					b.current, b.processed, b.copied, b.bytes = item.Relative, processed, copied, total
@@ -180,9 +191,11 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 				return
 			}
 			b.running, b.cancelling, b.results = false, false, result
+			b.pause.Store(nil)
 			if a.finishTransferTask(tab, panel, task, err != nil || batchNeedsReview(result)) {
 				return
 			}
+			defer a.startNextTransfer(tab, panel)
 			b.listState = ui.ListState{}
 			if err != nil {
 				panel.status, panel.failed = err.Error(), true
@@ -197,7 +210,7 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 			}
 			a.pushToast("SFTP 批量传输完成", summary, toastLevel)
 			if b.upload && !task.closeAfterCancel && a.remotePanelConnected(tab, panel) && panel.list.Path == b.dir {
-				a.loadRemoteFiles(tab, panel, b.dir)
+				panel.refreshQueued = true
 			}
 		})
 	}()
@@ -217,36 +230,7 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 	b := panel.batch
 	if b != nil && b.running {
 		ui.Column(c).Padding(6, 10).Gap(5).Background(colCardBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("批量传输 %d / %d · %s", b.processed, len(b.plan.Items), b.current)).
-					FontSize(12).TextColor(colTextPrimary).Grow(1).SingleLine()
-				if b.bytes > 0 {
-					ui.Text(c, formatByteSize(b.copied)+" / "+formatByteSize(b.bytes)).FontSize(11).TextColor(colTextMuted).SingleLine()
-				}
-				cancelLabel := "取消批次"
-				if b.cancelling {
-					cancelLabel = "正在取消…"
-				}
-				if applyDisabledButton(subtleButton(c, cancelLabel, 4, 9), b.cancelling).Clicked() && panel.cancel != nil {
-					b.cancelling = true
-					panel.cancel()
-				}
-			})
-			var frac float64
-			if len(b.plan.Items) > 0 {
-				var fileFrac float64
-				if b.bytes > 0 && b.copied > 0 {
-					fileFrac = float64(b.copied) / float64(b.bytes)
-					if fileFrac > 1 {
-						fileFrac = 1
-					}
-				}
-				frac = (float64(b.processed) + fileFrac) / float64(len(b.plan.Items))
-				if frac > 1 {
-					frac = 1
-				}
-			}
-			ui.Progress(c, frac).Height(4)
+			a.renderBatchProgress(c, panel, a.tr("批量传输", "Batch Transfer"))
 		})
 		return
 	}

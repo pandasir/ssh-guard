@@ -53,6 +53,7 @@ func (a *App) openRemotePathFromTerminal(tabID int, raw string) bool {
 		return false
 	}
 	a.touchActivity()
+	a.stopPaneMonitor(tab)
 	panel := tab.remoteFiles
 	if panel == nil {
 		panel = &remoteFilePanel{live: live}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 
 type hostFormState struct {
 	editingID           int64 // 0 for new host
+	fromTemporary       int   // originating pane, for an explicit Save Host
 	name                string
 	username            string
 	address             string
@@ -127,6 +129,7 @@ func (a *App) openAddHostModal() {
 	a.closeSiblingModals()
 	a.hostModal.clearSecrets()
 	a.hostModal.editingID = 0
+	a.hostModal.fromTemporary = 0
 	a.hostModal.name = ""
 	a.hostModal.username = ""
 	a.hostModal.address = ""
@@ -166,6 +169,7 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.closeSiblingModals()
 	a.hostModal.clearSecrets()
 	a.hostModal.editingID = h.ID
+	a.hostModal.fromTemporary = 0
 	a.hostModal.name = h.Name
 	a.hostModal.username = h.Username
 	a.hostModal.address = h.Address
@@ -395,6 +399,13 @@ func (a *App) saveHostForm() {
 		}
 		a.store.AddAuditLog(id, h.Name, "HOST_CREATE", "INFO", "desktop-local",
 			fmt.Sprintf("新增主机 %s@%s:%d (%s)", h.Username, h.Address, h.Port, h.AuthType))
+		if pane := a.findTabByID(f.fromTemporary); pane != nil && pane.ephemeral &&
+			pane.host.Address == h.Address && pane.host.Port == h.Port && pane.host.Username == h.Username &&
+			pane.host.RouteMode == h.RouteMode && slices.Equal(pane.host.JumpIDs, h.JumpIDs) {
+			// This connection still uses its original ephemeral credentials.
+			// Only future workspace restores may reference the new host.
+			pane.savedAsID = id
+		}
 	} else {
 		if err := writer.UpdateHost(h); err != nil {
 			f.errMsg = a.tr("更新主机失败: ", "Could not update host: ") + err.Error()

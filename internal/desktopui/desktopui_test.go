@@ -106,6 +106,7 @@ type testSSHServer struct {
 	cfg           *ssh.ServerConfig
 	sftpRequests  chan struct{}
 	sftpHandler   func(ssh.Channel)
+	execOutput    func(string) string
 	snippetPrompt bool
 }
 
@@ -153,6 +154,16 @@ func (s *testSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 				defer ch.Close()
 				for req := range in {
 					switch req.Type {
+					case "exec":
+						var payload struct{ Command string }
+						if s.execOutput == nil || ssh.Unmarshal(req.Payload, &payload) != nil {
+							_ = req.Reply(false, nil)
+							return
+						}
+						_ = req.Reply(true, nil)
+						_, _ = ch.Write([]byte(s.execOutput(payload.Command)))
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						return
 					case "subsystem":
 						if s.sftpRequests != nil {
 							s.sftpRequests <- struct{}{}

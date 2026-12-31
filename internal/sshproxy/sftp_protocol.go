@@ -331,11 +331,15 @@ func (p *sftpProtocol) open(name string, createPrivate bool) (*sftpHandle, error
 		req.PFlags = sshfx.FlagWrite | sshfx.FlagCreate | sshfx.FlagExclusive
 		req.Attrs.SetPermissions(0o600)
 	}
+	return p.openHandle(req)
+}
+
+func (p *sftpProtocol) openHandle(req *sshfx.OpenPacket) (*sftpHandle, error) {
 	response, err := p.request(req, sshfx.PacketTypeHandle)
 	if err != nil {
 		return nil, err
 	}
-	return &sftpHandle{protocol: p, id: response.(*sshfx.HandlePacket).Handle, name: name}, nil
+	return &sftpHandle{protocol: p, id: response.(*sshfx.HandlePacket).Handle, name: req.Filename}, nil
 }
 
 func (p *sftpProtocol) remove(name string) error {

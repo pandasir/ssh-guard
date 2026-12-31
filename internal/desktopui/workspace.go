@@ -43,7 +43,7 @@ func (a *App) renderWorkspaceBody(c *ui.Context) {
 		a.renderToolbar(c, active)
 		if active == nil {
 			a.renderEmptyWorkspace(c)
-		} else if active.kind == tabKindSSH && active.remoteFiles != nil {
+		} else if active.kind == tabKindSSH && (active.remoteFiles != nil || a.monitor != nil) {
 			a.renderTerminalAndFiles(c, active)
 		} else {
 			a.renderTerminalLayout(c, active)
@@ -96,6 +96,7 @@ func (a *App) bindWorkspaceShortcuts(c *ui.Context, active *SessionTab) {
 	}
 	c.OnWindowShortcut(primary, ui.KeyB, a.toggleSidebar)
 	c.OnWindowShortcut(primary, ui.KeyT, a.openLocalTerminal)
+	c.OnWindowShortcut(shifted, ui.KeyO, func() { a.openQuickConnection(0, "") })
 	c.OnWindowShortcut(shifted, ui.KeyP, a.openSnippetPanel)
 	if a.canCloseSessions() {
 		c.OnWindowShortcut(primary, ui.KeyW, a.closeActivePane)
@@ -180,6 +181,7 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 		}
 		if active == a.activeSessionTab() {
 			a.renderSnippetDraft(c, active)
+			a.renderCompletion(c, active)
 		}
 	})
 }
@@ -193,7 +195,10 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasBlockingDialog(active *SessionTab) bool {
-	if a.hostOpen || a.quickJump.open || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
+	if a.history.dialog != nil || a.transfersOpen {
+		return true
+	}
+	if a.hostOpen || a.quickJump.open || a.workspaceDialog != nil || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {
 		return true
 	}
 	if a.vaultDialog != nil || a.auditExport != nil || a.recordingExport != nil || a.recordingRetention != nil || a.recordingCleanup != nil || a.guardRules != nil || a.hostLabels.open || a.hostImport != nil || a.sshKeyEditor != nil || a.forwardPanel != nil || a.snippets != nil || a.termPrefsModal != nil || a.highlightModal != nil || a.pastePreview != nil || a.openURLModal != nil {
@@ -220,6 +225,9 @@ func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
 
 func (a *App) renderEmptyWorkspace(c *ui.Context) {
 	ui.Column(c.Key("empty-workspace")).Grow(1).FillWidth().Center().Gap(10).Children(func() {
+		if len(a.workspaces) > 0 {
+			subtleButton(c, a.tr("恢复工作区", "Restore Workspace"), 8, 16).MinWidth(176).OnClick(a.openWorkspaces)
+		}
 		if len(a.hosts) == 0 {
 			glowPrimaryButton(c, a.tr("添加主机", "Add Host"), 8, 16).MinWidth(176).OnClick(a.openAddHostModal)
 			subtleButton(c, a.tr("导入 OpenSSH 配置", "Import OpenSSH Config"), 8, 16).MinWidth(176).OnClick(a.openHostImport)

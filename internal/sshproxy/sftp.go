@@ -26,6 +26,7 @@ type sftpOperation struct {
 	aborted   bool
 	cancel    context.CancelFunc
 	done      chan struct{}
+	released  chan struct{}
 	failed    chan error // Start the cleanup budget without turning an I/O error into a cancellation.
 	result    error
 	staging   string
@@ -71,7 +72,7 @@ func (s *LiveSession) withSFTP(ctx context.Context, action func(context.Context,
 func (s *LiveSession) withSFTPRelease(ctx context.Context, action func(context.Context, *sftpAccess) error, release func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	op := &sftpOperation{cancel: cancel, done: make(chan struct{}), failed: make(chan error, 1)}
+	op := &sftpOperation{cancel: cancel, done: make(chan struct{}), released: make(chan struct{}), failed: make(chan error, 1)}
 	s.sftpMu.Lock()
 	if s.sftpClosing {
 		s.sftpMu.Unlock()
@@ -142,6 +143,7 @@ func (s *LiveSession) runSFTP(ctx context.Context, op *sftpOperation, action fun
 	release := func() {
 		s.sftpMu.Lock()
 		s.sftpActive = nil
+		close(op.released)
 		s.sftpMu.Unlock()
 	}
 	if err := ctx.Err(); err != nil {

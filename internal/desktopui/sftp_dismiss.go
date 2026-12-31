@@ -73,6 +73,11 @@ func (a *App) answerDrawerClose(tab *SessionTab, panel *remoteFilePanel, task *s
 	task.confirmClose = false
 	if cancel {
 		task.closeAfterCancel = true
+		for _, job := range tab.transfers {
+			if job.state == transferWaiting {
+				job.state = transferPaused
+			}
+		}
 		task.stop()
 		if panel.transfer != nil {
 			panel.transfer.cancelling = true
@@ -97,11 +102,16 @@ func (a *App) finishTransferCheck(tab *SessionTab, panel *remoteFilePanel, task 
 		task.deferredCheck = func() { a.finishTransferCheck(tab, panel, task, apply) }
 		return
 	}
+	if task.cancelled && panel.job != nil {
+		panel.job.state = transferCancelled
+		panel.job = nil
+	}
 	if a.finishTransferTask(tab, panel, task, false) {
 		return
 	}
 	if task.cancelled || !a.remotePanelConnected(tab, panel) {
 		panel.status, panel.failed = "", false
+		a.startNextTransfer(tab, panel)
 		return
 	}
 	apply()

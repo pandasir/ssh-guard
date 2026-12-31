@@ -95,6 +95,7 @@ func checkVaultEmpty(ctx context.Context, db interface {
 		OR EXISTS(SELECT 1 FROM hosts) OR EXISTS(SELECT 1 FROM ssh_keys)
 		OR EXISTS(SELECT 1 FROM host_groups) OR EXISTS(SELECT 1 FROM tags)
 		OR EXISTS(SELECT 1 FROM snippets)
+		OR EXISTS(SELECT 1 FROM workspaces) OR EXISTS(SELECT 1 FROM command_history)
 		OR EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes)
 		OR EXISTS(SELECT 1 FROM audit_logs) OR EXISTS(SELECT 1 FROM recordings)`).Scan(&occupied)
 	if err == nil && occupied {

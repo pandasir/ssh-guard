@@ -20,6 +20,8 @@ var (
 	iconRestorePaneSVG = workspaceIcon(`<path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/>`)
 	iconSyncSVG        = workspaceIcon(`<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 4v16M5.5 10l2 2-2 2m10-4 2 2-2 2"/>`)
 	iconForwardSVG     = workspaceIcon(`<path d="M3 8h16m-4-4 4 4-4 4m6 4H5m4 4-4-4 4-4"/>`)
+	iconMonitorSVG     = workspaceIcon(`<path d="M2 12h5l3-8 4 16 3-8h5"/>`)
+	iconQueueSVG       = workspaceIcon(`<path d="M3 6h12m-12 6h8m-8 6h8m6-9v11m-4-4 4 4 4-4"/>`)
 )
 
 func (a *App) renderToolbar(c *ui.Context, active *SessionTab) {
@@ -57,6 +59,9 @@ func (a *App) newSessionMenu(m *ui.Menu) {
 	if a.hasOtherBlockingModal(a.activeSessionTab()) {
 		return
 	}
+	if m.Item(a.tr("快速连接", "Quick Connect")).Chosen() {
+		a.openQuickConnection(0, "")
+	}
 	if m.Item(a.tr("新建本地终端", "New Local Terminal")).Chosen() {
 		a.openLocalTerminal()
 	}
@@ -72,6 +77,10 @@ func (a *App) newSessionMenu(m *ui.Menu) {
 	}
 	if m.Item(a.tr("导入 OpenSSH 配置", "Import OpenSSH Config")).Chosen() {
 		a.openHostImport()
+	}
+	m.Separator()
+	if m.Item(a.tr("工作区…", "Workspaces...")).Chosen() {
+		a.openWorkspaces()
 	}
 }
 
@@ -118,12 +127,16 @@ func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
 		}
 	}
 	a.renderSplitMenu(c, tab)
+	if canMonitor(tab) {
+		iconToolButton(c.Key("server-monitor"), iconMonitorSVG, a.monitorLabel(), a.monitor != nil).
+			OnClick(func() { a.toggleMonitor(tab) })
+	}
 	if tab.status == "connected" || tab.remoteFiles != nil {
 		label := a.tr("远程文件", "Remote Files")
-		if tab.remoteFiles != nil {
+		if tab.remoteFiles != nil && a.monitor == nil {
 			label = a.tr("关闭文件面板", "Close SFTP")
 		}
-		iconToolButton(c.Key("session-files"), iconFolderSVG, label, tab.remoteFiles != nil).
+		iconToolButton(c.Key("session-files"), iconFolderSVG, label, tab.remoteFiles != nil && a.monitor == nil).
 			OnClick(func() { a.toggleRemoteFiles(tab) })
 	}
 }
@@ -165,7 +178,13 @@ func (a *App) sessionMenu(m *ui.Menu, tab *SessionTab) {
 	if m.Item(a.tr("命令片段", "Snippets")).Chosen() {
 		a.openSnippetPanel()
 	}
+	if supportsHistory(tab) && m.Item(a.tr("命令历史", "Command History")).Chosen() {
+		a.openHistory()
+	}
 	if tab.kind == tabKindSSH {
+		if m.Item(a.tr("传输队列", "Transfer Queue")).Chosen() {
+			a.openTransferQueue()
+		}
 		if tab.ephemeral && m.Item(a.tr("保存为主机", "Save Host")).Chosen() {
 			a.openSaveEphemeralHostModal(tab)
 		}

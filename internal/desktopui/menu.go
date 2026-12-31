@@ -14,6 +14,7 @@ const (
 	menuIDNewLocal          = "session.new_local"
 	menuIDNewHost           = "session.new_host"
 	menuIDQuickJump         = "session.quick_jump"
+	menuIDQuickConnect      = "session.quick_connect"
 	menuIDImportConfig      = "session.import_ssh_config"
 	menuIDReconnect         = "session.reconnect"
 	menuIDCloseTab          = "session.close_tab"
@@ -149,6 +150,14 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 					a.openAddHostModal()
 					a.syncAppMenu()
 				})
+			},
+		},
+		{
+			ID:          menuIDQuickConnect,
+			Label:       a.tr("快速连接…", "Quick Connect..."),
+			Accelerator: menuShortcut(goos, "Cmd+Shift+O", "Ctrl+Shift+O"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.runUI(func() { a.openQuickConnection(0, "") })
 			},
 		},
 		{
@@ -808,6 +817,7 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDNewLocal, next.unlocked)
 	setEnabled(menuIDNewHost, next.unlocked)
 	setEnabled(menuIDQuickJump, next.hasBastions)
+	setEnabled(menuIDQuickConnect, next.unlocked)
 	setEnabled(menuIDImportConfig, next.unlocked)
 	setEnabled(menuIDReconnect, next.canReconnect)
 	setEnabled(menuIDCloseTab, next.canClose)

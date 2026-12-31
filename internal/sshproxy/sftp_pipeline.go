@@ -12,15 +12,18 @@ var errTransferSizeChanged = errors.New("源文件大小在传输期间发生变
 
 // Upload reuses one block. Once send returns, SSH owns the bytes and only
 // the length of each unacknowledged WRITE needs to stay in the window.
-func (f *sftpHandle) upload(ctx context.Context, src io.Reader, size int64, meter *transferMeter) (result error) {
-	if size < 0 {
+func (f *sftpHandle) upload(ctx context.Context, src io.Reader, size int64, meter *transferMeter) error {
+	return f.uploadFrom(ctx, src, 0, size, meter)
+}
+
+func (f *sftpHandle) uploadFrom(ctx context.Context, src io.Reader, offset, size int64, meter *transferMeter) (result error) {
+	if offset < 0 || offset > size {
 		return errTransferSizeChanged
 	}
 	w := f.protocol.window(sshfx.PacketTypeStatus)
 	defer func() { w.drain(result, meter) }()
 	buf := make([]byte, min(size, sftpBlockSize))
 	defer clear(buf)
-	var offset int64
 	for offset < size || len(w.pending) != 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -88,11 +91,35 @@ func (b *sftpReadBlock) accept(data []byte, inOrder bool) error {
 	return nil
 }
 
-// Keep a bounded ring in file order so the same path works for local files,
-// editor buffers and streaming digests. A completed block waiting behind a
-// gap still occupies its slot, even though it has no outstanding request.
-func (f *sftpHandle) download(ctx context.Context, dst io.Writer, size int64, meter *transferMeter) (result error) {
-	if size < 0 {
+func (f *sftpHandle) download(ctx context.Context, dst io.Writer, size int64, meter *transferMeter) error {
+	return f.downloadFrom(ctx, dst, 0, size, meter)
+}
+
+func (f *sftpHandle) downloadFrom(ctx context.Context, dst io.Writer, start, size int64, meter *transferMeter) error {
+	if err := f.readRange(ctx, dst, start, size, meter); err != nil {
+		return err
+	}
+	// Probe after all ranges have arrived, without writing beyond the size
+	// approved by the caller (in particular the bounded text editor).
+	probe := &sshfx.ReadPacket{Handle: f.id, Offset: uint64(size), Length: 1}
+	_, err := f.protocol.request(probe, sshfx.PacketTypeData)
+	clear(f.protocol.input[:])
+	if err == nil {
+		return errTransferSizeChanged
+	}
+	if !errors.Is(err, sshfx.StatusEOF) {
+		return err
+	}
+	if size == 0 {
+		meter.add(ctx, 0, 0)
+	}
+	return ctx.Err()
+}
+
+// Read [start, size) in file order, including prefixes that end before EOF.
+// A completed block waiting behind a gap still occupies its window slot.
+func (f *sftpHandle) readRange(ctx context.Context, dst io.Writer, start, size int64, meter *transferMeter) (result error) {
+	if start < 0 || start > size {
 		return errTransferSizeChanged
 	}
 	w := f.protocol.window(sshfx.PacketTypeData)
@@ -110,7 +137,7 @@ func (f *sftpHandle) download(ctx context.Context, dst io.Writer, size int64, me
 		b := &blocks[i]
 		return w.send(ctx, &sshfx.ReadPacket{Handle: f.id, Offset: uint64(b.offset), Length: uint32(b.remaining)}, i)
 	}
-	var next, copied int64
+	next, copied := start, start
 	var head, used int
 	for copied < size {
 		if err := ctx.Err(); err != nil {
@@ -168,23 +195,6 @@ func (f *sftpHandle) download(ctx context.Context, dst io.Writer, size int64, me
 			head = (head + 1) % len(blocks)
 			used--
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Probe after all ranges have arrived, without writing beyond the size
-	// approved by the caller (in particular the bounded text editor).
-	probe := &sshfx.ReadPacket{Handle: f.id, Offset: uint64(size), Length: 1}
-	_, err := f.protocol.request(probe, sshfx.PacketTypeData)
-	clear(f.protocol.input[:])
-	if err == nil {
-		return errTransferSizeChanged
-	}
-	if !errors.Is(err, sshfx.StatusEOF) {
-		return err
-	}
-	if size == 0 {
-		meter.add(ctx, 0, 0)
 	}
 	return ctx.Err()
 }

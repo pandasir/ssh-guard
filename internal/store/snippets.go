@@ -63,7 +63,7 @@ func ValidateSnippetCommand(command []byte) error {
 
 func normalizeSnippet(s Snippet, allowOrphan bool) (Snippet, error) {
 	s.Title = strings.TrimSpace(s.Title)
-	if s.ID < 0 || !validSnippetLabel(s.Title, 256) || len(s.Tags) > 16 || s.HostID < 0 || s.GroupID < 0 {
+	if s.ID < 0 || !validLabel(s.Title, 256) || len(s.Tags) > 16 || s.HostID < 0 || s.GroupID < 0 {
 		return Snippet{}, ErrInvalidSnippet
 	}
 	switch s.Scope {
@@ -85,7 +85,7 @@ func normalizeSnippet(s Snippet, allowOrphan bool) (Snippet, error) {
 	tags := make([]string, 0, len(s.Tags))
 	for _, raw := range s.Tags {
 		tag := strings.TrimSpace(raw)
-		if !validSnippetLabel(tag, 64) {
+		if !validLabel(tag, 64) {
 			return Snippet{}, ErrInvalidSnippet
 		}
 		if !containsFold(tags, tag) {
@@ -96,7 +96,7 @@ func normalizeSnippet(s Snippet, allowOrphan bool) (Snippet, error) {
 	return s, nil
 }
 
-func validSnippetLabel(s string, maxBytes int) bool {
+func validLabel(s string, maxBytes int) bool {
 	return s != "" && len(s) <= maxBytes && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 

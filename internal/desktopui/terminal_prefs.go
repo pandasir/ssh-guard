@@ -36,6 +36,7 @@ type terminalPreferences struct {
 	ScrollbackKB       int    // 256 | 1024 | 2048
 	NotifyLongCmd      bool
 	AutoReconnect      bool
+	DisableHistory     bool
 	HighlightScheme    string // "linux" | "logs" | "network" | "off"
 	HighlightAltScreen bool
 }
@@ -284,6 +285,7 @@ type terminalPrefsDialog struct {
 	scrollbackKB       int
 	notifyLongCmd      bool
 	autoReconnect      bool
+	disableHistory     bool
 	highlightScheme    string
 	highlightAltScreen bool
 	err                string
@@ -310,6 +312,7 @@ func (a *App) openTerminalPrefsModal() {
 		scrollbackKB:       tp.ScrollbackKB,
 		notifyLongCmd:      tp.NotifyLongCmd,
 		autoReconnect:      tp.AutoReconnect,
+		disableHistory:     tp.DisableHistory,
 		highlightScheme:    tp.HighlightScheme,
 		highlightAltScreen: tp.HighlightAltScreen,
 	}
@@ -343,10 +346,12 @@ func (a *App) saveTerminalPrefsModal(d *terminalPrefsDialog) {
 		ScrollbackKB:       d.scrollbackKB,
 		NotifyLongCmd:      d.notifyLongCmd,
 		AutoReconnect:      d.autoReconnect,
+		DisableHistory:     d.disableHistory,
 		HighlightScheme:    d.highlightScheme,
 		HighlightAltScreen: d.highlightAltScreen,
 	})
 	a.applyTerminalPreferences()
+	a.applyHistoryPreference()
 	a.saveUIPrefs()
 	a.syncAppMenu()
 	a.termPrefsModal = nil
@@ -598,4 +603,6 @@ func (a *App) renderTerminalPrefsForm(c *ui.Context, d *terminalPrefsDialog) {
 		Tooltip(a.tr("后台长命令完成或收到终端通知时提醒", "Notify when a background command runs for over 10 seconds and finishes, or the terminal sends an alert"))
 	ui.Checkbox(c.Key("term-pref-auto-reconnect"), &d.autoReconnect, a.tr("异常断线自动重连", "Reconnect After Unexpected Disconnect")).
 		Tooltip(a.tr("重试间隔逐次延长", "Wait longer between successive attempts"))
+	ui.Checkbox(c.Key("term-pref-private"), &d.disableHistory, a.tr("停用命令历史与补全", "Disable Command History and Suggestions")).
+		Tooltip(a.tr("暂停记录已保存主机的命令，保留已有历史。", "Stop saving commands for saved hosts. Existing history is retained."))
 }

@@ -120,9 +120,19 @@ func TestBatchTransferCompletesOnOriginalPane(t *testing.T) {
 		if b.plan == nil || b.err != "" {
 			t.Fatalf("preflight failed: %s", b.err)
 		}
+		gate := make(chan struct{})
+		b.pause.Store(&gate)
 		app.runSFTPBatch(tab, panel, b)
 		app.addWorkspaceTab(&SessionTab{id: 990, kind: tabKindLocal, title: "local"})
 	})
+	app.runUI(app.openTransferQueue)
+	queueView := ui.NewTester(app.View, 960, 640)
+	queueView.Frame()
+	if !queueView.HasText("继续") || !queueView.HasText("取消批次") {
+		t.Fatalf("missing background batch controls: %v", queueView.Texts())
+	}
+	clickNavigation(t, queueView, "继续")
+	queueView.Key(0, ui.KeyEscape)
 	waitForDrawer(t, app, "background batch", func() bool { return !panel.busy })
 	if len(b.results) != 1 || b.results[0].State != sshproxy.BatchComplete || app.activeSessionTab().remoteFiles != nil {
 		t.Fatalf("wrong task result or pane: %v", b.results)

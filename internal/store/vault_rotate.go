@@ -134,8 +134,13 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	if err := rotateSecretWrappers(ctx, tx, "guard_rules", "enc_pattern", old, fresh); err != nil {
 		return err
 	}
-	if err := rotateSecretWrappers(ctx, tx, "snippets", "enc_cmd", old, fresh); err != nil {
+	if err := rotateSecretWrappers(ctx, tx, "workspaces", "enc_layout", old, fresh); err != nil {
 		return err
+	}
+	for _, table := range []string{"snippets", "command_history"} {
+		if err := rotateSecretWrappers(ctx, tx, table, "enc_cmd", old, fresh); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
 		replacement.SaltBase64, replacement.VerifierBase64); err != nil {

@@ -105,6 +105,10 @@ func (s *LiveSession) observeTerminalOSC(payload []byte) {
 		return
 	}
 	s.prompt.observe(payload)
+	if s.history != nil && bytes.HasPrefix(payload, []byte("133;")) {
+		_, ready, dirty := s.prompt.current()
+		s.history.observeMarker(payload, ready && !dirty)
+	}
 	s.observeWorkingDirectory(payload)
 	if ev, ok := s.cmdTracker.observe(payload); ok && s.onCommandDone != nil {
 		s.onCommandDone(ev)

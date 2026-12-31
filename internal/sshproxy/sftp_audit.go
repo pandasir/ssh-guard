@@ -38,6 +38,8 @@ func sftpAuditResult(ctx context.Context, err error) (string, string) {
 		return "complete", "cleanup_failed"
 	case errors.As(err, &cleanup):
 		return "failed", "cleanup_failed"
+	case errors.Is(err, ErrTransferPaused):
+		return "paused", "paused"
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return "cancelled", "cancelled"
 	default:
@@ -49,6 +51,7 @@ func sftpAuditResult(ctx context.Context, err error) (string, string) {
 // the counter while a cancelled operation is still draining replies.
 type transferMeter struct {
 	copied atomic.Int64
+	start  int64 // Already verified before this attempt. Excluded from audit bytes.
 	notify TransferProgress
 	last   time.Time
 }
@@ -57,7 +60,7 @@ func (m *transferMeter) add(ctx context.Context, n int, total int64) {
 	if m == nil {
 		return
 	}
-	current := m.copied.Add(int64(n))
+	current := m.start + m.copied.Add(int64(n))
 	if m.notify == nil || ctx.Err() != nil {
 		return
 	}

@@ -159,6 +159,21 @@ func (a *App) collectPaletteItems() []paletteItem {
 			run:      a.openLocalTerminal,
 		},
 		paletteItem{
+			id:       "action:workspaces",
+			category: actionCat,
+			title:    a.tr("工作区", "Workspaces"),
+			keywords: "workspace save restore layout 保存 恢复 布局",
+			run:      a.openWorkspaces,
+		},
+		paletteItem{
+			id:       "action:quick_connect",
+			category: actionCat,
+			title:    a.tr("快速连接", "Quick Connect"),
+			shortcut: a.paletteShortcut("⌘⇧O", "Ctrl+Shift+O"),
+			keywords: "ssh quick connect direct 临时 直连 快连",
+			run:      func() { a.openQuickConnection(0, "") },
+		},
+		paletteItem{
 			id:       "action:new_host",
 			category: actionCat,
 			title:    a.tr("新建 SSH 主机", "New SSH Host"),
@@ -250,6 +265,33 @@ func (a *App) collectPaletteItems() []paletteItem {
 			shortcut: a.paletteShortcut("⌘⇧↵", "Ctrl+Shift+Enter"),
 			keywords: "zoom pane maximize restore 缩放 还原 窗格",
 			run:      a.toggleWorkspacePaneZoom,
+		})
+	}
+	if active != nil {
+		items = append(items, paletteItem{
+			id:       "action:transfers",
+			category: actionCat,
+			title:    a.tr("传输队列", "Transfer Queue"),
+			keywords: "sftp transfers jobs pause resume 文件 任务 暂停 续传",
+			run:      a.openTransferQueue,
+		})
+	}
+	if supportsHistory(active) {
+		items = append(items, paletteItem{
+			id:       "action:history",
+			category: actionCat,
+			title:    a.tr("命令历史", "Command History"),
+			keywords: "history commands completion 历史命令 自动补全",
+			run:      a.openHistory,
+		})
+	}
+	if canMonitor(active) {
+		items = append(items, paletteItem{
+			id:       "action:monitor",
+			category: actionCat,
+			title:    a.monitorLabel(),
+			keywords: "monitor cpu ram memory network disk process 监控 资源 内存 磁盘 进程",
+			run:      func() { a.toggleMonitor(active) },
 		})
 	}
 	if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
@@ -394,6 +436,15 @@ func (a *App) collectPaletteItems() []paletteItem {
 			run:      func() { a.LockVault("") },
 		},
 	)
+	for _, saved := range a.workspaces {
+		items = append(items, paletteItem{
+			id:       fmt.Sprintf("workspace:%d", saved.ID),
+			category: actionCat,
+			title:    a.trf("恢复工作区 %s", "Restore Workspace %s", saved.Name),
+			keywords: "workspace restore 工作区 恢复",
+			run:      func() { a.restoreWorkspace(saved) },
+		})
+	}
 	return items
 }
 
@@ -537,6 +588,15 @@ func (a *App) renderCommandPalette(c *ui.Context) {
 			p.focusInput = false
 		}
 		filtered := filterPaletteItems(a.collectPaletteItems(), p.query)
+		target := strings.TrimSpace(p.query)
+		if _, _, _, err := parseQuickJumpTarget(target); err == nil {
+			// Keep matches for saved routes ahead of a new, unsaved connection.
+			filtered = append(filtered, paletteItem{
+				id:    "quick:" + target,
+				title: a.trf("快速连接 %s", "Quick Connect %s", target),
+				run:   func() { a.openQuickConnection(0, target) },
+			})
+		}
 		selected := p.selection(filtered, input.Changed())
 		previous := selected
 		if len(filtered) > 0 {

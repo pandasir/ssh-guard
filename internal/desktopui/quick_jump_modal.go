@@ -3,9 +3,11 @@ package desktopui
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/store"
@@ -15,6 +17,7 @@ import (
 
 type quickJumpState struct {
 	open         bool
+	direct       bool
 	bastionID    int64
 	targetInput  string
 	authType     store.AuthType
@@ -53,11 +56,20 @@ func (a *App) openQuickJumpModal(bastionID int64) {
 	} else if !slices.ContainsFunc(bastions, func(host store.Host) bool { return host.ID == bastionID }) {
 		return
 	}
+	a.openQuickConnection(bastionID, "")
+}
+
+// A stale jump selection must never silently become a direct connection.
+func (a *App) openQuickConnection(bastionID int64, target string) {
+	if !a.unlocked || a.hasOtherBlockingModal(a.activeSessionTab()) {
+		return
+	}
 	a.touchActivity()
 	a.closeSiblingModals()
 	a.quickJump.clearSecrets()
+	a.quickJump.direct = bastionID == 0
 	a.quickJump.bastionID = bastionID
-	a.quickJump.targetInput = ""
+	a.quickJump.targetInput = target
 	if len(a.sshKeys) > 0 {
 		a.quickJump.authType = store.AuthPrivateKey
 		a.quickJump.sshKeyID = a.sshKeys[0].ID
@@ -71,6 +83,7 @@ func (a *App) openQuickJumpModal(bastionID int64) {
 
 func (a *App) closeQuickJumpModal() {
 	a.quickJump.open = false
+	a.quickJump.targetInput = ""
 	a.quickJump.clearSecrets()
 	a.quickJump.errMsg = ""
 }
@@ -79,27 +92,37 @@ func (a *App) closeQuickJumpModal() {
 func parseQuickJumpTarget(raw string) (user, addr string, port int, err error) {
 	s := strings.TrimSpace(raw)
 	at := strings.LastIndex(s, "@")
-	if at <= 0 || at >= len(s)-1 {
-		return "", "", 0, fmt.Errorf("请输入有效格式：user@内网IP[:port]")
+	if at <= 0 || at >= len(s)-1 || len(s) > 512 || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return "", "", 0, fmt.Errorf("请输入 user@host 或 user@host:port")
 	}
-	user = strings.TrimSpace(s[:at])
-	hostPort := strings.TrimSpace(s[at+1:])
-	if user == "" || hostPort == "" {
-		return "", "", 0, fmt.Errorf("用户名与目标地址不能为空")
+	user = s[:at]
+	hostPort := s[at+1:]
+	if strings.ContainsAny(user, ":/") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		return "", "", 0, fmt.Errorf("用户名或目标地址格式无效")
 	}
 	port = 22
-	if h, pStr, splitErr := net.SplitHostPort(hostPort); splitErr == nil {
+	switch {
+	case strings.HasPrefix(hostPort, "[") && strings.HasSuffix(hostPort, "]"):
+		addr = hostPort[1 : len(hostPort)-1]
+	case strings.HasPrefix(hostPort, "[") || strings.Count(hostPort, ":") == 1:
+		h, pStr, splitErr := net.SplitHostPort(hostPort)
 		p, convErr := strconv.Atoi(pStr)
-		if convErr != nil || p <= 0 || p > 65535 {
+		if splitErr != nil || convErr != nil || p <= 0 || p > 65535 || strings.HasPrefix(pStr, "+") {
 			return "", "", 0, fmt.Errorf("端口必须为 1 到 65535 之间的整数")
 		}
-		addr = strings.TrimSpace(h)
+		addr = h
 		port = p
-	} else {
-		addr = strings.Trim(hostPort, "[]")
+	default:
+		addr = hostPort
 	}
-	if addr == "" || strings.ContainsAny(addr, " \t\r\n/") {
+	if addr == "" || strings.ContainsAny(addr, "/\\[]@?#") || strings.HasPrefix(addr, "-") {
 		return "", "", 0, fmt.Errorf("目标主机地址格式无效")
+	}
+	if strings.Contains(addr, ":") || strings.HasPrefix(hostPort, "[") {
+		ip, parseErr := netip.ParseAddr(addr)
+		if parseErr != nil || !ip.Is6() {
+			return "", "", 0, fmt.Errorf("IPv6 地址格式无效")
+		}
 	}
 	return user, addr, port, nil
 }
@@ -111,21 +134,21 @@ func (a *App) submitQuickJump() {
 	a.touchActivity()
 	q := &a.quickJump
 	q.errMsg = ""
-	if q.bastionID == 0 {
-		q.errMsg = "请先选择一台跳板机"
-		return
-	}
-	bastion, err := a.store.GetHost(q.bastionID)
-	if err != nil || !bastion.IsBastion || !canConnectHost(bastion) {
-		q.errMsg = a.tr("所选跳板机已不可用，请重新选择", "This bastion is unavailable. Select another host.")
-		q.bastionID = 0
-		q.clearSecrets()
-		_ = a.loadHosts()
-		return
+	var jumps []int64
+	if !q.direct {
+		bastion, err := a.store.GetHost(q.bastionID)
+		if err != nil || !bastion.IsBastion || !canConnectHost(bastion) {
+			q.errMsg = a.tr("所选跳板机已不可用，请重新选择", "This bastion is unavailable. Select another host.")
+			q.bastionID = 0
+			q.clearSecrets()
+			_ = a.loadHosts()
+			return
+		}
+		jumps = []int64{bastion.ID}
 	}
 	user, addr, port, err := parseQuickJumpTarget(q.targetInput)
 	if err != nil {
-		q.errMsg = err.Error()
+		q.errMsg = a.tr(err.Error(), "Enter user@host or user@host:port, using brackets for IPv6 with a port.")
 		return
 	}
 
@@ -133,13 +156,13 @@ func (a *App) submitQuickJump() {
 	switch q.authType {
 	case store.AuthPrivateKey:
 		if q.sshKeyID == 0 {
-			q.errMsg = "请选择保险库中的共享密钥"
+			q.errMsg = a.tr("请选择保险库中的共享密钥", "Select a shared key.")
 			return
 		}
 	case store.AuthAgent:
 	case store.AuthPassword:
 		if q.tempPassword == "" {
-			q.errMsg = "请输入临时登录密码"
+			q.errMsg = a.tr("请输入临时登录密码", "Enter a temporary password.")
 			return
 		}
 		tempPass = []byte(q.tempPassword)
@@ -150,14 +173,14 @@ func (a *App) submitQuickJump() {
 
 	ephemeralHost := store.Host{
 		ID:            0,
-		Name:          fmt.Sprintf("[临时] %s@%s", user, addr),
+		Name:          a.trf("[临时] %s@%s", "[Temporary] %s@%s", user, addr),
 		Address:       addr,
 		Port:          port,
 		Username:      user,
 		AuthType:      q.authType,
 		SSHKeyID:      q.sshKeyID,
 		AgentProvider: store.AgentOpenSSH,
-		JumpIDs:       []int64{bastion.ID},
+		JumpIDs:       jumps,
 		RouteMode:     store.RouteTCPJump,
 		GuardEnabled:  true,
 	}
@@ -168,7 +191,7 @@ func (a *App) submitQuickJump() {
 	a.closeQuickJumpModal()
 	if err := a.openEphemeralHostTab(ephemeralHost, tempPass); err != nil {
 		crypto.Zeroize(tempPass)
-		a.pushToast("临时直连启动失败", err.Error(), "error")
+		a.pushToast(a.tr("快速连接失败", "Quick Connect Failed"), err.Error(), "error")
 	}
 }
 
@@ -177,7 +200,8 @@ func (a *App) openSaveEphemeralHostModal(tab *SessionTab) {
 		return
 	}
 	a.openAddHostModal()
-	a.hostModal.name = strings.TrimPrefix(tab.host.Name, "[临时] ")
+	a.hostModal.fromTemporary = tab.id
+	a.hostModal.name = strings.TrimPrefix(strings.TrimPrefix(tab.host.Name, "[临时] "), "[Temporary] ")
 	a.hostModal.username = tab.host.Username
 	a.hostModal.address = tab.host.Address
 	a.hostModal.port = strconv.Itoa(tab.host.Port)
@@ -196,7 +220,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 	bastions := a.connectableBastions()
 	labels := a.inventoryLabels()
 	selected := a.tr("选择跳板机", "Select Bastion")
-	var selectedValid bool
+	selectedValid := q.direct
 	for _, b := range bastions {
 		if labels[b.ID] == b.Name {
 			labels[b.ID] += " · " + formatHostEndpoint(b)
@@ -210,34 +234,39 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 500)
 
-		modalHeader(c, a.tr("通过跳板机临时直连", "Quick Jump"), a.closeQuickJumpModal)
-
-		ui.Text(c, a.tr("不写入主机列表，关闭标签后自动清除临时凭据。", "Credentials are cleared when the tab closes and never saved.")).
-			FontSize(11).TextColor(colTextMuted)
-
-		ui.Field(c, a.tr("跳板机 *", "Bastion *"), func() {
-			if len(bastions) == 0 {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, a.tr("暂无可用跳板机", "No available bastions")).FontSize(12).TextColor(colWarn).Grow(1)
-					if subtleButton(c, a.tr("去添加跳板机", "Add Bastion"), 3, 9).Clicked() {
-						a.openAddHostModal()
-						a.hostModal.isBastion = true
-						a.hostModal.activeTab = 1
-					}
-				})
-			} else {
-				ui.MenuButton(c.Key("quick-jump-bastion"), selected, func(m *ui.Menu) {
-					for _, b := range bastions {
-						if m.Item(labels[b.ID]).ID(strconv.FormatInt(b.ID, 10)).Radio(b.ID == q.bastionID).Chosen() {
-							q.bastionID = b.ID
-							q.errMsg = ""
+		modalHeader(c, a.tr("快速连接", "Quick Connect"), a.closeQuickJumpModal)
+		if len(bastions) > 0 || !q.direct {
+			ui.Field(c, a.tr("连接方式", "Route"), func() {
+				ui.RadioGroup(c, func() {
+					ui.Radio(c, &q.direct, true, a.tr("直接连接", "Direct"))
+					ui.Radio(c, &q.direct, false, a.tr("通过跳板机", "Via Bastion"))
+				}).Row().Gap(10)
+			})
+		}
+		if !q.direct {
+			ui.Field(c, a.tr("跳板机 *", "Bastion *"), func() {
+				if len(bastions) == 0 {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, a.tr("暂无可用跳板机", "No available bastions")).FontSize(12).TextColor(colWarn).Grow(1)
+						if subtleButton(c, a.tr("去添加跳板机", "Add Bastion"), 3, 9).Clicked() {
+							a.openAddHostModal()
+							a.hostModal.isBastion = true
+							a.hostModal.activeTab = 1
 						}
-					}
-				}).Label(a.tr("选择跳板机", "Select Bastion")).FillWidth()
-			}
-		})
-
-		ui.Field(c, a.tr("临时目标 (user@内网IP[:port]) *", "Target (user@host[:port]) *"), func() {
+					})
+				} else {
+					ui.MenuButton(c.Key("quick-jump-bastion"), selected, func(m *ui.Menu) {
+						for _, b := range bastions {
+							if m.Item(labels[b.ID]).ID(strconv.FormatInt(b.ID, 10)).Radio(b.ID == q.bastionID).Chosen() {
+								q.bastionID = b.ID
+								q.errMsg = ""
+							}
+						}
+					}).Label(a.tr("选择跳板机", "Select Bastion")).FillWidth()
+				}
+			})
+		}
+		ui.Field(c, a.tr("连接目标", "Target"), func() {
 			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder(a.tr("例如：ops@10.20.1.18 或 root@10.20.1.18:2222", "e.g. ops@10.20.1.18 or root@10.20.1.18:2222")).AutoFocus().Submitted() {
 				a.submitQuickJump()
 			}
@@ -272,7 +301,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeQuickJumpModal()
 			}
-			if applyDisabledButton(glowPrimaryButton(c, a.tr("立即直连", "Connect"), 6, 16), !selectedValid).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, a.tr("连接", "Connect"), 6, 16), !selectedValid).Clicked() {
 				a.submitQuickJump()
 			}
 		})

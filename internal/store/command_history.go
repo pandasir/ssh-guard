@@ -1,0 +1,138 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"regexp"
+	"time"
+	"unicode"
+
+	"ssh-guard/internal/crypto"
+)
+
+const HistoryLimit = 256
+const MaxHistoryBytes = 4096
+
+// Filter before encryption and again when displaying older records. A leading
+// space is the familiar shell convention for opting out of history per line.
+var sensitiveCommand = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|bearer\s|credential|cookie|://[^/\s]+:[^/\s]+@|` +
+	`\b(?:export|read|setenv|login|chpasswd|sshpass|auth|apikey|otp|totp)\b|(?:^|\s)(?:-p|-u|--pass|--auth|--user)(?:\s|=|\S)|(?:^|\s)[A-Za-z_][A-Za-z_0-9]*=|-----BEGIN)`)
+
+func HistoryEligible(cmd []byte) bool {
+	return len(cmd) > 0 && len(cmd) <= MaxHistoryBytes && bytes.IndexFunc(cmd, unicode.IsSpace) != 0 &&
+		ValidateSnippetCommand(cmd) == nil && !sensitiveCommand.Match(cmd)
+}
+
+type HistoryEntry struct {
+	ID      int64
+	When    time.Time
+	Command []byte
+}
+
+func ClearHistoryBuffers(entries []HistoryEntry) {
+	for i := range entries {
+		crypto.Zeroize(entries[i].Command)
+	}
+	clear(entries)
+}
+
+// Link writes to the identity the user was actually connected to. An edit in
+// another window may already have repointed this host ID at a different user.
+func (s *Store) AppendCommand(ctx context.Context, vault *crypto.Vault, host Host, cmd []byte) error {
+	if host.ID <= 0 || !HistoryEligible(cmd) {
+		return nil
+	}
+	revision, err := vault.Revision()
+	if err != nil {
+		return err
+	}
+	env, err := vault.EncryptSecret(cmd)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO command_history(host_id,created_at,enc_cmd_dek,enc_cmd_data)
+		SELECT id,?,?,? FROM hosts WHERE id=? AND address=? AND port=? AND username=?`,
+		time.Now().Unix(), env.EncDEK, env.EncSecret, host.ID, host.Address, host.Port, host.Username)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM command_history WHERE host_id=? AND id IN
+		(SELECT id FROM command_history WHERE host_id=? ORDER BY id DESC LIMIT -1 OFFSET ?)`, host.ID, host.ID, HistoryLimit)
+	if err != nil {
+		return err
+	}
+	return commitVaultWrite(ctx, tx, vault, revision)
+}
+
+// The caller owns the plaintext and must clear it on focus change or lock.
+func (s *Store) CommandHistory(ctx context.Context, vault *crypto.Vault, host Host) ([]HistoryEntry, error) {
+	revision, err := vault.Revision()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.created_at,c.enc_cmd_dek,c.enc_cmd_data
+		FROM command_history c JOIN hosts h ON h.id=c.host_id
+		WHERE h.id=? AND h.address=? AND h.port=? AND h.username=? ORDER BY c.id DESC LIMIT ?`,
+		host.ID, host.Address, host.Port, host.Username, HistoryLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []HistoryEntry
+	for rows.Next() {
+		var item HistoryEntry
+		var env crypto.Envelope
+		var timestamp int64
+		if err = rows.Scan(&item.ID, &timestamp, &env.EncDEK, &env.EncSecret); err != nil {
+			break
+		}
+		item.When = time.Unix(timestamp, 0)
+		item.Command, err = vault.DecryptSecret(&env)
+		if err != nil {
+			break
+		}
+		if !HistoryEligible(item.Command) {
+			crypto.Zeroize(item.Command)
+			continue
+		}
+		entries = append(entries, item)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	if err == nil {
+		err = vault.CommitAt(revision, false, ctx.Err)
+	}
+	if err != nil {
+		ClearHistoryBuffers(entries)
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (s *Store) DeleteCommandHistory(ctx context.Context, vault *crypto.Vault, host Host, id int64) error {
+	revision, err := vault.Revision()
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `DELETE FROM command_history WHERE host_id IN
+		(SELECT id FROM hosts WHERE id=? AND address=? AND port=? AND username=?) AND (?=0 OR id=?)`,
+		host.ID, host.Address, host.Port, host.Username, id, id)
+	if err != nil {
+		return err
+	}
+	return commitVaultWrite(ctx, tx, vault, revision)
+}

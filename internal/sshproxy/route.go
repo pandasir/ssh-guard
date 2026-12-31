@@ -141,6 +141,16 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 		HostKeyCallback: newStrictHostKeyCallbackWithEphemeral(cfg.Store, host, cfg.EphemeralTrust),
 		Timeout:         sshDialTimeout,
 	}
+	if targetKey := cfg.verifiedTargetKey; targetKey != nil && host.ID == cfg.Host.ID {
+		verify := sshConfig.HostKeyCallback
+		sshConfig.HostKeyCallback = func(name string, addr net.Addr, key ssh.PublicKey) error {
+			if err := verify(name, addr, key); err != nil {
+				return err
+			}
+			targetKey.Store(ssh.FingerprintSHA256(key))
+			return nil
+		}
+	}
 	if cfg.OnStatus != nil {
 		cfg.OnStatus(fmt.Sprintf("正在连接 %s@%s ...", host.Username, endpoint))
 		if host.AuthType == store.AuthPrivateKey && host.SSHKeyID != 0 {

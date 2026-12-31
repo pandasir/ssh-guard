@@ -111,6 +111,9 @@ type BridgeConfig struct {
 	OnGuardConfirm      func(GuardConfirmation)
 	OnWorkingDirectory  func()
 	OnCommandDone       func(CommandCompletion)
+	OnHistoryChange     func(error)
+	HistoryDisabled     bool
+	verifiedTargetKey   *atomic.Value
 
 	// Optional in-memory jump host connection pool for 2FA jump reuse.
 	JumpPool *JumpPool
@@ -129,6 +132,7 @@ type BridgeConfig struct {
 // native terminal plugin can consume it directly.
 type LiveSession struct {
 	sessionID string
+	serverFingerprint string
 	host      *store.Host
 	clientIP  string
 	store     *store.Store
@@ -154,6 +158,7 @@ type LiveSession struct {
 	snippetPolicyErr    error
 	prompt              snippetPrompt
 	snippet             *snippetInput
+	history             *shellHistory
 
 	recorder           *CastRecorder
 	recordingActive    atomic.Bool
@@ -169,6 +174,7 @@ type LiveSession struct {
 	workingDirectory   atomic.Pointer[WorkingDirectoryHint]
 	onCommandDone      func(CommandCompletion)
 	cmdTracker         oscCommandTracker
+	monitorBusy        atomic.Bool
 
 	done             chan struct{}
 	closeOnce        sync.Once
@@ -244,6 +250,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	if isPTYJump {
 		route, clients, poolKeys, releaseRoute, err = connectPTYJumpRoute(ctx, cfg)
 	} else {
+		cfg.verifiedTargetKey = new(atomic.Value)
 		route, clients, poolKeys, releaseRoute, err = connectSSHRoute(ctx, cfg)
 	}
 	if err != nil {
@@ -306,6 +313,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		session:             shell.session,
 		stdin:               shell.stdin,
 		guard:               NewCommandGuard(cfg.Host.GuardEnabled),
+		history:             newShellHistory(cfg),
 		snippetPolicyErr:    policyErr,
 		onGuardBlock:        cfg.OnGuardBlock,
 		onStatus:            cfg.OnStatus,
@@ -320,6 +328,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		transportDone:       make(chan struct{}),
 	}
 	if !isPTYJump {
+		ls.serverFingerprint, _ = cfg.verifiedTargetKey.Load().(string)
 		ls.recordingActive.Store(true)
 		ls.guardActive.Store(true)
 	} else {
@@ -347,6 +356,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 						// Track alternate-screen switches (vim/less/top) for the guard.
 						ls.guard.ObserveOutput(slice)
 						osc.feed(slice, ls.observeTerminalOSC)
+						if ls.history != nil {
+							ls.guard.mu.Lock()
+							alt := ls.guard.altScreen
+							ls.guard.mu.Unlock()
+							ls.history.observeOutput(slice, alt)
+						}
 					} else {
 						osc = terminalOSC{}
 					}
@@ -742,6 +757,7 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 
 	if s.guardActive.Load() {
 		if res := s.guard.Feed(p); res.Blocked {
+			s.history.input(p, true)
 			ruleName, cmd := res.Rule, res.Command
 			// Forward any complete, safe commands that preceded the blocked one in
 			// this chunk (e.g. multi-line paste), then cancel the pending line.
@@ -759,6 +775,7 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 	}
+	s.history.input(p, false)
 	return s.stdin.Write(p)
 }
 
@@ -1016,6 +1033,7 @@ func (s *LiveSession) Close() error {
 		s.clearGuardPendingLocked()
 		s.finishSnippetLocked(s.snippet, false)
 		s.writeMu.Unlock()
+		s.history.close()
 		if s.session == nil && s.stdin != nil {
 			_ = s.stdin.Close()
 		}

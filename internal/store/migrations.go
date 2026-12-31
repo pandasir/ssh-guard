@@ -7,7 +7,30 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema}
+
+const workspaceSchema = `
+CREATE TABLE workspaces (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	revision INTEGER NOT NULL DEFAULT 1,
+	enc_layout_dek TEXT NOT NULL,
+	enc_layout_data TEXT NOT NULL
+);
+CREATE TABLE command_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	created_at INTEGER NOT NULL,
+	enc_cmd_dek TEXT NOT NULL,
+	enc_cmd_data TEXT NOT NULL
+);
+CREATE INDEX command_history_by_host ON command_history(host_id, id DESC);
+CREATE TRIGGER clear_history_after_endpoint_edit
+AFTER UPDATE OF address, port, username ON hosts
+WHEN OLD.address <> NEW.address OR OLD.port <> NEW.port OR OLD.username <> NEW.username
+BEGIN
+	DELETE FROM command_history WHERE host_id = NEW.id;
+END;
+`
 
 func (s *Store) migrate() error {
 	ctx := context.Background()

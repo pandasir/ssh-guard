@@ -11,6 +11,11 @@ const (
 )
 
 func (a *App) resetWorkspaceView() {
+	a.stopMonitor()
+	a.history.clear()
+	a.transfersOpen = false
+	a.workspaces = nil
+	a.workspaceDialog = nil
 	a.sidebar = sidebarState{}
 	a.collapsedGroups = nil
 	a.dismissSidebarOverlay()
@@ -29,7 +34,7 @@ func (a *App) hasFileDrawer() bool {
 }
 
 func (a *App) effectiveFileWidth() float32 {
-	if !a.hasFileDrawer() {
+	if !a.hasFileDrawer() && a.monitor == nil {
 		return 0
 	}
 	if a.fileFocus && a.workspaceWidth >= 2*minTerminalWidth {
@@ -176,7 +181,11 @@ func (a *App) renderTerminalAndFiles(c *ui.Context, active *SessionTab) {
 	ui.Split(c.Key("workspace-sftp-split"), &terminalWidth, func() {
 		a.renderTerminalLayout(c, active)
 	}, func() {
-		a.renderRemoteFiles(c, active)
+		if a.monitor != nil {
+			a.renderMonitor(c)
+		} else {
+			a.renderRemoteFiles(c, active)
+		}
 	}).Grow(1).FillWidth().SplitReset(available - defaultFileWidth - 1).OnChange(func() {
 		a.fileFocus = false
 		a.fileWidth = min(max(available-terminalWidth-1, 280), max(defaultFileWidth, a.workspaceWidth-minTerminalWidth))

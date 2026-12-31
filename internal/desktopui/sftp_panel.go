@@ -74,19 +74,22 @@ type remoteFilePanel struct {
 	cacheDesc     bool
 
 	// Operation & transfer state
-	busy        bool
-	cancel      context.CancelFunc
-	pending     *fileTransfer
-	pendingOpen bool
-	transfer    *activeTransfer
-	task        *sftpTransferTask
-	status      string
-	failed      bool
-	editor      *remoteTextEditor
-	preview     *remoteTextEditor
-	follow      bool
-	followSeen  uint64
-	followTask  *sftpFollowTask
+	job           *queuedTransfer
+	picking       bool
+	refreshQueued bool
+	busy          bool
+	cancel        context.CancelFunc
+	pending       *fileTransfer
+	pendingOpen   bool
+	transfer      *activeTransfer
+	task          *sftpTransferTask
+	status        string
+	failed        bool
+	editor        *remoteTextEditor
+	preview       *remoteTextEditor
+	follow        bool
+	followSeen    uint64
+	followTask    *sftpFollowTask
 
 	// Context menu & modal dialogs
 	contextMenuOpen  bool
@@ -329,6 +332,12 @@ func (a *App) toggleRemoteFiles(tab *SessionTab) {
 		return
 	}
 	a.touchActivity()
+	if a.monitor != nil {
+		a.stopMonitor()
+		if tab.remoteFiles != nil {
+			return
+		}
+	}
 	if panel := tab.remoteFiles; panel != nil {
 		a.requestDrawerClose(tab, panel)
 		return
@@ -342,7 +351,11 @@ func (a *App) toggleRemoteFiles(tab *SessionTab) {
 	}
 	panel := &remoteFilePanel{live: live}
 	tab.remoteFiles = panel
-	a.loadRemoteFiles(tab, panel, "")
+	// Reuse an OSC 7 hint only for file navigation. Never inject a cd command
+	// into a restored terminal before we know what owns its input.
+	dir := tab.restoreDir
+	tab.restoreDir = ""
+	a.loadRemoteFiles(tab, panel, dir)
 }
 
 func (a *App) hasRemotePanel(tab *SessionTab, panel *remoteFilePanel) bool {
@@ -358,7 +371,7 @@ func (a *App) loadRemoteFiles(tab *SessionTab, panel *remoteFilePanel, dir strin
 }
 
 func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entry fs.FileInfo) {
-	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.pending != nil || panel.list.Path == "" {
+	if !a.remotePanelConnected(tab, panel) || !panel.canQueueFile() {
 		return
 	}
 	a.touchActivity()
@@ -372,31 +385,19 @@ func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entr
 			return
 		}
 	}
-	panel.busy = true
-	panel.status, panel.failed = "", false
+	panel.picking = true
 	parent, hostName := a.win, tab.host.Name
 	go func() {
 		var err error
 		if tr.upload {
-			var selected []string
-			selected, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "选择要上传到 " + hostName + " 的文件"})
-			if len(selected) != 0 {
-				tr.local = selected[0]
-				if err == nil {
-					var targetErr error
-					tr.remote, targetErr = sshproxy.RemoteFilePath(dir, filepath.Base(tr.local))
-					err = targetErr
-				}
-			}
-		} else {
-			// The dialog's default is only a suggestion. Never join a server
-			// filename directly into a local destination path.
-			tr.local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
-				Parent:      parent,
-				Title:       "保存下载文件",
-				DefaultPath: localNameSuggestion(entry.Name()),
-			})
+			selected, pickErr := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "选择要上传到 " + hostName + " 的文件", Multiple: true})
+			a.runUI(func() { a.queueUploads(tab, panel, dir, selected, pickErr) })
+			return
 		}
+		// Never join a server filename directly into a local destination path.
+		tr.local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent: parent, Title: "保存下载文件", DefaultPath: localNameSuggestion(entry.Name()),
+		})
 		a.runUI(func() { a.finishTransferPicker(tab, panel, dir, tr, err) })
 	}()
 }
@@ -405,7 +406,8 @@ func (a *App) finishTransferPicker(tab *SessionTab, panel *remoteFilePanel, orig
 	if !a.hasRemotePanel(tab, panel) {
 		return
 	}
-	panel.busy = false
+	panel.picking = false
+	defer a.startNextTransfer(tab, panel)
 	if err != nil {
 		panel.status, panel.failed = err.Error(), true
 		return
@@ -421,10 +423,14 @@ func (a *App) finishTransferPicker(tab *SessionTab, panel *remoteFilePanel, orig
 }
 
 func (a *App) handleDroppedUpload(tab *SessionTab, panel *remoteFilePanel, data transfer.Data) {
-	if !a.remotePanelConnected(tab, panel) || panel.busy || panel.pending != nil || panel.list.Path == "" {
+	if !a.remotePanelConnected(tab, panel) || !panel.canQueueFile() {
 		return
 	}
 	a.touchActivity()
+	if paths, err := data.Files(); err == nil && len(paths) > 1 {
+		a.queueUploads(tab, panel, panel.list.Path, paths, nil)
+		return
+	}
 	localPath, err := extractDroppedLocalFile(data)
 	if err != nil {
 		panel.status, panel.failed = err.Error(), true
@@ -455,22 +461,34 @@ func localNameSuggestion(name string) string {
 }
 
 func (a *App) preflightRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fileTransfer) {
+	if !a.remotePanelConnected(tab, panel) {
+		return
+	}
+	// Keep a bounded recent list even after long sessions. Always retain
+	// pending items and any write that still needs manual verification.
+	if len(tab.transfers) >= 256 {
+		if index := slices.IndexFunc(tab.transfers, func(job *queuedTransfer) bool { return job.state == transferDone || job.state == transferCancelled }); index >= 0 {
+			tab.transfers = slices.Delete(tab.transfers, index, index+1)
+		}
+	}
+	tab.transfers = append(tab.transfers, &queuedTransfer{file: tr, total: -1, origin: panel.live.TransferOrigin()})
+	a.startNextTransfer(tab, panel)
+}
+
+func (a *App) checkQueuedTransfer(tab *SessionTab, panel *remoteFilePanel, job *queuedTransfer) {
+	job.state = transferChecking
+	tr := job.file
 	ctx, cancel := context.WithCancel(context.Background())
 	epoch := a.unlockEpoch.Load()
 	task := panel.beginTransferTask(cancel, true)
 	panel.status, panel.failed = a.tr("正在检查目标文件…", "Checking destination…"), false
 	go func() {
-		var exists bool
-		var err error
-		if tr.upload {
-			exists, err = panel.live.RemoteTargetExists(ctx, tr.remote)
-		} else {
-			exists, err = sshproxy.LocalTargetExists(tr.local)
-		}
+		ticket, err := panel.live.PrepareSFTPTransfer(ctx, tr.upload, tr.local, tr.remote)
 		cancel()
 		a.runUIEpoch(epoch, func() {
 			a.finishTransferCheck(tab, panel, task, func() {
-				a.finishPreflightResult(tab, panel, task.cancelled, tr, exists, err)
+				job.ticket = ticket
+				a.finishPreflightResult(tab, panel, task.cancelled, tr, ticket != nil && ticket.NeedsOverwrite(), err)
 			})
 		})
 	}()
@@ -485,12 +503,23 @@ func (a *App) finishPreflightResult(tab *SessionTab, panel *remoteFilePanel, can
 	if cancelled || !a.remotePanelConnected(tab, panel) {
 		return
 	}
+	if panel.job == nil {
+		panel.job = &queuedTransfer{file: tr, origin: panel.live.TransferOrigin()}
+	}
 	if err != nil {
 		panel.status, panel.failed = err.Error(), true
+		panel.job.state, panel.job.detail = transferFailed, err.Error()
+		panel.job = nil
+		a.startNextTransfer(tab, panel)
 		return
 	}
 	// Only prompt for confirmation when replacing an existing destination.
 	if exists {
+		panel.job.state = transferConfirm
+		if tab == a.activeSessionTab() {
+			a.stopPaneMonitor(tab)
+			a.transfersOpen = false
+		}
 		tr.overwrite = true
 		panel.pending = &tr
 		panel.pendingOpen = true
@@ -503,9 +532,13 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fi
 	if !a.remotePanelConnected(tab, panel) || panel.busy {
 		return
 	}
-	a.touchActivity()
-	ctx, cancel := context.WithCancel(context.Background())
-	task := panel.beginTransferTask(cancel, false)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	task := panel.beginTransferTask(func() { cancel(context.Canceled) }, false)
+	job := panel.job
+	job.state, job.detail, job.file.overwrite = transferActive, "", overwrite
+	finished := make(chan struct{})
+	job.finished = finished
+	job.pause = func() { cancel(sshproxy.ErrTransferPaused) }
 	direction := a.tr("下载", "Download")
 	if tr.upload {
 		direction = a.tr("上传", "Upload")
@@ -515,29 +548,29 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fi
 	panel.transfer = &activeTransfer{
 		upload:   tr.upload,
 		fileName: fileName,
-		total:    -1,
+		total:    job.total,
+		copied:   job.copied,
 	}
 	panel.status, panel.failed = "", false
 	go func() {
-		defer cancel()
+		defer cancel(nil)
 		progress := func(copied, total int64) {
 			a.runUI(func() {
 				if ctx.Err() == nil && panel.task == task && panel.transfer != nil && a.hasRemotePanel(tab, panel) {
 					panel.transfer.copied = copied
 					panel.transfer.total = total
+					job.copied, job.total = copied, total
 				}
 			})
 		}
-		var err error
-		if tr.upload {
-			err = panel.live.UploadFile(ctx, tr.local, tr.remote, overwrite, progress)
-		} else {
-			err = panel.live.DownloadFile(ctx, tr.remote, tr.local, overwrite, progress)
-		}
+		err := panel.live.RunSFTPTransfer(ctx, job.ticket, overwrite, progress)
+		close(finished)
+		paused := errors.Is(context.Cause(ctx), sshproxy.ErrTransferPaused)
 		a.runUI(func() {
 			current := a.hasRemotePanel(tab, panel) && panel.task == task
 			var uncertain *sshproxy.UnknownPublicationError
 			var cleanup *sshproxy.StagingCleanupError
+			job.finish(err, paused, task.cancelled)
 			if !current {
 				if errors.As(err, &uncertain) || errors.As(err, &cleanup) {
 					if a.unlocked {
@@ -548,8 +581,12 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fi
 				}
 				return
 			}
-			panel.transfer = nil
-			if a.finishTransferTask(tab, panel, task, err != nil && err != context.Canceled) {
+			panel.transfer, panel.job = nil, nil
+			if a.finishTransferTask(tab, panel, task, job.state == transferReview || job.state == transferFailed) {
+				return
+			}
+			defer a.startNextTransfer(tab, panel)
+			if job.state == transferPaused || job.state == transferCancelled {
 				return
 			}
 			panel.status, panel.failed = "", err != nil
@@ -562,7 +599,7 @@ func (a *App) startRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, tr fi
 			}
 			a.pushToast(label, msg, kind)
 			if tr.upload && err == nil {
-				a.loadRemoteFiles(tab, panel, panel.list.Path)
+				panel.refreshQueued = true
 			}
 		})
 	}()
@@ -727,6 +764,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		a.followSFTPDirectory(tab, panel)
 	}
 	canBrowse := connected && !panel.busy && !panel.blocksWorkspace()
+	canQueue := connected && panel.canQueueFile()
 	dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
 
 	drawer := ui.Column(c.Key("remote-files")).Fill().Background(colSidebarBg).
@@ -738,9 +776,10 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 			ui.Text(c, "SFTP").FontSize(13).FontWeight(600).TextColor(colTextPrimary).SingleLine().Shrink(1)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				canMutate := canBrowse && panel.list.Path != ""
-				if applyDisabledButton(glowPrimaryButton(c, a.tr("上传", "Upload"), 4, 10), !canMutate).Clicked() {
+				if applyDisabledButton(glowPrimaryButton(c, a.tr("上传", "Upload"), 4, 10), !canQueue).Clicked() {
 					a.chooseRemoteTransfer(tab, panel, nil)
 				}
+				iconToolButton(c.Key("show-transfer-queue"), iconQueueSVG, a.tr("传输队列", "Transfer Queue"), false).OnClick(a.openTransferQueue)
 				if iconToolButton(c, iconNewFolderSVG, a.tr("新建文件夹", "New Folder"), false, !canMutate).Clicked() && canMutate {
 					a.openNewFolderModal(panel)
 				}
@@ -822,7 +861,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		// 5. Virtualized File List + Native Drop Zone
 		listArea := ui.Column(c.Key("sftp-drop-zone")).Grow(1).FillWidth()
 		dragOver := false
-		if canBrowse && panel.list.Path != "" {
+		if canQueue {
 			if _, ok := ui.DataDragOver(listArea, dropOpts); ok {
 				dragOver = true
 			}
@@ -848,6 +887,8 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 		// Reserve space only for active progress or a filtered listing.
 		if panel.transfer != nil {
 			a.renderSFTPTransferDock(c, panel)
+		} else if slices.ContainsFunc(tab.transfers, func(job *queuedTransfer) bool { return job.state == transferPaused }) {
+			subtleButton(c, a.tr("查看已暂停的传输", "View Paused Transfers"), 6, 10).OnClick(a.openTransferQueue)
 		} else if panel.list.Path != "" && len(panel.visibleEntries()) < len(panel.list.Entries) {
 			a.renderSFTPFooterBar(c, panel)
 		}
@@ -1276,6 +1317,8 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 					panel.contextMenuOpen = false
 					a.openRemoteTextEditor(tab, panel, entry)
 				}
+			}
+			if isRegular && panel.canQueueFile() {
 				if contextMenuItem(row.Context, cm, a.tr("下载文件", "Download File")).Clicked() {
 					panel.contextMenuOpen = false
 					a.chooseRemoteTransfer(tab, panel, entry)
@@ -1351,7 +1394,7 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 
 			if row.Hovered() || isSelected {
 				ui.Row(row.Context).Gap(3).AlignItems(ui.Center).Children(func() {
-					if canBrowse && isRegular {
+					if isRegular && panel.canQueueFile() {
 						if iconToolButton(row.Context, iconDownloadSVG, a.tr("下载 ", "Download ")+name, false).Clicked() {
 							a.chooseRemoteTransfer(tab, panel, entry)
 						}
@@ -1445,6 +1488,11 @@ func (a *App) renderSFTPTransferDock(c *ui.Context, panel *remoteFilePanel) {
 			}
 			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(colTextPrimary).SingleLine().Grow(1).Shrink(1)
 			ui.Text(c, pctText).FontSize(11.5).Bold().TextColor(colAccentText).SingleLine()
+			if panel.job != nil && panel.job.state == transferActive && !tr.cancelling {
+				if subtleButton(c, a.tr("暂停", "Pause"), 2, 7).Clicked() {
+					panel.job.requestPause()
+				}
+			}
 			if panel.cancel != nil && !tr.cancelling {
 				if subtleButton(c, a.tr("取消", "Cancel"), 2, 7).Clicked() {
 					tr.cancelling = true
@@ -1494,6 +1542,11 @@ func (a *App) renderSFTPOverwriteModal(c *ui.Context, tab *SessionTab, panel *re
 	})
 	if !panel.pendingOpen && panel.pending != nil {
 		panel.pending = nil
+	}
+	if !panel.pendingOpen && panel.job != nil && panel.job.state == transferConfirm {
+		panel.job.state = transferCancelled
+		panel.job = nil
+		a.startNextTransfer(tab, panel)
 	}
 }
 

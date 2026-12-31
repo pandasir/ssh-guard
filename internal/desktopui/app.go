@@ -161,6 +161,11 @@ type App struct {
 	forwardPanel   *forwardPanel
 	splitPicker    splitPickerState
 	commandPalette *commandPaletteState
+	workspaces      []store.Workspace
+	workspaceDialog *workspaceDialog
+	monitor         *monitorPanel
+	history         commandHistoryView
+	transfersOpen   bool
 	aboutOpen      bool
 	update         updateState
 
@@ -604,6 +609,9 @@ func (a *App) View(c *ui.Context) {
 	}
 	a.renderHostModal(c)
 	a.renderQuickJumpModal(c)
+	a.renderWorkspaceDialog(c)
+	a.renderHistoryDialog(c)
+	a.renderTransferQueue(c)
 	a.renderRouteDiagModal(c)
 	a.renderHostLabels(c)
 	a.renderHostImport(c)
@@ -633,6 +641,9 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) closeSiblingModals() {
+	a.transfersOpen = false
+	a.history.dialog = nil
+	a.workspaceDialog = nil
 	a.closeTerminalFind()
 	a.closeSnippetPanel()
 	a.commandPalette = nil
@@ -682,6 +693,7 @@ type uiPrefs struct {
 	TermScrollbackKB       int     `json:"term_scrollback_kb,omitempty"`
 	TermNotifyLong         *bool   `json:"term_notify_long_cmd,omitempty"`
 	TermAutoReconnect      *bool   `json:"term_auto_reconnect,omitempty"`
+	DisableHistory         bool    `json:"disable_history,omitempty"`
 	TermHighlightScheme    string  `json:"term_highlight_scheme,omitempty"`
 	TermHighlightAltScreen bool    `json:"term_highlight_alt_screen,omitempty"`
 }
@@ -752,6 +764,7 @@ func (a *App) loadUIPrefs() {
 		ScrollbackKB:       prefs.TermScrollbackKB,
 		NotifyLongCmd:      notifyLong,
 		AutoReconnect:      autoReconnect,
+		DisableHistory:     prefs.DisableHistory,
 		HighlightScheme:    prefs.TermHighlightScheme,
 		HighlightAltScreen: prefs.TermHighlightAltScreen,
 	})
@@ -783,6 +796,7 @@ func (a *App) saveUIPrefs() {
 		TermScrollbackKB:       tp.ScrollbackKB,
 		TermNotifyLong:         &notifyLong,
 		TermAutoReconnect:      &autoReconnect,
+		DisableHistory:         tp.DisableHistory,
 		TermHighlightScheme:    tp.HighlightScheme,
 		TermHighlightAltScreen: tp.HighlightAltScreen,
 	})

@@ -16,16 +16,17 @@ import (
 )
 
 const (
-	backupRecordLimit = 65536
-	backupGroup       = "group"
-	backupTag         = "tag"
-	backupKey         = "key"
-	backupMachine     = "host"
-	backupTrust       = "trust"
-	backupForward           = "forward"
-	backupSnippetKind       = "snippet"
-	backupTagHighlightKind  = "tag_highlight"
-	backupHighlightRuleKind = "highlight_rule"
+	backupRecordLimit        = 65536
+	backupGroup              = "group"
+	backupTag                = "tag"
+	backupKey                = "key"
+	backupMachine            = "host"
+	backupJumpServerBookmark = "jumpserver_bookmark"
+	backupTrust              = "trust"
+	backupForward            = "forward"
+	backupSnippetKind        = "snippet"
+	backupTagHighlightKind   = "tag_highlight"
+	backupHighlightRuleKind  = "highlight_rule"
 )
 
 type backupRecord struct {
@@ -70,14 +71,18 @@ func (s *Store) ExportVault(ctx context.Context, vault *crypto.Vault, password, 
 		return err
 	}
 	defer tx.Rollback()
-	var hasCertificate, hasSnippets, hasHighlight bool
+	var hasCertificate, hasSnippets, hasHighlight, hasJumpServer bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ssh_keys WHERE certificate <> ''),
 		EXISTS(SELECT 1 FROM snippets),
-		EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes)`).Scan(&hasCertificate, &hasSnippets, &hasHighlight); err != nil {
+		EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes),
+		EXISTS(SELECT 1 FROM hosts WHERE is_jumpserver = 1)`).
+		Scan(&hasCertificate, &hasSnippets, &hasHighlight, &hasJumpServer); err != nil {
 		return err
 	}
 	version := byte(1)
 	switch {
+	case hasJumpServer:
+		version = 5
 	case hasHighlight:
 		version = 4
 	case hasSnippets:
@@ -221,6 +226,16 @@ func writeVaultSnapshot(ctx context.Context, tx *sql.Tx, source, destination *cr
 			return err
 		}
 		return emit(backupMachine, item)
+	})
+	if err != nil {
+		return err
+	}
+	err = visitSnapshotRows(ctx, tx, listJumpServerBookmarks, func(r *sql.Rows) error {
+		bookmark, err := scanJumpServerBookmark(r)
+		if err != nil {
+			return err
+		}
+		return emit(backupJumpServerBookmark, bookmark)
 	})
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@ package desktopui
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"ssh-guard/internal/sshproxy"
@@ -13,6 +14,7 @@ import (
 type tofuItem struct {
 	tabID        int
 	attempt      uint64
+	load         *jumpServerLoad
 	endpoint     sshproxy.HostEndpoint
 	keyType      string
 	fingerprint  string
@@ -20,6 +22,36 @@ type tofuItem struct {
 	expectedFP   string
 	message      string
 	isMismatch   bool
+}
+
+func tofuForError(err error) *tofuItem {
+	var untrusted *sshproxy.HostKeyUntrustedError
+	var mismatch *sshproxy.HostKeyMismatchError
+	switch {
+	case errors.As(err, &untrusted):
+		return &tofuItem{
+			endpoint: untrusted.Endpoint, keyType: untrusted.KeyType,
+			fingerprint: untrusted.Fingerprint, publicKeyB64: untrusted.PublicKeyBase64,
+			message: "首次连接该主机，请核对公钥指纹（TOFU 验证）。",
+		}
+	case errors.As(err, &mismatch):
+		return &tofuItem{
+			endpoint: mismatch.Endpoint, keyType: mismatch.ActualKeyType,
+			fingerprint: mismatch.ActualFP, publicKeyB64: mismatch.ActualPubKeyB64,
+			expectedFP: mismatch.ExpectedFP, isMismatch: true,
+			message: "警告：目标主机公钥指纹与已信任记录不一致，可能遭遇中间人攻击 (MITM)！连接已阻断。若确认是服务器重装系统导致，可点击下方按钮覆盖信任新指纹。",
+		}
+	default:
+		return nil
+	}
+}
+
+func (a *App) currentTofuSource(item *tofuItem) bool {
+	if item.load != nil {
+		return a.currentJumpServerLoad(item.load)
+	}
+	tab := a.findTabByID(item.tabID)
+	return tab != nil && !tab.closing && tab.dialAttempt == item.attempt
 }
 
 func (a *App) enqueueTofu(item *tofuItem) {
@@ -37,19 +69,25 @@ func (a *App) enqueueTofu(item *tofuItem) {
 }
 
 func (a *App) removeTofuForTab(tabID int) {
+	a.removeTofu(func(item *tofuItem) bool { return item.load == nil && item.tabID == tabID })
+}
+
+func (a *App) removeTofuForLoad(load *jumpServerLoad) {
+	a.removeTofu(func(item *tofuItem) bool { return item.load == load })
+}
+
+func (a *App) removeTofu(matches func(*tofuItem) bool) {
 	filtered := a.tofuQueue[:0]
 	for _, item := range a.tofuQueue {
-		if item.tabID != tabID {
+		if !matches(item) {
 			filtered = append(filtered, item)
 		}
 	}
+	clear(a.tofuQueue[len(filtered):])
 	a.tofuQueue = filtered
 
-	if a.tofuPending != nil && a.tofuPending.tabID == tabID {
-		a.tofuPending = nil
-		a.tofuOpen = false
-		a.tofuErr = ""
-		a.advanceTofuQueue()
+	if a.tofuPending != nil && matches(a.tofuPending) {
+		a.dismissActiveTofu()
 	}
 }
 
@@ -60,7 +98,7 @@ func (a *App) advanceTofuQueue() {
 	for len(a.tofuQueue) > 0 {
 		next := a.tofuQueue[0]
 		a.tofuQueue = a.tofuQueue[1:]
-		if tab := a.findTabByID(next.tabID); tab != nil && !tab.closing && tab.dialAttempt == next.attempt {
+		if a.currentTofuSource(next) {
 			a.tofuPending = next
 			a.tofuOpen = true
 			a.tofuErr = ""
@@ -71,6 +109,11 @@ func (a *App) advanceTofuQueue() {
 }
 
 func (a *App) dismissActiveTofu() {
+	if item := a.tofuPending; item != nil && item.load != nil && a.currentJumpServerLoad(item.load) {
+		tree := a.jumpServers[item.load.hostID]
+		tree.load = nil
+		tree.loadError = a.tr("已取消指纹验证", "Host key verification canceled")
+	}
 	a.tofuPending = nil
 	a.tofuOpen = false
 	a.tofuErr = ""
@@ -85,7 +128,7 @@ func (a *App) confirmActiveTofu() {
 	a.touchActivity()
 	item := a.tofuPending
 	tab := a.findTabByID(item.tabID)
-	if tab == nil || tab.closing || tab.dialAttempt != item.attempt || !a.currentTrustEndpoint(tab, item.endpoint) {
+	if !a.currentTofuSource(item) || !a.currentTrustEndpoint(item) {
 		a.dismissActiveTofu()
 		a.pushToast("指纹确认已失效", "请使用当前主机设置重新连接。", "error")
 		return
@@ -93,7 +136,7 @@ func (a *App) confirmActiveTofu() {
 	a.tofuBusy = true
 	a.tofuErr = ""
 
-	if item.endpoint.ID == 0 && tab.ephemeral {
+	if item.load == nil && item.endpoint.ID == 0 && tab.ephemeral {
 		tab.ephemeralTrust = &store.KnownHost{
 			HostID:          0,
 			Address:         item.endpoint.Address,
@@ -120,15 +163,32 @@ func (a *App) confirmActiveTofu() {
 		_ = a.loadHosts()
 	}
 
+	if item.load != nil {
+		tree := a.jumpServers[item.load.hostID]
+		if tree != nil && tree.load == item.load {
+			tree.load = nil
+			a.refreshJumpServer(tree)
+		}
+		a.dismissActiveTofu()
+		return
+	}
 	a.dismissActiveTofu()
 	if tab != nil && !tab.closing {
 		a.reconnectTab(tab)
 	}
 }
 
-func (a *App) currentTrustEndpoint(tab *SessionTab, endpoint sshproxy.HostEndpoint) bool {
+func (a *App) currentTrustEndpoint(item *tofuItem) bool {
+	endpoint := item.endpoint
+	tab := a.findTabByID(item.tabID)
 	var target store.Host
-	if tab.ephemeral {
+	if item.load != nil {
+		bastion, err := a.currentJumpServer(a.jumpServers[item.load.hostID])
+		if err != nil {
+			return false
+		}
+		target = *bastion
+	} else if tab.ephemeral {
 		target = tab.host
 	} else {
 		saved, err := a.store.GetHost(tab.host.ID)
@@ -192,7 +252,9 @@ func (a *App) renderTofuModal(c *ui.Context) {
 		ui.Column(c).Padding(12).Gap(6).Radius(8).
 			Background(cardBg).Border(1, cardBorder).Children(func() {
 			label := a.tr("目标主机", "Target host")
-			if tab := a.findTabByID(item.tabID); tab != nil {
+			if item.load != nil {
+				label = a.tr("跳板主机", "Jump host")
+			} else if tab := a.findTabByID(item.tabID); tab != nil {
 				if tab.host.ID != item.endpoint.ID {
 					label = a.tr("跳板主机", "Jump host")
 				}

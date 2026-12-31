@@ -131,7 +131,7 @@ func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
 		iconToolButton(c.Key("server-monitor"), iconMonitorSVG, a.monitorLabel(), a.monitor != nil).
 			OnClick(func() { a.toggleMonitor(tab) })
 	}
-	if tab.status == "connected" || tab.remoteFiles != nil {
+	if tab.supportsSSHChannels() && (tab.status == "connected" || tab.remoteFiles != nil) {
 		label := a.tr("远程文件", "Remote Files")
 		if tab.remoteFiles != nil && a.monitor == nil {
 			label = a.tr("关闭文件面板", "Close SFTP")
@@ -185,10 +185,10 @@ func (a *App) sessionMenu(m *ui.Menu, tab *SessionTab) {
 		if m.Item(a.tr("传输队列", "Transfer Queue")).Chosen() {
 			a.openTransferQueue()
 		}
-		if tab.ephemeral && m.Item(a.tr("保存为主机", "Save Host")).Chosen() {
-			a.openSaveEphemeralHostModal(tab)
+		if tab.ephemeral {
+			a.temporaryHostMenu(m, tab)
 		}
-		if tab.status == "connected" && m.Item(a.tr("端口转发", "Port Forwarding")).Chosen() {
+		if tab.supportsSSHChannels() && tab.status == "connected" && m.Item(a.tr("端口转发", "Port Forwarding")).Chosen() {
 			a.openForwardPanel(tab)
 		}
 		if live := recordingSession(tab); live != nil {

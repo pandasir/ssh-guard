@@ -115,6 +115,9 @@ type BridgeConfig struct {
 	HistoryDisabled     bool
 	verifiedTargetKey   *atomic.Value
 
+	// The UI returns a zero-based index into the current JumpServer account list.
+	OnChooseJumpServerAccount func(context.Context, []string) (int, error)
+
 	// Optional in-memory jump host connection pool for 2FA jump reuse.
 	JumpPool *JumpPool
 
@@ -169,6 +172,7 @@ type LiveSession struct {
 	ptyTapMu           sync.Mutex
 	ptyTap             chan []byte
 	ptyAutoCancel      context.CancelFunc
+	jumpMenu           *jumpServerScreen
 	out                *memStream
 	onWorkingDirectory func()
 	workingDirectory   atomic.Pointer[WorkingDirectoryHint]
@@ -248,7 +252,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		err          error
 	)
 	if isPTYJump {
-		route, clients, poolKeys, releaseRoute, err = connectPTYJumpRoute(ctx, cfg)
+		route, clients, poolKeys, releaseRoute, err = connectPTYJumpRoute(ctx, cfg, ptyCfg)
 	} else {
 		cfg.verifiedTargetKey = new(atomic.Value)
 		route, clients, poolKeys, releaseRoute, err = connectSSHRoute(ctx, cfg)
@@ -257,7 +261,11 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		return nil, err
 	}
 	client := clients[len(clients)-1]
-	shell, err := openPTYShell(ctx, client, cfg.Host, cols, rows)
+	ptyCols, ptyRows := cols, rows
+	if ptyCfg.Template == PTYTemplateJumpServerAsset {
+		ptyCols, ptyRows = jumpMenuColumns, jumpMenuRows
+	}
+	shell, err := openPTYShell(ctx, client, cfg.Host, ptyCols, ptyRows)
 	if err != nil {
 		releaseRoute()
 		return nil, err
@@ -327,12 +335,18 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		done:                make(chan struct{}),
 		transportDone:       make(chan struct{}),
 	}
+	var tap chan []byte
 	if !isPTYJump {
 		ls.serverFingerprint, _ = cfg.verifiedTargetKey.Load().(string)
 		ls.recordingActive.Store(true)
 		ls.guardActive.Store(true)
 	} else {
-		ls.ptyTap = make(chan []byte, 64)
+		tap = make(chan []byte, 64)
+		if ptyCfg.Template == PTYTemplateJumpServerAsset {
+			ls.jumpMenu = &jumpServerScreen{tap: tap, out: ls.out, viewport: ptyWindowChangePayload(cols, rows, 0, 0)}
+		} else {
+			ls.ptyTap = tap
+		}
 	}
 	ls.guard.policy = policy
 
@@ -340,6 +354,9 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	var pumpWG sync.WaitGroup
 	pumpOutput := func(r io.Reader, stream castStream) {
 		defer pumpWG.Done()
+		if stream == castStdout && ls.jumpMenu != nil {
+			defer ls.jumpMenu.reveal()
+		}
 		buf := make([]byte, 4096)
 		var osc terminalOSC
 		for {
@@ -350,6 +367,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 				// whether this chunk is eligible before delivering it to the tap.
 				record := ls.recordingLive()
 				if stream == castStdout {
+					if ls.jumpMenu != nil && ls.jumpMenu.capture(slice) {
+						if rerr != nil {
+							return
+						}
+						continue
+					}
 					observe := ls.guardActive.Load()
 					ls.feedPTYTappedOutput(slice)
 					if observe {
@@ -385,7 +408,6 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	if isPTYJump {
 		autoCtx, autoCancel := context.WithCancel(context.Background())
 		ls.ptyAutoCancel = autoCancel
-		tap := ls.ptyTap
 		go func() {
 			defer autoCancel()
 			if cfg.OnStatus != nil {
@@ -397,9 +419,18 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 				if err := autoCtx.Err(); err != nil {
 					return 0, err
 				}
+				if ls.jumpMenu != nil {
+					if err := ls.jumpMenu.advance(); err != nil {
+						return 0, err
+					}
+				}
 				return ls.stdin.Write(data)
 			}
-			autoErr := runPTYJumpAutoLogin(autoCtx, ptyCfg, cfg.Host, cfg.Vault, writeLogin, tap, nil)
+			autoErr := runPTYJumpAutoLogin(autoCtx, ptyCfg, cfg.Host, cfg.Vault, writeLogin, tap, nil, cfg.OnChooseJumpServerAccount)
+			if ls.jumpMenu != nil {
+				ls.jumpMenu.reveal()
+				ls.restoreJumpServerViewport()
+			}
 			ls.detachPTYTappedOutput()
 			if autoCtx.Err() != nil && !ls.ptyManualTakeover.Load() {
 				return
@@ -1005,6 +1036,9 @@ func (s *LiveSession) ResizePixels(cols, rows, cellWidth, cellHeight int) error 
 	case <-s.done:
 		return io.ErrClosedPipe
 	default:
+	}
+	if s.jumpMenu != nil && s.jumpMenu.deferResize(cols, rows, cellWidth, cellHeight) {
+		return nil
 	}
 	if cellWidth > 0 && cellHeight > 0 {
 		_, err := s.session.SendRequest("window-change", false, ptyWindowChangePayload(cols, rows, cellWidth, cellHeight))

@@ -106,6 +106,7 @@ type testSSHServer struct {
 	cfg           *ssh.ServerConfig
 	sftpRequests  chan struct{}
 	sftpHandler   func(ssh.Channel)
+	shellHandler  func(ssh.Channel)
 	execOutput    func(string) string
 	snippetPrompt bool
 }
@@ -182,6 +183,10 @@ func (s *testSSHServer) dial(_ context.Context, _ string) (net.Conn, error) {
 						_ = req.Reply(true, nil)
 					case "shell":
 						_ = req.Reply(true, nil)
+						if s.shellHandler != nil {
+							s.shellHandler(ch)
+							return
+						}
 						_, _ = ch.Write([]byte("WELCOME-NATIVE-GHOSTTY\r\n"))
 						if s.snippetPrompt {
 							_, _ = ch.Write([]byte("\x1b]133;A\aops$ \x1b]133;B\a"))

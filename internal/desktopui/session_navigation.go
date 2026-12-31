@@ -21,6 +21,10 @@ func sameSessionTarget(pane, other *SessionTab) bool {
 		return pane.displayName() == other.displayName()
 	}
 	h, o := &pane.host, &other.host
+	if pane.ephemeral && (h.RouteMode == store.RoutePTYJump || o.RouteMode == store.RoutePTYJump) {
+		// Two organizations can use the same address and the same bastion.
+		return h.PTYJumpConfig == o.PTYJumpConfig && slices.Equal(h.JumpIDs, o.JumpIDs)
+	}
 	return h.ID == o.ID && h.Username == o.Username && h.Address == o.Address && h.Port == o.Port && slices.Equal(h.JumpIDs, o.JumpIDs)
 }
 

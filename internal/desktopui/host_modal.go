@@ -24,7 +24,9 @@ type hostFormState struct {
 	username            string
 	address             string
 	port                string
+	portEdited          bool
 	authType            store.AuthType
+	authEdited          bool
 	password            string
 	privateKey          string
 	passphrase          string
@@ -36,6 +38,7 @@ type hostFormState struct {
 	agentProvider       store.AgentProvider
 	agentPipe           string
 	keyboardInteractive bool
+	otpEdited           bool
 	tagIDs              []int64
 	jumpIDs             []int64
 	addJumpID           int64
@@ -43,7 +46,11 @@ type hostFormState struct {
 	proxyAddress        string
 	keepAliveSeconds    string
 	routeMode           store.RouteMode
+	restorePTY          bool
 	isBastion           bool
+	isJumpServer        bool
+	wasJumpServer       bool
+	clearBookmarks      bool
 	forwardAgent        bool
 	ptyTemplate         string
 	ptyPromptRegex      string
@@ -71,6 +78,57 @@ func (f *hostFormState) clearSecrets() {
 	f.ptySecret = ""
 	f.ptyTOTP = ""
 	f.secretGen++
+}
+
+func (f *hostFormState) defaultPort() int {
+	if f.isJumpServer {
+		return 2222
+	}
+	return 22
+}
+
+func (f *hostFormState) portNumber() (int, error) {
+	if raw := strings.TrimSpace(f.port); raw != "" {
+		return strconv.Atoi(raw)
+	}
+	return f.defaultPort(), nil
+}
+
+func (f *hostFormState) applyHostType() {
+	f.errMsg = ""
+	if f.isJumpServer && f.routeMode == store.RoutePTYJump {
+		// Preserve the SSH draft when a user switches back from JumpServer.
+		f.restorePTY = true
+		f.routeMode = store.RouteTCPJump
+	} else if !f.isJumpServer && f.restorePTY {
+		f.restorePTY = false
+		f.routeMode = store.RoutePTYJump
+	}
+	if f.editingID != 0 || f.fromTemporary != 0 {
+		return
+	}
+	if !f.portEdited {
+		f.port = strconv.Itoa(f.defaultPort())
+	}
+	hasCredential := f.sshKeyID != 0 || f.privateKey != "" || f.passphrase != "" || f.password != ""
+	if !f.authEdited && !f.pickingKey && !hasCredential {
+		f.authType = store.AuthPrivateKey
+		if f.isJumpServer {
+			f.authType = store.AuthPassword
+		}
+	}
+	if !f.otpEdited {
+		f.keyboardInteractive = f.isJumpServer
+	}
+}
+
+func (a *App) clearsJumpServerBookmarks(f *hostFormState) bool {
+	if !f.wasJumpServer || !a.hasJumpServerBookmarks(f.editingID) {
+		return false
+	}
+	port, _ := f.portNumber()
+	h := &a.jumpServers[f.editingID].host
+	return !f.isJumpServer || port != h.Port || strings.TrimSpace(f.address) != h.Address || strings.TrimSpace(f.username) != h.Username
 }
 
 func (f *hostFormState) applyPTYTemplate(tmpl string) {
@@ -127,41 +185,17 @@ func (f *hostFormState) buildPTYConfigJSON() (string, error) {
 
 func (a *App) openAddHostModal() {
 	a.closeSiblingModals()
-	a.hostModal.clearSecrets()
-	a.hostModal.editingID = 0
-	a.hostModal.fromTemporary = 0
-	a.hostModal.name = ""
-	a.hostModal.username = ""
-	a.hostModal.address = ""
-	a.hostModal.port = "22"
-	a.hostModal.authType = store.AuthPrivateKey
-	a.hostModal.guardEnabled = true
-	a.hostModal.recordSession = true
-	a.hostModal.notes = ""
-	a.hostModal.groupID = 0
-	a.hostModal.sshKeyID = 0
-	a.hostModal.agentProvider = store.AgentOpenSSH
-	a.hostModal.agentPipe = ""
-	a.hostModal.keyboardInteractive = false
-	a.hostModal.tagIDs = nil
-	a.hostModal.jumpIDs = nil
-	a.hostModal.addJumpID = 0
-	a.hostModal.proxyKind, a.hostModal.proxyAddress = "", ""
-	a.hostModal.keepAliveSeconds = "0"
-	a.hostModal.routeMode = store.RouteTCPJump
-	a.hostModal.isBastion = false
-	a.hostModal.forwardAgent = false
+	a.hostModal = hostFormState{
+		port:             "22",
+		authType:         store.AuthPrivateKey,
+		guardEnabled:     true,
+		recordSession:    true,
+		agentProvider:    store.AgentOpenSSH,
+		keepAliveSeconds: "0",
+		routeMode:        store.RouteTCPJump,
+		secretGen:        a.hostModal.secretGen,
+	}
 	a.hostModal.applyPTYTemplate(sshproxy.PTYTemplateJumpServerDirect)
-	a.hostModal.hasPTYSecret = false
-	a.hostModal.hasPTYTOTP = false
-	a.hostModal.proxyCmdBin = ""
-	a.hostModal.proxyCmdArgsText = ""
-	a.hostModal.highlightScheme = ""
-	a.hostModal.routePending = false
-	a.hostModal.confirmDirect = false
-	a.hostModal.activeTab = 0
-	a.hostModal.errMsg = ""
-	a.hostModal.pickingKey = false
 	a.hostOpen = true
 }
 
@@ -192,10 +226,14 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.proxyKind, a.hostModal.proxyAddress = h.ProxyKind, h.ProxyAddress
 	a.hostModal.keepAliveSeconds = strconv.Itoa(h.KeepAliveSeconds)
 	a.hostModal.routeMode = h.RouteMode
+	a.hostModal.restorePTY = false
 	if a.hostModal.routeMode == "" {
 		a.hostModal.routeMode = store.RouteTCPJump
 	}
-	a.hostModal.isBastion = h.IsBastion
+	a.hostModal.isBastion = h.IsBastion && !h.IsJumpServer
+	a.hostModal.isJumpServer = h.IsJumpServer
+	a.hostModal.wasJumpServer = h.IsJumpServer
+	a.hostModal.clearBookmarks = false
 	a.hostModal.forwardAgent = h.ForwardAgent
 	if cfg, err := sshproxy.ParsePTYJumpConfig(h.PTYJumpConfig); err == nil && h.PTYJumpConfig != "" {
 		a.hostModal.ptyTemplate = cfg.Template
@@ -242,16 +280,11 @@ func (a *App) saveHostForm() {
 		f.errMsg = a.tr("名称、地址和用户名不能为空", "Name, host and username are required")
 		return
 	}
-	portStr := strings.TrimSpace(f.port)
-	port := 22
-	if portStr != "" {
-		parsed, err := strconv.Atoi(portStr)
-		if err != nil || parsed <= 0 || parsed > 65535 {
-			f.activeTab = 0
-			f.errMsg = a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535")
-			return
-		}
-		port = parsed
+	port, err := f.portNumber()
+	if err != nil || port <= 0 || port > 65535 {
+		f.activeTab = 0
+		f.errMsg = a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535")
+		return
 	}
 
 	proxyAddr := ""
@@ -275,7 +308,7 @@ func (a *App) saveHostForm() {
 	}
 
 	routeMode := f.routeMode
-	if routeMode == "" {
+	if routeMode == "" || (f.isJumpServer && routeMode == store.RoutePTYJump) {
 		routeMode = store.RouteTCPJump
 	}
 	var ptyCfgJSON string
@@ -327,7 +360,8 @@ func (a *App) saveHostForm() {
 	h.ProxyKind, h.ProxyAddress = f.proxyKind, proxyAddr
 	h.KeepAliveSeconds = keepAliveSeconds
 	h.RouteMode = routeMode
-	h.IsBastion = f.isBastion
+	h.IsJumpServer = f.isJumpServer
+	h.IsBastion = f.isBastion || f.isJumpServer
 	h.ForwardAgent = f.forwardAgent
 	if routeMode == store.RoutePTYJump {
 		h.PTYJumpConfig = ptyCfgJSON
@@ -354,6 +388,22 @@ func (a *App) saveHostForm() {
 		}
 	}
 
+	if f.isJumpServer && h.RoutePending {
+		f.activeTab = 1
+		f.errMsg = a.tr("请先确认 JumpServer 的连接路由", "Confirm the JumpServer connection route first")
+		return
+	}
+	if f.isJumpServer && f.authType == store.AuthPending {
+		f.activeTab = 0
+		f.errMsg = a.tr("请选择 JumpServer 的认证方式", "Choose a JumpServer authentication method")
+		return
+	}
+	if !f.clearBookmarks && a.clearsJumpServerBookmarks(f) {
+		f.activeTab = 0
+		f.errMsg = a.tr("更改堡垒机或登录账号前，请确认清除原有资产引用", "Confirm removal of the saved asset references before changing the server or login")
+		return
+	}
+
 	secret := f.privateKey
 	if f.authType == store.AuthPassword {
 		secret = f.password
@@ -367,7 +417,7 @@ func (a *App) saveHostForm() {
 		f.errMsg = err.Error()
 		return
 	}
-	if ptySecret != "" {
+	if routeMode == store.RoutePTYJump && ptySecret != "" {
 		buf := []byte(ptySecret)
 		env, err := a.vault.EncryptSecret(buf)
 		crypto.Zeroize(buf)
@@ -378,7 +428,7 @@ func (a *App) saveHostForm() {
 		}
 		h.EncPTYSecretDEK, h.EncPTYSecretData = env.EncDEK, env.EncSecret
 	}
-	if ptyTOTP != "" {
+	if routeMode == store.RoutePTYJump && ptyTOTP != "" {
 		buf := []byte(ptyTOTP)
 		env, err := a.vault.EncryptSecret(buf)
 		crypto.Zeroize(buf)
@@ -397,6 +447,7 @@ func (a *App) saveHostForm() {
 			f.errMsg = a.tr("保存主机失败: ", "Could not save host: ") + err.Error()
 			return
 		}
+		h.ID = id
 		a.store.AddAuditLog(id, h.Name, "HOST_CREATE", "INFO", "desktop-local",
 			fmt.Sprintf("新增主机 %s@%s:%d (%s)", h.Username, h.Address, h.Port, h.AuthType))
 		if pane := a.findTabByID(f.fromTemporary); pane != nil && pane.ephemeral &&
@@ -411,13 +462,20 @@ func (a *App) saveHostForm() {
 			f.errMsg = a.tr("更新主机失败: ", "Could not update host: ") + err.Error()
 			return
 		}
+		a.invalidateJumpServerAssets(h.ID)
 		if a.jumpPool != nil {
 			a.jumpPool.EvictHost(h.ID)
 		}
 		a.store.AddAuditLog(h.ID, h.Name, "HOST_UPDATE", "INFO", "desktop-local", "更新主机配置")
 	}
 	a.closeHostModal()
-	_ = a.loadHosts()
+	if err := a.loadHosts(); err != nil {
+		a.pushToast(a.tr("主机已保存，列表刷新失败", "Host saved, refresh failed"), err.Error(), "error")
+		return
+	}
+	if h.IsJumpServer && !f.wasJumpServer {
+		a.openJumpServerAssets(h.ID)
+	}
 	a.pushToast(a.tr("主机已保存", "Host Saved"), name, "info")
 }
 
@@ -523,6 +581,12 @@ func (a *App) renderHostModal(c *ui.Context) {
 		title = a.tr("编辑 SSH 主机", "Edit SSH Host")
 		secretHint = a.tr("（留空则保留原加密凭据）", " (leave blank to keep the saved credential)")
 	}
+	if f.isJumpServer {
+		title = a.tr("添加堡垒机", "Add Bastion")
+		if f.editingID != 0 {
+			title = a.tr("编辑堡垒机", "Edit Bastion")
+		}
+	}
 
 	m := ui.DialogBase(c, &a.hostOpen, func(backdrop, panel ui.Element) {
 		styleModalPanel(backdrop, panel, 560)
@@ -572,13 +636,23 @@ func (a *App) renderHostModal(c *ui.Context) {
 			}
 		})
 
+		if a.clearsJumpServerBookmarks(f) {
+			ui.Checkbox(c.Key("host-clear-bookmarks"), &f.clearBookmarks,
+				a.tr("确认清除原堡垒机的本地收藏、别名和手动资产", "Remove the previous server's local favorites, aliases and manual assets"))
+		} else {
+			f.clearBookmarks = false
+		}
 		errorBanner(c, f.errMsg)
 
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeHostModal()
 			}
-			if glowPrimaryButton(c, a.tr("保存", "Save"), 6, 16).Clicked() {
+			saveLabel := a.tr("保存", "Save")
+			if f.isJumpServer && !f.wasJumpServer {
+				saveLabel = a.tr("保存并获取资产", "Save & Load Assets")
+			}
+			if glowPrimaryButton(c, saveLabel, 6, 16).Clicked() {
 				a.saveHostForm()
 			}
 		})
@@ -590,9 +664,15 @@ func (a *App) renderHostModal(c *ui.Context) {
 }
 
 func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secretHint string) {
-
 	// Connection settings.
 	ui.Column(c).Padding(6, 2).Gap(8).Children(func() {
+		ui.RadioGroup(c.Key("host-type"), func() {
+			ssh := ui.Radio(c, &f.isJumpServer, false, a.tr("SSH 主机", "SSH Host"))
+			jumpServer := ui.Radio(c, &f.isJumpServer, true, "JumpServer")
+			if ssh.Changed() || jumpServer.Changed() {
+				f.applyHostType()
+			}
+		}).Row().Gap(16).Label(a.tr("主机类型", "Host Type"))
 		ui.Field(c, a.tr("主机名称 *", "Name *"), func() {
 			if ui.TextInput(c.Key("host-name"), &f.name).Placeholder(a.tr("例如：生产-Web-01", "e.g. prod-web-01")).AutoFocus().Submitted() {
 				a.saveHostForm()
@@ -608,7 +688,11 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			})
 			ui.Column(c).Width(78).Children(func() {
 				ui.Field(c, a.tr("端口", "Port"), func() {
-					if ui.TextInput(c.Key("host-port"), &f.port).Placeholder("22").Submitted() {
+					input := ui.TextInput(c.Key("host-port"), &f.port).Placeholder(strconv.Itoa(f.defaultPort()))
+					if input.Changed() {
+						f.portEdited = true
+					}
+					if input.Submitted() {
 						a.saveHostForm()
 					}
 				})
@@ -638,6 +722,9 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			for _, opt := range authChoices {
 				selected := f.authType == opt.kind
 				btn := ui.ButtonBase(c.Key(fmt.Sprintf("auth-opt-%s", opt.kind))).Grow(1).Padding(6, 6).Radius(6).Cursor(ui.CursorPointer)
+				if opt.kind == store.AuthInteractive {
+					btn.Tooltip(a.tr("连接时按服务端提示输入口令或一次性验证码", "Enter credentials or one-time codes when prompted by the server"))
+				}
 				fg := colTextMuted
 				if selected {
 					btn.Background(colSelection)
@@ -651,6 +738,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 				})
 				if btn.Clicked() {
 					f.authType = opt.kind
+					f.authEdited = true
 				}
 			}
 		})
@@ -658,8 +746,6 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		switch f.authType {
 		case store.AuthAgent:
 			a.renderAgentFields(c, f)
-		case store.AuthInteractive:
-			ui.Text(c, a.tr("连接时按服务端提示动态输入口令或一次性验证码。", "Prompts dynamically for server challenges or OTP codes.")).FontSize(12).TextColor(colTextMuted)
 		case store.AuthPassword:
 			ui.Field(c, a.tr("SSH 密码", "SSH Password")+secretHint, func() {
 				if ui.TextInput(c.Key(fmt.Sprintf("host-pw-%d", f.secretGen)), &f.password).
@@ -712,8 +798,11 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, a.tr("高危命令守卫", "Command Guard")).
 			Tooltip(a.tr("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界", "Client-side guard against destructive commands like rm -rf /, mkfs, and dd"))
 		if f.authType == store.AuthPassword || f.authType == store.AuthPrivateKey || f.authType == store.AuthAgent {
-			ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, a.tr("允许 OTP 二次认证", "Allow OTP")).
+			otp := ui.Checkbox(c.Key("host-auth-interactive"), &f.keyboardInteractive, a.tr("允许 OTP 二次认证", "Allow OTP")).
 				Tooltip(a.tr("允许服务端在主认证后追加 Keyboard-Interactive / OTP 挑战", "Allow server Keyboard-Interactive / OTP challenge after primary auth"))
+			if otp.Changed() {
+				f.otpEdited = true
+			}
 		}
 		ui.Checkbox(c.Key("host-record"), &f.recordSession, a.tr("录制会话", "Record Session")).
 			Tooltip(a.tr("在本机加密录制终端输出（不含输入内容）；关闭后该主机的新会话不生成录像，连接仍写入审计日志", "Encrypt terminal output locally (output only). Disabled hosts still log connections."))
@@ -733,6 +822,9 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 			}
 			ui.Row(c).Gap(4).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
 				for _, item := range modes {
+					if f.isJumpServer && item.mode == store.RoutePTYJump {
+						continue
+					}
 					selected := f.routeMode == item.mode || (f.routeMode == "" && item.mode == store.RouteTCPJump)
 					btn := ui.ButtonBase(c.Key("route-mode-"+string(item.mode))).Grow(1).Padding(5, 6).Radius(6).Cursor(ui.CursorPointer)
 					fg := colTextMuted
@@ -748,13 +840,16 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 					})
 					if btn.Clicked() {
 						f.routeMode = item.mode
+						f.restorePTY = false
 					}
 				}
 			})
 		})
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c.Key("host-is-bastion"), &f.isBastion, a.tr("标记为跳板机 / 堡垒机角色", "Mark as Bastion / Jump Host"))
+			if !f.isJumpServer {
+				ui.Checkbox(c.Key("host-is-bastion"), &f.isBastion, a.tr("标记为跳板机 / 堡垒机角色", "Mark as Bastion / Jump Host"))
+			}
 			ui.Checkbox(c.Key("host-forward-agent"), &f.forwardAgent, a.tr("允许 SSH Agent Forwarding", "Enable Agent Forwarding"))
 		})
 		if f.forwardAgent {
@@ -779,7 +874,7 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 			a.renderJumpChain(c, f)
 		}
 
-		if f.routeMode == store.RoutePTYJump {
+		if !f.isJumpServer && f.routeMode == store.RoutePTYJump {
 			ui.Field(c, a.tr("交互式堡垒机模板", "Interactive Bastion Template"), func() {
 				templates := []struct {
 					id    string
@@ -911,9 +1006,13 @@ func (a *App) renderDeleteHostDialog(c *ui.Context) {
 		return
 	}
 	target := *a.deleteTarget
+	message := a.tr("确认删除该主机及其加密凭据？该主机已打开的终端会话将被同步关闭。", "Delete this host and its encrypted credentials? Active sessions will be closed.")
+	if target.IsJumpServer && a.hasJumpServerBookmarks(target.ID) {
+		message = a.tr("同时删除加密凭据、本地收藏、别名和手动资产，并关闭关联会话。", "This will remove the credentials, local favorites, aliases and manual assets, and close related sessions.")
+	}
 	res := ui.AlertDialog(c, &a.deleteAsk,
 		a.trf("删除主机 %s？", "Delete Host %s?", target.Name),
-		a.tr("确认删除该主机及其加密凭据？该主机已打开的终端会话将被同步关闭。", "Delete this host and its encrypted credentials? Active sessions will be closed."),
+		message,
 		a.tr("取消", "Cancel"), a.tr("确认删除", "Delete"))
 	if res == 1 {
 		a.deleteHost(target)
@@ -945,6 +1044,7 @@ func (a *App) deleteHost(target store.Host) {
 		a.pushToast("删除主机失败", err.Error(), "error")
 		return
 	}
+	a.invalidateJumpServerAssets(target.ID)
 	a.store.AddAuditLog(target.ID, target.Name, "HOST_DELETE", "WARN", "desktop-local", "删除主机及关联加密凭据")
 	_ = a.loadHosts()
 	a.pushToast("主机已删除", target.Name, "info")

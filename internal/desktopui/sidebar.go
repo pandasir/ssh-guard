@@ -27,13 +27,13 @@ func (a *App) filteredHosts() []store.Host {
 		if a.tagFilter != 0 && !slices.Contains(h.TagIDs, a.tagFilter) {
 			continue
 		}
-		if a.bastionFilter != 0 && !slices.Contains(h.JumpIDs, a.bastionFilter) {
+		if a.bastionFilter != 0 && !(h.IsJumpServer && h.ID == a.bastionFilter) && !slices.Contains(h.JumpIDs, a.bastionFilter) {
 			continue
 		}
 		if q == "" || strings.Contains(strings.ToLower(h.Name), q) ||
 			strings.Contains(strings.ToLower(h.Address), q) ||
 			strings.Contains(strings.ToLower(h.Username), q) ||
-			strings.Contains(strings.ToLower(h.Notes), q) {
+			strings.Contains(strings.ToLower(h.Notes), q) || len(a.jumpServers[h.ID].visibleAssets(q)) > 0 {
 			out = append(out, h)
 		}
 	}
@@ -61,6 +61,9 @@ func (a *App) openLocalTabCount() int {
 }
 
 func formatHostEndpoint(h store.Host) string {
+	if h.ID == 0 && h.RouteMode == store.RoutePTYJump {
+		return h.Address
+	}
 	if h.Port == 0 || h.Port == 22 {
 		return fmt.Sprintf("%s@%s", h.Username, h.Address)
 	}
@@ -121,7 +124,9 @@ func (a *App) hostAuthSummary(h store.Host) string {
 
 func (a *App) hostRouteSummary(h store.Host) string {
 	var parts []string
-	if h.IsBastion {
+	if h.IsJumpServer {
+		parts = append(parts, "JumpServer")
+	} else if h.IsBastion {
 		parts = append(parts, a.tr("跳板机", "Bastion"))
 	}
 	if h.RouteMode == store.RoutePTYJump {
@@ -192,6 +197,8 @@ const (
 type sidebarState struct {
 	page                                        int
 	selectedHost                                int64
+	selectedAsset                               jumpAssetKey
+	revealAsset                                 bool
 	hostScroll, sessionScroll                   ui.ScrollState
 	searchFocused, focusSearch, controlsFocused bool
 	reveal                                      bool
@@ -365,6 +372,8 @@ func (a *App) renderHostInventory(c *ui.Context) {
 				ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(colTextMuted)
 			})
 		}
+		query := strings.ToLower(strings.TrimSpace(a.hostQuery))
+		a.renderJumpFavorites(c, hosts, labels, query)
 		for _, section := range a.groupHostsForSidebar(hosts) {
 			if len(a.hostGroups) > 0 {
 				collapsed := !filtered && a.collapsedGroups[section.id]
@@ -375,6 +384,11 @@ func (a *App) renderHostInventory(c *ui.Context) {
 			}
 			for _, h := range section.hosts {
 				a.renderCompactHostRow(c, h, labels[h.ID], tags)
+				if tree := a.jumpServers[h.ID]; tree != nil && (tree.expanded || query != "") {
+					ui.Column(c.Key(tree)).FillWidth().Children(func() {
+						a.renderJumpAssets(c, tree, query)
+					})
+				}
 			}
 		}
 	})
@@ -431,13 +445,28 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 	canConnect := canConnectHost(&h)
 	menu := func(m *ui.Menu) { a.hostRowMenu(m, h, canConnect, details) }
 	selected := a.sidebar.selectedHost == h.ID
+	tree := a.jumpServers[h.ID]
 	row := ui.Row(c.Key(h.ID)).FillWidth().Height(34).Padding(0, 6).Radius(6).AlignItems(ui.Center).ContextMenu(menu)
+	if tree != nil && tree.reveal {
+		row.ScrollIntoView()
+		tree.reveal = false
+	}
 	if selected {
 		row.Background(colSelection)
 	} else if row.Hovered() {
 		row.Background(colCardBgHover)
 	}
 	row.Children(func() {
+		if tree != nil && strings.TrimSpace(a.hostQuery) == "" {
+			a.renderGroupChevron(c, !tree.expanded, label, func() {
+				tree.expanded = !tree.expanded
+				if tree.expanded && !tree.loaded && canConnect {
+					a.refreshJumpServer(tree)
+				} else if !tree.expanded {
+					a.cancelJumpServerLoad(tree)
+				}
+			})
+		}
 		host := ui.ButtonBase(c.Key("host")).Label(a.tr("选择主机 ", "Select host ") + label).AccessSelected(selected).
 			Height(32).Grow(1).Shrink(1).Tooltip(details).Cursor(ui.CursorPointer)
 		host.Children(func() {
@@ -448,18 +477,21 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 				} else if count > 0 {
 					color = colSuccess
 				}
-				ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0)
+				if tree == nil || count > 0 || !canConnect {
+					ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0)
+				}
 				ui.Text(c, label).FontSize(13).TextColor(colTextPrimary).SingleLine().TruncateMiddle().Shrink(1)
 			})
 		})
 		if host.Clicked() {
 			a.touchActivity()
 			a.sidebar.selectedHost = h.ID
+			a.sidebar.selectedAsset = jumpAssetKey{}
 		}
 		if host.DoubleClicked() && canConnect {
 			a.connectHost(h.ID)
 		}
-		if h.IsBastion || h.RoutePending {
+		if (h.IsBastion && !h.IsJumpServer) || h.RoutePending {
 			tip := a.tr("跳板机", "Bastion")
 			color := colTextMuted
 			if h.RoutePending {
@@ -480,7 +512,11 @@ func (a *App) hostRowMenu(m *ui.Menu, h store.Host, canConnect bool, details str
 	if !a.unlocked || a.hasOtherBlockingModal(a.activeSessionTab()) {
 		return
 	}
-	if m.Item(a.tr("连接", "Connect")).Disabled(!canConnect).Chosen() {
+	connect := a.tr("连接", "Connect")
+	if h.IsJumpServer {
+		connect = a.tr("打开堡垒机终端", "Open Bastion Terminal")
+	}
+	if m.Item(connect).Disabled(!canConnect).Chosen() {
 		a.connectHost(h.ID)
 	}
 	if a.canSplitActiveSSH() {
@@ -500,7 +536,15 @@ func (a *App) hostRowMenu(m *ui.Menu, h store.Host, canConnect bool, details str
 		a.touchActivity()
 		a.openEditHostModal(h)
 	}
-	if h.IsBastion {
+	if tree := a.jumpServers[h.ID]; tree != nil {
+		m.Separator()
+		if m.Item(a.tr("刷新资产", "Refresh Assets")).Disabled(!canConnect || tree.load != nil).Chosen() {
+			a.refreshJumpServer(tree)
+		}
+		if m.Item(a.tr("手动添加资产", "Add Asset Manually")).Disabled(!canConnect).Chosen() {
+			a.openJumpAssetEditor(tree, jumpAssetRow{})
+		}
+	} else if h.IsBastion {
 		m.Separator()
 		if m.Item(a.tr("查看下属目标", "View Targets")).Checked(a.bastionFilter == h.ID).Chosen() {
 			a.touchActivity()

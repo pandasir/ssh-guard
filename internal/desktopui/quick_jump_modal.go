@@ -137,11 +137,26 @@ func (a *App) submitQuickJump() {
 	var jumps []int64
 	if !q.direct {
 		bastion, err := a.store.GetHost(q.bastionID)
-		if err != nil || !bastion.IsBastion || !canConnectHost(bastion) {
+		tree := a.jumpServers[q.bastionID]
+		if err != nil || !bastion.IsBastion || !canConnectHost(bastion) ||
+			bastion.IsJumpServer != (tree != nil) || (tree != nil && !tree.sameHost(bastion)) {
 			q.errMsg = a.tr("所选跳板机已不可用，请重新选择", "This bastion is unavailable. Select another host.")
 			q.bastionID = 0
 			q.clearSecrets()
 			_ = a.loadHosts()
+			return
+		}
+		if tree != nil {
+			row, unique := tree.matchTarget(strings.TrimSpace(q.targetInput))
+			if !unique {
+				q.errMsg = a.tr("有多个匹配的资产，请从列表选择", "Multiple matches. Select an asset from the list.")
+				return
+			}
+			if err := a.openJumpAsset(*bastion, row); err != nil {
+				q.errMsg = err.Error()
+				return
+			}
+			a.closeQuickJumpModal()
 			return
 		}
 		jumps = []int64{bastion.ID}
@@ -196,7 +211,7 @@ func (a *App) submitQuickJump() {
 }
 
 func (a *App) openSaveEphemeralHostModal(tab *SessionTab) {
-	if tab == nil || !tab.ephemeral {
+	if tab == nil || !tab.ephemeral || tab.host.RouteMode == store.RoutePTYJump {
 		return
 	}
 	a.openAddHostModal()
@@ -258,6 +273,9 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 					ui.MenuButton(c.Key("quick-jump-bastion"), selected, func(m *ui.Menu) {
 						for _, b := range bastions {
 							if m.Item(labels[b.ID]).ID(strconv.FormatInt(b.ID, 10)).Radio(b.ID == q.bastionID).Chosen() {
+								if b.IsJumpServer {
+									q.clearSecrets()
+								}
 								q.bastionID = b.ID
 								q.errMsg = ""
 							}
@@ -266,33 +284,21 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 				}
 			})
 		}
-		ui.Field(c, a.tr("连接目标", "Target"), func() {
-			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder(a.tr("例如：ops@10.20.1.18 或 root@10.20.1.18:2222", "e.g. ops@10.20.1.18 or root@10.20.1.18:2222")).AutoFocus().Submitted() {
+		jumpServer := !q.direct && a.jumpServers[q.bastionID] != nil
+		label := a.tr("连接目标", "Target")
+		hint := a.tr("例如：ops@10.20.1.18 或 root@10.20.1.18:2222", "e.g. ops@10.20.1.18 or root@10.20.1.18:2222")
+		if jumpServer {
+			label = a.tr("资产名称或 IP", "Asset Name or IP")
+			hint = "web-01"
+		}
+		ui.Field(c, label, func() {
+			if ui.TextInput(c.Key("quick-jump-target"), &q.targetInput).Placeholder(hint).AutoFocus().Submitted() {
 				a.submitQuickJump()
 			}
 		})
 
-		ui.Field(c, a.tr("认证方式", "Authentication"), func() {
-			ui.RadioGroup(c, func() {
-				if len(a.sshKeys) > 0 {
-					ui.Radio(c, &q.authType, store.AuthPrivateKey, a.tr("复用共享密钥", "Shared Key"))
-				}
-				ui.Radio(c, &q.authType, store.AuthAgent, a.tr("本机 SSH Agent", "SSH Agent"))
-				ui.Radio(c, &q.authType, store.AuthPassword, a.tr("临时密码", "Password"))
-			}).Row().Gap(10)
-		})
-
-		if q.authType == store.AuthPrivateKey && len(a.sshKeys) > 0 {
-			ui.Field(c, a.tr("共享密钥", "Shared Key"), func() {
-				labelPicker(c.Key("quick-jump-sshkey"), &q.sshKeyID, nil, a.sshKeys)
-			})
-		}
-		if q.authType == store.AuthPassword {
-			ui.Field(c, a.tr("临时密码", "Temporary Password"), func() {
-				if ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder(a.tr("输入临时密码（关闭标签即销毁）", "Cleared when tab closes")).Submitted() {
-					a.submitQuickJump()
-				}
-			})
+		if !jumpServer {
+			a.renderQuickAuth(c, q)
 		}
 
 		errorBanner(c, q.errMsg)
@@ -309,5 +315,30 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 
 	if m.Dismissed() {
 		a.closeQuickJumpModal()
+	}
+}
+
+func (a *App) renderQuickAuth(c *ui.Context, q *quickJumpState) {
+	ui.Field(c, a.tr("认证方式", "Authentication"), func() {
+		ui.RadioGroup(c, func() {
+			if len(a.sshKeys) > 0 {
+				ui.Radio(c, &q.authType, store.AuthPrivateKey, a.tr("复用共享密钥", "Shared Key"))
+			}
+			ui.Radio(c, &q.authType, store.AuthAgent, a.tr("本机 SSH Agent", "SSH Agent"))
+			ui.Radio(c, &q.authType, store.AuthPassword, a.tr("临时密码", "Password"))
+		}).Row().Gap(10)
+	})
+
+	if q.authType == store.AuthPrivateKey && len(a.sshKeys) > 0 {
+		ui.Field(c, a.tr("共享密钥", "Shared Key"), func() {
+			labelPicker(c.Key("quick-jump-sshkey"), &q.sshKeyID, nil, a.sshKeys)
+		})
+	}
+	if q.authType == store.AuthPassword {
+		ui.Field(c, a.tr("临时密码", "Temporary Password"), func() {
+			if ui.TextInput(c.Key(fmt.Sprintf("quick-jump-pw-%d", q.secretGen)), &q.tempPassword).Password().Placeholder(a.tr("输入临时密码（关闭标签即销毁）", "Cleared when tab closes")).Submitted() {
+				a.submitQuickJump()
+			}
+		})
 	}
 }

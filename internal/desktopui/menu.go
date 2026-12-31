@@ -277,7 +277,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Label: a.tr("端口转发…", "Port Forwarding..."),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					if active := a.activeSessionTab(); active != nil && active.kind == tabKindSSH && active.status == "connected" && !a.hasBlockingModal(active) {
+					if active := a.activeSessionTab(); active.supportsSSHChannels() && active.status == "connected" && !a.hasBlockingModal(active) {
 						a.openForwardPanel(active)
 					}
 				})
@@ -288,7 +288,7 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Label: a.tr("切换远程文件面板", "Toggle SFTP Drawer"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(func() {
-					if active := a.activeSessionTab(); active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) && !a.hasBlockingModal(active) {
+					if active := a.activeSessionTab(); active.supportsSSHChannels() && (active.status == "connected" || active.remoteFiles != nil) && !a.hasBlockingModal(active) {
 						a.toggleRemoteFiles(active)
 					}
 				})
@@ -780,8 +780,8 @@ func (a *App) computeMenuState() menuState {
 		paneZoomed:      unlocked && a.isActivePaneZoomed(),
 		syncInputOn:     unlocked && a.isSyncInputActive(),
 		canCycleTab:     unlocked && !blocking && len(a.workspaceTabs()) >= 2,
-		canForward:      unlocked && !blocking && active != nil && active.kind == tabKindSSH && active.status == "connected",
-		canSFTP:         unlocked && !blocking && active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil),
+		canForward:      unlocked && !blocking && active.supportsSSHChannels() && active.status == "connected",
+		canSFTP:         unlocked && !blocking && active.supportsSSHChannels() && (active.status == "connected" || active.remoteFiles != nil),
 		canReconnect:    canReconnect,
 		sidebarVisible:  a.sidebarVisible(),
 		canZoomIn:       unlocked && fontSize < MaxTerminalFontSize,

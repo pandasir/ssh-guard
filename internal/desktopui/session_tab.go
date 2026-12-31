@@ -329,6 +329,12 @@ type SessionTab struct {
 	highlighter       *paneHighlighter
 }
 
+// JumpServer opens a shell on the selected asset, but additional SSH
+// channels on that same transport would still address the bastion.
+func (tab *SessionTab) supportsSSHChannels() bool {
+	return tab != nil && tab.kind == tabKindSSH && !(tab.ephemeral && tab.host.RouteMode == store.RoutePTYJump)
+}
+
 func (tab *SessionTab) displayName() string {
 	if tab == nil {
 		return ""
@@ -920,6 +926,13 @@ func (a *App) startTabDial(tab *SessionTab) {
 			OnChallenge: func(promptCtx context.Context, challenge sshproxy.AuthChallenge) ([]string, error) {
 				return a.promptSSHAuthentication(promptCtx, tabID, attempt, challenge)
 			},
+			OnChooseJumpServerAccount: func(promptCtx context.Context, accounts []string) (int, error) {
+				dialog := &authChallengeDialog{accounts: accounts, chosen: -1}
+				if _, err := a.waitForAuthDialog(promptCtx, tabID, attempt, dialog); err != nil {
+					return -1, err
+				}
+				return dialog.chosen, nil
+			},
 			OnStatus: func(status string) {
 				if ctx.Err() != nil {
 					return
@@ -998,56 +1011,25 @@ func (a *App) startTabDial(tab *SessionTab) {
 		}
 		if err != nil {
 			finish()
-			var untrusted *sshproxy.HostKeyUntrustedError
-			if errors.As(err, &untrusted) {
+			if item := tofuForError(err); item != nil {
 				a.runUI(func() {
 					cur := a.findTabByID(tabID)
 					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
 						return
 					}
-					tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
 					cur.hardwareWaiting = false
 					a.cancelAutoReconnect(cur)
 					cur.status = "error"
 					a.clearPastePreviewForTab(cur.id)
-					cur.statusText = a.tr("等待首次指纹信任 (TOFU)", "Waiting for host key verification (TOFU)")
-					a.enqueueTofu(&tofuItem{
-						tabID:        tabID,
-						attempt:      attempt,
-						endpoint:     untrusted.Endpoint,
-						keyType:      untrusted.KeyType,
-						fingerprint:  untrusted.Fingerprint,
-						publicKeyB64: untrusted.PublicKeyBase64,
-						message:      "首次连接该主机，请核对公钥指纹（TOFU 验证）。",
-						isMismatch:   false,
-					})
-				})
-				return
-			}
-			var mismatch *sshproxy.HostKeyMismatchError
-			if errors.As(err, &mismatch) {
-				a.runUI(func() {
-					cur := a.findTabByID(tabID)
-					if cur == nil || cur.closing || cur.dialAttempt != attempt || ctx.Err() != nil {
-						return
+					if item.isMismatch {
+						tc.WriteLocal("\x1b[1;31m[SSH-Guard 安全阻断]\x1b[0m 检测到主机公钥指纹变更 (疑似 MITM)！\r\n")
+						cur.statusText = a.tr("安全阻断：检测到主机公钥变更 (疑似 MITM)", "Blocked: host key changed (possible MITM)")
+					} else {
+						tc.WriteLocal("\x1b[33m[SSH-Guard]\x1b[0m 首次连接该主机，等待确认公钥指纹 (TOFU)...\r\n")
+						cur.statusText = a.tr("等待首次指纹信任 (TOFU)", "Waiting for host key verification (TOFU)")
 					}
-					tc.WriteLocal("\x1b[1;31m[SSH-Guard 安全阻断]\x1b[0m 检测到主机公钥指纹变更 (疑似 MITM)！\r\n")
-					cur.hardwareWaiting = false
-					a.cancelAutoReconnect(cur)
-					cur.status = "error"
-					a.clearPastePreviewForTab(cur.id)
-					cur.statusText = a.tr("安全阻断：检测到主机公钥变更 (疑似 MITM)", "Blocked: host key changed (possible MITM)")
-					a.enqueueTofu(&tofuItem{
-						tabID:        tabID,
-						attempt:      attempt,
-						endpoint:     mismatch.Endpoint,
-						keyType:      mismatch.ActualKeyType,
-						fingerprint:  mismatch.ActualFP,
-						publicKeyB64: mismatch.ActualPubKeyB64,
-						expectedFP:   mismatch.ExpectedFP,
-						message:      "警告：目标主机公钥指纹与已信任记录不一致，可能遭遇中间人攻击 (MITM)！连接已阻断。若确认是服务器重装系统导致，可点击下方按钮覆盖信任新指纹。",
-						isMismatch:   true,
-					})
+					item.tabID, item.attempt = tabID, attempt
+					a.enqueueTofu(item)
 				})
 				return
 			}
@@ -1380,7 +1362,7 @@ func (a *App) closeTabsForHost(hostID int64) {
 		if pane.conn != nil {
 			live = pane.conn.liveSession()
 		}
-		if pane.host.ID == hostID || (live != nil && live.UsesHost(hostID)) {
+		if pane.host.ID == hostID || slices.Contains(pane.host.JumpIDs, hostID) || (live != nil && live.UsesHost(hostID)) {
 			affected = append(affected, pane)
 		}
 	}

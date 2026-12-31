@@ -3,7 +3,9 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -59,8 +61,8 @@ func TestInventoryMigrationPreservesLegacyVaultAndPinsEndpoint(t *testing.T) {
 		if err != nil || host.EncSecretDEK != secret.EncDEK || host.EncSecretData != secret.EncSecret {
 			t.Fatalf("legacy host or credential changed: %v", err)
 		}
-		if host.RouteMode != RouteTCPJump || host.IsBastion || host.ForwardAgent {
-			t.Fatalf("legacy host bastion defaults unexpected: mode=%q bastion=%v fwd=%v", host.RouteMode, host.IsBastion, host.ForwardAgent)
+		if host.RouteMode != RouteTCPJump || host.IsBastion || host.IsJumpServer || host.ForwardAgent {
+			t.Fatalf("unexpected legacy routing: mode=%q bastion=%v JumpServer=%v fwd=%v", host.RouteMode, host.IsBastion, host.IsJumpServer, host.ForwardAgent)
 		}
 		if host.RecordingDisabled {
 			t.Fatal("legacy hosts must keep recording enabled after migration")
@@ -346,6 +348,161 @@ func TestBastionRouteFieldsBackupRestoreAndRotate(t *testing.T) {
 		t.Fatalf("decrypt rotated pty totp failed: %q err=%v", rotTOTP, err)
 	}
 	crypto.Zeroize(rotTOTP)
+}
+
+func TestJumpServerBookmarksFollowBastionIdentity(t *testing.T) {
+	s, vault, host := backupTestSource(t)
+	writer := testCredentialWriter(t, s, vault)
+	bookmark := JumpServerBookmark{BastionID: host.ID, Name: "web", Address: "10.0.0.3", Favorite: true}
+	if err := s.SaveJumpServerBookmark(bookmark, host); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ordinary host accepted a bookmark: %v", err)
+	}
+	host.IsJumpServer = true
+	if err := writer.UpdateHost(&host); err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := s.ListHosts()
+	if err != nil || len(hosts) != 1 || !hosts[0].IsJumpServer || !hosts[0].IsBastion {
+		t.Fatalf("JumpServer role missing from inventory: %v", err)
+	}
+	invalid := bookmark
+	invalid.Address = "bad\rinput"
+	if err := s.SaveJumpServerBookmark(invalid, host); err == nil {
+		t.Fatal("accepted a control character in an asset address")
+	}
+	invalid = bookmark
+	invalid.Group = "one\ntwo"
+	if err := s.SaveJumpServerBookmark(invalid, host); err == nil {
+		t.Fatal("accepted a control character in an asset group")
+	}
+	check := func(want ...JumpServerBookmark) {
+		t.Helper()
+		got, err := s.ListJumpServerBookmarks()
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("got bookmarks %+v, want %+v: %v", got, want, err)
+		}
+	}
+	if err := s.SaveJumpServerBookmark(bookmark, host); err != nil {
+		t.Fatal(err)
+	}
+	otherOrg := bookmark
+	otherOrg.Group = "other"
+	if err := s.SaveJumpServerBookmark(otherOrg, host); err != nil {
+		t.Fatal(err)
+	}
+	bookmark.Alias = "生产"
+	bookmark.Favorite = false
+	if err := s.SaveJumpServerBookmark(bookmark, host); err != nil {
+		t.Fatal(err)
+	}
+	host.Name = "renamed"
+	if err := writer.UpdateHost(&host); err != nil {
+		t.Fatal(err)
+	}
+	check(bookmark, otherOrg)
+	broken := host
+	broken.Username = "replacement"
+	broken.TagIDs = []int64{999}
+	if err := writer.UpdateHost(&broken); err == nil {
+		t.Fatal("missing tag should roll back both the identity edit and bookmark cleanup")
+	}
+	check(bookmark, otherOrg)
+	bookmark.Alias = ""
+	if err := s.SaveJumpServerBookmark(bookmark, host); err != nil {
+		t.Fatal(err)
+	}
+	check(otherOrg)
+	bookmark.Favorite = true
+	for _, edit := range []func(){
+		func() { host.Username = "another-user" },
+		func() { host.Address = "other.example" },
+		func() { host.Port++ },
+		func() { host.IsJumpServer = false },
+	} {
+		if err := s.SaveJumpServerBookmark(bookmark, host); err != nil {
+			t.Fatal(err)
+		}
+		stale := host
+		edit()
+		if err := writer.UpdateHost(&host); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveJumpServerBookmark(bookmark, stale); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("stale inventory could reinsert a bookmark: %v", err)
+		}
+		check()
+		if !host.IsJumpServer {
+			continue
+		}
+		if err := s.SaveJumpServerBookmark(bookmark, host); err != nil {
+			t.Fatal(err)
+		}
+		remove := bookmark
+		remove.Favorite = false
+		if err := s.SaveJumpServerBookmark(remove, stale); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("stale inventory could delete a bookmark: %v", err)
+		}
+		check(bookmark)
+	}
+}
+
+func TestJumpServerBookmarksPortableSnapshot(t *testing.T) {
+	s := backupTestStore(t)
+	vault := setupTestVault(t, s)
+	host := Host{
+		Name: "JumpServer", Address: "jump.example", Port: 2222, Username: "ops", AuthType: AuthInteractive, IsJumpServer: true,
+	}
+	id, err := testCredentialWriter(t, s, vault).CreateHost(&host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.ID = id
+	bookmarks := []JumpServerBookmark{
+		{BastionID: id, Address: "manual-host", Manual: true},
+		{BastionID: id, Name: "web", Address: "10.0.0.3", Group: "east", Alias: "生产", Favorite: true},
+		{BastionID: id, Name: "web", Address: "10.0.0.3", Group: "west", Alias: "测试"},
+		{BastionID: id, Name: "web", Address: "10.0.0.4", Favorite: true},
+	}
+	for _, b := range bookmarks {
+		if err := s.SaveJumpServerBookmark(b, host); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "jumpserver.sgbak")
+	if err := s.ExportVault(t.Context(), vault, backupTestPass, path); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	backup, err := crypto.ReadBackupCipher(file, backupTestPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backup.Close()
+	if backup.Version() != 5 {
+		t.Fatalf("JumpServer backup version %d", backup.Version())
+	}
+	restored := backupTestStore(t)
+	if err := restored.RestoreVault(t.Context(), path, backupTestPass, backupTestNext); err != nil {
+		t.Fatal(err)
+	}
+	h, err := restored.GetHost(id)
+	if err != nil || !h.IsJumpServer || !h.IsBastion {
+		t.Fatalf("restored JumpServer lost its role: %v", err)
+	}
+	got, err := restored.ListJumpServerBookmarks()
+	if err != nil || !slices.Equal(got, bookmarks) {
+		t.Fatalf("restored bookmarks %+v: %v", got, err)
+	}
+	if err := restored.DeleteHost(id); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restored.ListJumpServerBookmarks(); err != nil || len(got) != 0 {
+		t.Fatalf("deleted bastion left bookmarks %+v: %v", got, err)
+	}
 }
 
 func TestHostRecordingOptOutPersistsAndSurvivesBackup(t *testing.T) {

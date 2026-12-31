@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 const (
 	PTYTemplateJumpServerDirect = "jumpserver_direct"
 	PTYTemplateJumpServerV4TUI  = "jumpserver_v4_tui"
+	PTYTemplateJumpServerAsset  = "jumpserver_asset"
 	PTYTemplateMenuSelect       = "menu_select"
 	PTYTemplateSecondarySSH     = "secondary_ssh"
 	PTYTemplateCustom           = "custom"
@@ -58,10 +60,11 @@ func (s PTYJumpStep) shouldAppendNewline() bool {
 // PTYJumpConfig stores declarative auto-login steps for route_mode=pty_jump.
 // It never contains plaintext passwords or TOTP secrets.
 type PTYJumpConfig struct {
-	Template          string        `json:"template,omitempty"`
-	TargetPromptRegex string        `json:"target_prompt_regex,omitempty"`
-	StepTimeoutSec    int           `json:"step_timeout_sec,omitempty"`
-	Steps             []PTYJumpStep `json:"steps,omitempty"`
+	Template          string            `json:"template,omitempty"`
+	TargetPromptRegex string            `json:"target_prompt_regex,omitempty"`
+	StepTimeoutSec    int               `json:"step_timeout_sec,omitempty"`
+	Steps             []PTYJumpStep     `json:"steps,omitempty"`
+	JumpServer        *jumpServerTarget `json:"jumpserver,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -70,16 +73,11 @@ func boolPtr(v bool) *bool { return &v }
 // interactive bastion workflows.
 func DefaultPTYJumpConfig(template string) PTYJumpConfig {
 	switch template {
-	case PTYTemplateJumpServerV4TUI:
+	case PTYTemplateJumpServerAsset:
 		return PTYJumpConfig{
-			Template:          PTYTemplateJumpServerV4TUI,
+			Template:          template,
 			TargetPromptRegex: `(?m)[$#]\s*$`,
 			StepTimeoutSec:    defaultPTYStepTimeoutSec,
-			Steps: []PTYJumpStep{
-				{Expect: `t:纯文本模式`, SendKind: PTYSendLiteral, Value: "t", AppendNewline: boolPtr(false), Optional: true},
-				{Expect: `(?m)Opt>\s*$`, SendKind: PTYSendLiteral, Value: "/{host}"},
-				{Expect: `(?m)Account>\s*$`, SendKind: PTYSendLiteral, Value: "1", Optional: true},
-			},
 		}
 	case PTYTemplateMenuSelect:
 		return PTYJumpConfig{
@@ -99,19 +97,34 @@ func DefaultPTYJumpConfig(template string) PTYJumpConfig {
 				{Expect: `(?m)[$#]\s*$`, SendKind: PTYSendSSHCommand},
 			},
 		}
-	case PTYTemplateJumpServerDirect:
-		fallthrough
 	default:
+		if template != PTYTemplateJumpServerV4TUI {
+			template = PTYTemplateJumpServerDirect
+		}
 		return PTYJumpConfig{
-			Template:          PTYTemplateJumpServerDirect,
+			Template:          template,
 			TargetPromptRegex: `(?m)[$#]\s*$`,
 			StepTimeoutSec:    defaultPTYStepTimeoutSec,
 			Steps: []PTYJumpStep{
 				{Expect: `t:纯文本模式`, SendKind: PTYSendLiteral, Value: "t", AppendNewline: boolPtr(false), Optional: true},
 				{Expect: `(?m)Opt>\s*$`, SendKind: PTYSendLiteral, Value: "/{host}"},
-				{Expect: `(?m)Account>\s*$`, SendKind: PTYSendLiteral, Value: "1", Optional: true},
 			},
 		}
+	}
+}
+
+// Recognize the exact presets saved by previous releases, including their
+// optional first-account step. User-authored expect/send scripts stay literal.
+func (cfg PTYJumpConfig) usesJumpServerMenu() bool {
+	switch cfg.Template {
+	case PTYTemplateJumpServerAsset:
+		return true
+	case PTYTemplateJumpServerDirect, PTYTemplateJumpServerV4TUI:
+		defaults := DefaultPTYJumpConfig(cfg.Template).Steps
+		legacy := PTYJumpStep{Expect: `(?m)Account>\s*$`, SendKind: PTYSendLiteral, Value: "1", Optional: true}
+		return reflect.DeepEqual(cfg.Steps, defaults) || reflect.DeepEqual(cfg.Steps, append(defaults, legacy))
+	default:
+		return false
 	}
 }
 
@@ -132,6 +145,9 @@ func ParsePTYJumpConfig(raw string) (PTYJumpConfig, error) {
 				cfg.TargetPromptRegex = def.TargetPromptRegex
 			}
 		}
+	}
+	if cfg.Template == PTYTemplateJumpServerAsset && (cfg.JumpServer == nil || !cfg.JumpServer.Asset.valid()) {
+		return PTYJumpConfig{}, errors.New("JumpServer 资产配置无效")
 	}
 	if cfg.StepTimeoutSec <= 0 {
 		cfg.StepTimeoutSec = defaultPTYStepTimeoutSec
@@ -341,6 +357,7 @@ func runPTYJumpAutoLogin(
 	write func([]byte) (int, error),
 	chunks <-chan []byte,
 	nowFn func() time.Time,
+	chooseAccount func(context.Context, []string) (int, error),
 ) error {
 	if nowFn == nil {
 		nowFn = time.Now
@@ -358,6 +375,15 @@ func runPTYJumpAutoLogin(
 		if err != nil {
 			return fmt.Errorf("目标提示符正则无效：%w", err)
 		}
+	}
+
+	if cfg.usesJumpServerMenu() {
+		asset := JumpServerAsset{Address: host.Address}
+		if cfg.Template == PTYTemplateJumpServerAsset {
+			asset = cfg.JumpServer.Asset
+		}
+		menu := jumpServerMenu{ctx: ctx, chunks: chunks, write: write, timeout: stepTimeout}
+		return menu.login(asset, cfg.Template == PTYTemplateJumpServerAsset, targetRe, chooseAccount)
 	}
 
 	compiledSteps := make([]*regexp.Regexp, len(cfg.Steps))

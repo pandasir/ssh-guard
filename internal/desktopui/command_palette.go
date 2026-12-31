@@ -294,7 +294,7 @@ func (a *App) collectPaletteItems() []paletteItem {
 			run:      func() { a.toggleMonitor(active) },
 		})
 	}
-	if active != nil && active.kind == tabKindSSH && (active.status == "connected" || active.remoteFiles != nil) {
+	if active.supportsSSHChannels() && (active.status == "connected" || active.remoteFiles != nil) {
 		items = append(items, paletteItem{
 			id:       "action:sftp",
 			category: actionCat,
@@ -307,7 +307,7 @@ func (a *App) collectPaletteItems() []paletteItem {
 			},
 		})
 	}
-	if active != nil && active.kind == tabKindSSH && active.status == "connected" {
+	if active.supportsSSHChannels() && active.status == "connected" {
 		items = append(items, paletteItem{
 			id:       "action:forwards",
 			category: actionCat,

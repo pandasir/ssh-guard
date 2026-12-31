@@ -7,7 +7,30 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema, jumpServerSchema}
+
+const jumpServerSchema = `
+ALTER TABLE hosts ADD COLUMN is_jumpserver INTEGER NOT NULL DEFAULT 0
+	CHECK (is_jumpserver IN (0, 1) AND is_jumpserver <= is_bastion);
+CREATE TABLE jumpserver_bookmarks (
+	bastion_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	address TEXT NOT NULL CHECK (length(trim(address)) > 0),
+	asset_group TEXT NOT NULL,
+	alias TEXT NOT NULL,
+	favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+	manual INTEGER NOT NULL CHECK (manual IN (0, 1)),
+	CHECK (favorite OR manual OR alias <> ''),
+	PRIMARY KEY (bastion_id, name, address, asset_group)
+) WITHOUT ROWID;
+CREATE TRIGGER clear_jumpserver_bookmarks_after_identity_edit
+AFTER UPDATE OF address, port, username, is_jumpserver ON hosts
+WHEN OLD.is_jumpserver = 1 AND (OLD.address <> NEW.address OR OLD.port <> NEW.port
+	OR OLD.username <> NEW.username OR NEW.is_jumpserver = 0)
+BEGIN
+	DELETE FROM jumpserver_bookmarks WHERE bastion_id = NEW.id;
+END;
+`
 
 const workspaceSchema = `
 CREATE TABLE workspaces (

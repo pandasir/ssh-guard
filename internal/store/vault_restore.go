@@ -182,6 +182,9 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 			return err
 		}
 		h := &item.Host
+		if h.IsJumpServer && (version < 5 || !h.IsBastion) {
+			return crypto.ErrInvalidBackup
+		}
 		if h.ID <= 0 || strings.TrimSpace(h.Name) == "" || strings.TrimSpace(h.Address) == "" || strings.TrimSpace(h.Username) == "" ||
 			h.Port <= 0 || h.Port > 65535 || h.AgentPipe != "" || h.GroupID < 0 || h.SSHKeyID < 0 || h.CreatedAt.IsZero() || h.UpdatedAt.IsZero() {
 			return crypto.ErrInvalidBackup
@@ -214,8 +217,20 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 		if _, err := insertHost(tx, h, h.ID, h.CreatedAt, h.UpdatedAt); err != nil {
 			return err
 		}
-		relations[h.ID] = Host{ID: h.ID, TagIDs: h.TagIDs, JumpIDs: h.JumpIDs}
+		relations[h.ID] = Host{ID: h.ID, TagIDs: h.TagIDs, JumpIDs: h.JumpIDs, IsJumpServer: h.IsJumpServer}
 		return nil
+	case backupJumpServerBookmark:
+		if version < 5 {
+			return crypto.ErrInvalidBackup
+		}
+		var bookmark JumpServerBookmark
+		if err := decodeBackupRecord(record.Data, &bookmark); err != nil || !bookmark.valid() || bookmark != bookmark.trimmed() {
+			return crypto.ErrInvalidBackup
+		}
+		if !relations[bookmark.BastionID].IsJumpServer {
+			return crypto.ErrInvalidBackup
+		}
+		return insertJumpServerBookmark(ctx, tx, bookmark, false)
 	case backupTrust:
 		var pin KnownHost
 		if err := decodeBackupRecord(record.Data, &pin); err != nil {

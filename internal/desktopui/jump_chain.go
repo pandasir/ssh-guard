@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"ssh-guard/internal/sshproxy"
@@ -88,13 +87,9 @@ func (a *App) buildDiagCandidateHost(f *hostFormState) (*store.Host, error) {
 	if addr == "" || user == "" {
 		return nil, errors.New(a.tr("请先在「连接与认证」中填写主机地址和用户名", "Enter a host and username under Connection & Auth first."))
 	}
-	port := 22
-	if raw := strings.TrimSpace(f.port); raw != "" {
-		p, err := strconv.Atoi(raw)
-		if err != nil || p <= 0 || p > 65535 {
-			return nil, errors.New(a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535"))
-		}
-		port = p
+	port, err := f.portNumber()
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, errors.New(a.tr("端口必须为 1 到 65535 之间的整数", "Port must be an integer between 1 and 65535"))
 	}
 	var h store.Host
 	if f.editingID != 0 {
@@ -215,7 +210,7 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 			}
 		})
 
-		if st.result.TCPForwardingDenied {
+		if st.result.TCPForwardingDenied && !a.hostModal.isJumpServer && a.hostModal.routeMode != store.RoutePTYJump {
 			ui.Box(c).Padding(10).Radius(8).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, a.trf("检测到跳板机「%s」禁用了 TCP 转发（administratively prohibited）。", "Jump host %s disabled TCP forwarding (administratively prohibited).", st.result.DeniedHopName)).

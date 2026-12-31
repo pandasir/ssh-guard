@@ -24,13 +24,20 @@ func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*
 	return connectSSHHosts(ctx, cfg, hosts, true, false)
 }
 
-func connectPTYJumpRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
+func connectPTYJumpRoute(ctx context.Context, cfg BridgeConfig, pty PTYJumpConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if len(hosts) < 2 {
 		return nil, nil, nil, nil, fmt.Errorf("%s：交互式 PTY 跳板模式至少需要配置一台跳板机", cfg.Host.Name)
+	}
+	if pty.Template == PTYTemplateJumpServerAsset {
+		bastion := hosts[len(hosts)-2]
+		if len(cfg.Host.JumpIDs) != 1 || cfg.Host.JumpIDs[0] != bastion.ID || !pty.JumpServer.matches(bastion) {
+			return nil, nil, nil, nil, errors.New("JumpServer 已变更，请重新选择资产")
+		}
+		cfg.Host = &bastion
 	}
 	return connectSSHHosts(ctx, cfg, hosts[:len(hosts)-1], true, true)
 }

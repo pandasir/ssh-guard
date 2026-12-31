@@ -127,6 +127,9 @@ type App struct {
 	quickJump       quickJumpState
 	routeDiag       *routeDiagState
 	jumpPool        *sshproxy.JumpPool
+	jumpServers     map[int64]*jumpServerTree
+	jumpEditor      *jumpAssetEditor
+	jumpAuthQueue   []*authChallengeDialog
 	deleteAsk       bool
 	deleteTarget    *store.Host
 	closeAllAsk     bool
@@ -429,6 +432,7 @@ func (a *App) LockVault(reason string) {
 	a.recordingCleanup = nil
 	a.stopRecordingRecovery()
 	a.cancelRouteDiagnostics()
+	a.clearJumpServers()
 	a.closeQuickJumpModal()
 	a.closeHostImport()
 	a.closeSSHKeyEditor()
@@ -523,6 +527,7 @@ func (a *App) shutdown(uiLocked bool) {
 		a.recordingCleanup = nil
 		a.stopRecordingRecovery()
 		a.cancelRouteDiagnostics()
+		a.clearJumpServers()
 		a.closeQuickJumpModal()
 		a.closeHostImport()
 		a.closeSSHKeyEditor()
@@ -608,6 +613,7 @@ func (a *App) View(c *ui.Context) {
 		return
 	}
 	a.renderHostModal(c)
+	a.renderJumpAssetEditor(c)
 	a.renderQuickJumpModal(c)
 	a.renderWorkspaceDialog(c)
 	a.renderHistoryDialog(c)
@@ -641,6 +647,7 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) closeSiblingModals() {
+	a.jumpEditor = nil
 	a.transfersOpen = false
 	a.history.dialog = nil
 	a.workspaceDialog = nil
@@ -836,7 +843,12 @@ func (a *App) loadHosts() error {
 	if err != nil {
 		return err
 	}
+	bookmarks, err := a.store.ListJumpServerBookmarks()
+	if err != nil {
+		return err
+	}
 	a.hosts = hosts
+	a.syncJumpServers(bookmarks)
 	a.hostGroups = groups
 	a.hostTags = tags
 	a.sshKeys = keys

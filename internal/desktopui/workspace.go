@@ -195,7 +195,7 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasBlockingDialog(active *SessionTab) bool {
-	if a.history.dialog != nil || a.transfersOpen {
+	if a.history.dialog != nil || a.transfersOpen || a.jumpEditor != nil || a.jumpServerAuthPrompt() != nil {
 		return true
 	}
 	if a.hostOpen || a.quickJump.open || a.workspaceDialog != nil || a.splitPicker.open || a.routeDiag != nil || a.deleteAsk || a.closeAllAsk || a.tofuOpen || a.auditOpen || a.recordingsOpen || a.replayOpen || a.aboutOpen {

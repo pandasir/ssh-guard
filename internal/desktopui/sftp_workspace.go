@@ -16,7 +16,10 @@ const (
 	fileActionsColumn          float32 = 84
 )
 
-var iconFilePreviewSVG = workspaceIcon(`<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M14 4v16M17 8h1.5m-1.5 4h1.5"/>`)
+var (
+	iconFilePreviewSVG = workspaceIcon(`<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M14 4v16M17 8h1.5m-1.5 4h1.5"/>`)
+	iconFileBatchSVG   = workspaceIcon(`<path d="m3 7 2 2 4-5m-6 12 2 2 4-5m3-6h9m-9 9h9"/>`)
+)
 
 func (a *App) toggleFileWorkspace() {
 	tab := a.activeSessionTab()

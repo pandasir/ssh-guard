@@ -791,8 +791,12 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 					a.renderFilePreviewButton(c, tab, panel, canBrowse)
 				}
 				upload := a.tr("上传", "Upload")
+				batch := a.tr("批量", "Batch")
+				// Localized labels and system font metrics vary across platforms.
+				// Reserve the full hit area for all seven actions in a narrow drawer.
+				compact := !workspace && a.effectiveFileWidth() < 340
 				var uploadButton ui.Element
-				if !workspace && a.effectiveFileWidth() < defaultFileWidth {
+				if compact {
 					uploadButton = iconToolButton(c, iconUploadSVG, upload, false, !canQueue)
 				} else {
 					uploadButton = applyDisabledButton(glowPrimaryButton(c, upload, 4, 10), !canQueue)
@@ -804,11 +808,16 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 				if iconToolButton(c, iconNewFolderSVG, a.tr("新建文件夹", "New Folder"), false, !canMutate).Clicked() && canMutate {
 					a.openNewFolderModal(panel)
 				}
-				batchBtn := subtleButton(c, a.tr("批量", "Batch"), 4, 10)
-				if panel.batchMode {
-					batchBtn.Background(palette.Selection)
+				var batchBtn ui.Element
+				if compact {
+					batchBtn = iconToolButton(c, iconFileBatchSVG, batch, panel.batchMode, !canMutate)
+				} else {
+					batchBtn = applyDisabledButton(subtleButton(c, batch, 4, 10), !canMutate)
+					if panel.batchMode {
+						batchBtn.Background(palette.Selection)
+					}
 				}
-				if applyDisabledButton(batchBtn, !canMutate).Clicked() {
+				if batchBtn.Clicked() && canMutate {
 					panel.closePreview()
 					panel.batchMode = !panel.batchMode
 					panel.batchSelected = nil

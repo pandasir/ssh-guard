@@ -56,15 +56,27 @@ func TestSFTPFileWorkspaceSessionFocus(t *testing.T) {
 
 func TestSFTPFileWorkspaceTransfer(t *testing.T) {
 	app, tab, panel := transferPanelFixture()
-	app.lang, app.fileWidth = LangEn, 280
+	app.lang = LangEn
 	var cancelled bool
 	task := panel.beginTransferTask(func() { cancelled = true }, false)
 	panel.transfer = &activeTransfer{fileName: "a.txt", copied: 8, total: 10}
 	view := ui.NewTester(app.renderWorkspace, 960, 640)
-	view.Frame()
-	button, ok := view.Find("Close SFTP drawer")
-	if !ok || button.W < 26 || button.X+button.W > 960 {
-		t.Fatalf("drawer actions clipped at minimum width: %v", button)
+	for _, size := range []struct {
+		window int
+		drawer float32
+	}{{1280, 340}, {960, defaultFileWidth}, {960, 280}} {
+		view.SetSize(size.window, 640)
+		app.fileWidth = size.drawer
+		view.Frame()
+		if app.effectiveFileWidth() != size.drawer {
+			t.Fatalf("expected drawer width %v, got %v", size.drawer, app.effectiveFileWidth())
+		}
+		for _, label := range []string{"Upload", "Batch", "File Workspace", "Close SFTP drawer"} {
+			button, ok := view.Find(label)
+			if !ok || button.W < 26 || button.X+button.W > float32(size.window) {
+				t.Fatalf("%s clipped at drawer width %v: %v", label, size.drawer, button)
+			}
+		}
 	}
 	if err := view.Click("File Workspace"); err != nil {
 		t.Fatal(err)

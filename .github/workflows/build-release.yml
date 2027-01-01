@@ -373,14 +373,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
-          $versionFile = Join-Path $manifest.FullName 'pandasir.SSH-Guard.yaml'
-          $schema = (Select-String -Path $versionFile -Pattern '^ManifestVersion: (.+)$').Matches[0].Groups[1].Value
-          # Older WinGet builds compare schema URLs against their own bundled schemas.
-          $installed = Get-Command winget -ErrorAction SilentlyContinue
-          if (-not $installed -or [version](winget --version).TrimStart('v') -lt [version]$schema) {
-            Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
-            Repair-WinGetPackageManager -AllUsers -Latest
-          }
           winget --version
           winget validate --manifest $manifest.FullName
           winget settings --enable LocalManifestFiles

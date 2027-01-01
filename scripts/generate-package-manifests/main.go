@@ -19,7 +19,8 @@ const (
 	winPortableAsset = "SSH-Guard-Windows-amd64-portable.exe"
 	winSetupAsset    = "SSH-Guard-Windows-amd64-installer.exe"
 	wingetPackageID  = "pandasir.SSH-Guard"
-	wingetSchema     = "1.28.0"
+	// Use the NSIS fields supported by the WinGet shipped on Windows Server 2025.
+	wingetSchema = "1.9.0"
 )
 
 var (

@@ -117,11 +117,11 @@ func TestGenerateAllManifests(t *testing.T) {
 		}
 		manifest := string(data)
 		fields = append(fields,
-			"# yaml-language-server: $schema=https://aka.ms/winget-manifest."+kind+".1.28.0.schema.json",
+			"# yaml-language-server: $schema=https://aka.ms/winget-manifest."+kind+".1.9.0.schema.json",
 			"PackageIdentifier: pandasir.SSH-Guard",
 			"PackageVersion: 1.3.5",
 			"ManifestType: "+kind,
-			"ManifestVersion: 1.28.0",
+			"ManifestVersion: 1.9.0",
 		)
 		for _, want := range fields {
 			if !strings.Contains(manifest, "\n"+want+"\n") {

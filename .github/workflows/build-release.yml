@@ -379,11 +379,22 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
-          winget install --manifest $manifest.FullName --silent --disable-interactivity
+          $destination = Join-Path $env:RUNNER_TEMP 'ssh-guard-winget'
+          $arguments = @('install', '--manifest', $manifest.FullName, '--silent', '--disable-interactivity', '--location', $destination)
+          $process = Start-Process winget -ArgumentList $arguments -NoNewWindow -PassThru
+          if (-not $process.WaitForExit(60000)) {
+            Get-Process | Where-Object MainWindowTitle -Match 'SSH-Guard|Security Warning|SmartScreen' |
+              Select-Object ProcessName,MainWindowTitle | Format-Table
+            $logs = Join-Path $env:LOCALAPPDATA 'Packages/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/LocalState/DiagOutputDir'
+            Get-ChildItem $logs -Filter 'WinGet-*.log' | Sort-Object LastWriteTime -Descending |
+              Select-Object -First 1 | Get-Content -Tail 12
+            throw 'Timed out waiting for WinGet installation'
+          }
+          if ($process.ExitCode -ne 0) { throw "WinGet exited with $($process.ExitCode)" }
           $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.pandasir.sshguard'
           if ($app.DisplayVersion -ne $manifest.Name) { throw 'Incorrect installed version' }
+          if ($app.InstallLocation -ne $destination) { throw 'Incorrect install location' }
           if (-not (Test-Path (Join-Path $app.InstallLocation 'SSH-Guard.exe'))) { throw 'Missing installed application' }
 
   publish-winget:

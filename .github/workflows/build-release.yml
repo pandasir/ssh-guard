@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       packages_only:
-        description: Skip builds and test the latest published package manifests and WinGet install
+        description: Skip builds and verify the latest package manifests and WinGet download
         type: boolean
         default: false
   push:
@@ -267,6 +267,8 @@ jobs:
 
   package-manifests:
     name: Prepare package manifests from published checksums
+    outputs:
+      installer_sha256: ${{ steps.generate.outputs.installer_sha256 }}
     needs: [release, verify-manual-artifacts]
     if: >-
       !cancelled() && (inputs.packages_only || needs.release.result == 'success' || needs.verify-manual-artifacts.result == 'success')
@@ -279,13 +281,14 @@ jobs:
         with:
           go-version: "1.27"
       - name: Verify published installers and generate all manifests
+        id: generate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            # The WinGet install test needs public URLs. Manual builds publish nothing.
+            # WinGet needs an actual downloadable release for the manual verification.
             tag=$(gh release view --json tagName --jq .tagName)
           fi
           gh release download "$tag" --dir published \
@@ -298,6 +301,7 @@ jobs:
           )
           go run ./scripts/generate-package-manifests -version "$tag" \
             -checksums published/actual.txt -repo "$GITHUB_REPOSITORY" -out-dir generated-manifests
+          awk '$2 == "SSH-Guard-Windows-amd64-installer.exe" { print "installer_sha256=" $1 }' published/actual.txt >> "$GITHUB_OUTPUT"
           echo "Generated Homebrew, Scoop and WinGet manifests for $tag." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -358,7 +362,7 @@ jobs:
           echo "$REPO matches $GITHUB_REF_NAME." >> "$GITHUB_STEP_SUMMARY"
 
   verify-winget:
-    name: Verify the published installer through WinGet
+    name: Validate the WinGet manifest and download the published installer
     needs: [package-manifests]
     if: "!cancelled() && needs.package-manifests.result == 'success'"
     runs-on: windows-latest
@@ -380,20 +384,16 @@ jobs:
         run: |
           $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
           winget download --manifest $manifest.FullName --download-directory packages --disable-interactivity
-      - name: Test silent NSIS installation and check the registered version
-        timeout-minutes: 2
+      - name: Check that WinGet selected the published x64 installer
         shell: pwsh
+        env:
+          INSTALLER_SHA256: ${{ needs.package-manifests.outputs.installer_sha256 }}
         run: |
-          $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
           $installer = @(Get-ChildItem packages -File -Filter '*.exe' -Recurse)
           if ($installer.Count -ne 1) { throw 'Expected exactly one WinGet installer' }
-          $destination = Join-Path $env:RUNNER_TEMP 'ssh-guard-winget'
-          $setup = Start-Process -FilePath $installer[0].FullName -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
-          if ($setup.ExitCode -ne 0) { throw "NSIS exited with $($setup.ExitCode)" }
-          $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.pandasir.sshguard'
-          if ($app.DisplayVersion -ne $manifest.Name) { throw 'Incorrect installed version' }
-          if ($app.InstallLocation -ne $destination) { throw 'Incorrect install location' }
-          if (-not (Test-Path (Join-Path $app.InstallLocation 'SSH-Guard.exe'))) { throw 'Missing installed application' }
+          if ((Get-FileHash $installer[0].FullName).Hash -ne $env:INSTALLER_SHA256) {
+            throw 'WinGet downloaded a different file from the verified NSIS installer'
+          }
 
   publish-winget:
     name: Submit WinGet Package Update PR

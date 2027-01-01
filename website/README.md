@@ -93,7 +93,7 @@ The site matches these release assets.
 
 If both sources fail, the page keeps the latest-release links usable and offers a manual retry starting with the live API. A missing asset links to GitHub Releases.
 
-Mac visitors can select Apple Silicon or Intel manually when the browser reports only `MacIntel`. Intel downloads require a matching Intel DMG in the release. The current Homebrew tap targets Apple Silicon.
+Mac visitors can select Apple Silicon or Intel manually when the browser reports only `MacIntel`. The Homebrew cask supports both architectures. For detected or manually selected Intel Macs, the site recommends Homebrew only when the release includes a matching Intel DMG.
 
 Linux selections keep the archive as the primary download. An additional `.deb` link appears on each architecture's row only when the asset name and GitHub download path match the current release. MyGo converts the first `-` and each `+` in the version to `~` and subsequent hyphens to dots. Older releases continue to offer their archives. Visitors can select the architecture manually when the browser omits it.
 

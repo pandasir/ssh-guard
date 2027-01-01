@@ -72,7 +72,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
 
 ### Package Managers
 
-- **macOS (Apple Silicon · Homebrew)**:
+- **macOS (Homebrew)**:
   ```bash
   brew install --cask pandasir/tap/ssh-guard
   ```

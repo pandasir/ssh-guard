@@ -9,7 +9,7 @@ export const PACKAGE_MANAGERS = Object.freeze([
   Object.freeze({
     id: "homebrew",
     kind: "macos",
-    label: "Homebrew · Apple Silicon",
+    label: "macOS · Homebrew",
     command: "brew install --cask pandasir/tap/ssh-guard",
     live: true,
   }),
@@ -49,7 +49,8 @@ export function installerOptions(platform, override, release, channels = PACKAGE
       });
     }
   }
-  return { available, preferred: available.find((item) => item.kind === kind)?.id || "" };
+  const channelKind = kind === "macos-intel" && selectReleaseAsset(release, kind) ? "macos" : kind;
+  return { available, preferred: available.find((item) => item.kind === channelKind)?.id || "" };
 }
 
 export function getInstallerById(id, channels = PACKAGE_MANAGERS) {

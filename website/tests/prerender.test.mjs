@@ -108,6 +108,7 @@ test("offers both Mac chips with a Releases fallback in each locale", () => {
       assert.match(dmg, /href="https:\/\/github.com\/pandasir\/ssh-guard\/releases\/latest"/);
     }
     const instructions = messagesFor(locale)["download.macCardCopy"];
+    assert.ok(html.includes("<p>macOS · Homebrew</p>"));
     assert.ok(html.includes(instructions));
     assert.match(instructions, /arm64/);
     assert.match(instructions, /amd64/);

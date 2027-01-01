@@ -72,7 +72,7 @@
 
 ### パッケージマネージャー
 
-- **macOS (Apple Silicon · Homebrew)**：
+- **macOS (Homebrew)**：
   ```bash
   brew install --cask pandasir/tap/ssh-guard
   ```

@@ -92,31 +92,66 @@ func TestGenerateAllManifests(t *testing.T) {
 		t.Errorf("unexpected scoop shortcuts: %+v", scoop.Shortcuts)
 	}
 
-	// Verify Winget manifests.
-	wingetDir := filepath.Join(outDir, "winget", "manifests", "p", "pandasir", "SSH-Guard", "1.3.5")
-	installerRaw, err := os.ReadFile(filepath.Join(wingetDir, "pandasir.SSH-Guard.installer.yaml"))
+	// The WinGet metadata must match the NSIS uninstall entry in HKCU.
+	var config struct {
+		Publisher  string
+		Identifier string
+		Windows    struct {
+			DisplayName    string
+			InstallDirName string
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "mygo.json"))
 	if err != nil {
-		t.Fatalf("read winget installer manifest: %v", err)
+		t.Fatal(err)
 	}
-	installer := string(installerRaw)
-	for _, want := range []string{
-		"PackageIdentifier: pandasir.SSH-Guard",
-		"PackageVersion: 1.3.5",
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	wingetDir := filepath.Join(outDir, "winget", "manifests", "p", "pandasir", "SSH-Guard", "1.3.5")
+	checkManifest := func(filename, kind string, fields ...string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(wingetDir, filename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := string(data)
+		fields = append(fields,
+			"# yaml-language-server: $schema=https://aka.ms/winget-manifest."+strings.ToLower(kind)+".1.28.0.schema.json",
+			"PackageIdentifier: pandasir.SSH-Guard",
+			"PackageVersion: 1.3.5",
+			"ManifestType: "+kind,
+			"ManifestVersion: 1.28.0",
+		)
+		for _, want := range fields {
+			if !strings.Contains(manifest, "\n"+want+"\n") {
+				t.Errorf("%s missing %q\n%s", filename, want, manifest)
+			}
+		}
+		return manifest
+	}
+	checkManifest("pandasir.SSH-Guard.yaml", "version", "DefaultLocale: en-US")
+	checkManifest("pandasir.SSH-Guard.locale.en-US.yaml", "defaultLocale",
+		"PackageLocale: en-US",
+		"Publisher: "+config.Publisher,
+		"PackageName: "+config.Windows.DisplayName,
+	)
+	installer := checkManifest("pandasir.SSH-Guard.installer.yaml", "installer",
+		"MinimumOSVersion: 10.0.17763.0",
 		"InstallerType: nullsoft",
-		"Silent: /S",
-		"Architecture: x64",
-		"InstallerUrl: https://github.com/pandasir/ssh-guard/releases/download/v1.3.5/SSH-Guard-Windows-amd64-installer.exe",
-		"InstallerSha256: " + strings.ToUpper(fixtureSetupSHA),
-	} {
-		if !strings.Contains(installer, want) {
-			t.Errorf("winget installer manifest missing %q\n%s", want, installer)
-		}
-	}
-
-	for _, name := range []string{"pandasir.SSH-Guard.yaml", "pandasir.SSH-Guard.locale.en-US.yaml"} {
-		if _, err := os.Stat(filepath.Join(wingetDir, name)); err != nil {
-			t.Errorf("expected winget manifest %s: %v", name, err)
-		}
+		"Scope: user",
+		"  Silent: /S",
+		"  SilentWithProgress: /S",
+		"  InstallLocation: /D=<INSTALLPATH>",
+		"UpgradeBehavior: install",
+		"ProductCode: "+config.Identifier,
+		"  DefaultInstallLocation: '%LOCALAPPDATA%\\Programs\\"+config.Windows.InstallDirName+"'",
+		"  - Architecture: x64",
+		"    InstallerUrl: https://github.com/pandasir/ssh-guard/releases/download/v1.3.5/SSH-Guard-Windows-amd64-installer.exe",
+		"    InstallerSha256: "+strings.ToUpper(fixtureSetupSHA),
+	)
+	if strings.Count(installer, "InstallerUrl:") != 1 || strings.Contains(installer, winPortableAsset) {
+		t.Errorf("WinGet must target only the x64 NSIS installer\n%s", installer)
 	}
 }
 

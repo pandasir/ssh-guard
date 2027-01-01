@@ -22,7 +22,10 @@
   },
   "linux": {
     "webview": false,
-    "formats": [],
-    "comment": "Zero-Trust Offline SSH Management Desktop App"
+    "formats": ["deb"],
+    "depends": { "deb": ["fonts-noto-cjk"] },
+    "command": "ssh-guard",
+    "categories": ["Network", "RemoteAccess"],
+    "comment": "SSH and SFTP client"
   }
 }

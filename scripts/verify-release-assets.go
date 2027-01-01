@@ -76,6 +76,9 @@ func verifyRelease(configPath, dir, tag string, macOnly bool) error {
 		required["SSH-Guard-Windows-amd64-portable.exe"] = true
 	}
 	for _, target := range targets {
+		if arch, linux := strings.CutPrefix(target, "linux-"); linux {
+			required[fmt.Sprintf("%s_%s_%s.deb", config.Slug, debianVersion(config.Version), arch)] = true
+		}
 		manifestName := "update-" + target + ".json"
 		var manifest releaseManifest
 		if err := readJSON(filepath.Join(dir, manifestName), &manifest); err != nil {
@@ -123,6 +126,15 @@ func verifyRelease(configPath, dir, tag string, macOnly bool) error {
 		return fmt.Errorf("release is missing required assets: %v", required)
 	}
 	return nil
+}
+
+// Match the DEB filename and control version produced by MyGo's cmd/mygo/deb.go.
+func debianVersion(version string) string {
+	version = strings.TrimPrefix(version, "v")
+	if base, suffix, ok := strings.Cut(version, "-"); ok {
+		version = base + "~" + strings.ReplaceAll(suffix, "-", ".")
+	}
+	return strings.ReplaceAll(version, "+", "~")
 }
 
 func releaseNotes(changelog, version string) string {

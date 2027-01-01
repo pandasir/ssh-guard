@@ -85,10 +85,12 @@ It matches these release assets:
 | Windows portable | `SSH-Guard-Windows-amd64-portable.exe` |
 | Linux amd64 | `ssh-guard-<version>-linux-amd64.tar.gz` |
 | Linux arm64 | `ssh-guard-<version>-linux-arm64.tar.gz` |
+| Ubuntu amd64 | `ssh-guard_<deb-version>_amd64.deb` |
+| Ubuntu arm64 | `ssh-guard_<deb-version>_arm64.deb` |
 
 If the request fails, is rate-limited, or an asset is missing, the page keeps the latest-release links usable and exposes one manual retry action. No blocking modal or empty download state is allowed.
 
-Visitors choose when to download. Linux users whose browser does not report its architecture can choose either archive from the download section or the platform selector. The links fall back to GitHub Releases when matching assets are unavailable.
+Linux selections keep the archive as the primary download. An additional `.deb` link appears on each architecture's row only when the asset name and GitHub download path match the current release. MyGo converts the first `-` and each `+` in the version to `~` and subsequent hyphens to dots. Older releases continue to offer their archives. Visitors can select the architecture manually when the browser omits it.
 
 ## Package manager install commands
 
@@ -97,8 +99,15 @@ The `#download` section includes a platform-aware CLI install panel configured i
 - **macOS (Homebrew Tap)**: `brew install --cask pandasir/tap/ssh-guard` (backed by `pandasir/homebrew-tap`)
 - **Windows (Scoop Bucket)**: `scoop bucket add pandasir https://github.com/pandasir/scoop-bucket` and `scoop install pandasir/ssh-guard` (backed by `pandasir/scoop-bucket`)
 - **Windows (Winget)**: `winget install pandasir.SSH-Guard` (gated behind `live: false` in `lib/installers.mjs` until the initial `microsoft/winget-pkgs` PR is merged)
+- **Ubuntu**: `sudo apt install ./ssh-guard_<deb-version>_<arch>.deb` for the downloaded file, only when the release has the corresponding package.
 
-Post-release sync in `.github/workflows/build-release.yml` uses `PACKAGE_MANAGER_TOKEN` for `pandasir/homebrew-tap` and `pandasir/scoop-bucket`, and `WINGET_TOKEN` + repository variable `WINGET_ENABLED=true` for Winget. Generate initial or local manifests with `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`.
+The panel matches the selected download, including the distinction between Windows installer (WinGet) and portable (Scoop). If no channel matches, visitors can choose a command explicitly. This choice survives asynchronous platform and release lookups until the visitor changes the platform.
+
+The Homebrew and Scoop repositories check the latest stable release every six hours and compare the GitHub asset digest with `SHA256SUMS.txt`. To retry, run **Sync SSH-Guard** in the affected repository. Setting `PACKAGE_MANAGER_TOKEN` with Contents write access to those two repositories also enables immediate sync from the release workflow. [Homebrew Tap](https://github.com/pandasir/homebrew-tap/actions/workflows/sync-ssh-guard.yml) · [Scoop Bucket](https://github.com/pandasir/scoop-bucket/actions/workflows/sync-ssh-guard.yml)
+
+Full manual builds check the latest published installers. Tag builds check the release they published. Both save the `ssh-guard-package-manifests` artifact and test the WinGet installer on Windows. After the initial WinGet submission is merged and the package is available, enable the website channel and configure `WINGET_TOKEN` and `WINGET_ENABLED=true` for update PRs. [Initial WinGet submission](https://github.com/microsoft/winget-pkgs/pull/524077)
+
+Generate manifests locally with `go run ./scripts/generate-package-manifests -version v<version> -checksums SHA256SUMS.txt -out-dir dist/package-manifests`.
 
 ## Refreshing the screenshots
 

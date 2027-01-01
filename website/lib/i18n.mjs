@@ -110,9 +110,11 @@ const MESSAGES = {
     "download.releaseErrorMeta":
       "无法获取最新版本信息；下载仍会前往 GitHub Releases。",
     "download.downloadArchive": "下载归档",
+    "download.downloadDeb": "下载 .deb",
     "download.viewRelease": "查看发行版",
     "download.linuxFirstOpenLabel": "Linux 首次打开",
-    "download.linuxFirstOpenBody": "用 <code>uname -m</code> 选架构，<code>x86_64</code> 对应 amd64，<code>aarch64</code> 对应 arm64。在 Ubuntu 24.04 LTS 的 X11 会话安装 <code>libgtk-3-0t64</code> 和 <code>fonts-noto-cjk</code>。从同一发行版下载 <code>SHA256SUMS.txt</code>，运行 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>。校验通过后解压到独立目录，执行 <code>./ssh-guard</code>。",
+    "download.linuxFirstOpenBody": "用 <code>uname -m</code> 选架构，<code>x86_64</code> 对应 amd64，<code>aarch64</code> 对应 arm64。使用 <code>.tar.gz</code> 时，在 Ubuntu 24.04 LTS 的 X11 会话安装 <code>libgtk-3-0t64</code> 和 <code>fonts-noto-cjk</code>。从同一发行版下载 <code>SHA256SUMS.txt</code>，运行 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>。校验通过后将归档解压到独立目录，执行 <code>./ssh-guard</code>。",
+    "download.linuxDebBody": "下载 <code>.deb</code> 后，在文件所在目录运行对应的 <code>apt</code> 安装命令。",
     "faq.title": "常见问题",
     "faq.q1": "SSH-Guard 会上传我的凭据吗？",
     "faq.a1": "不会。保险库、主机指纹、审计日志和会话录像都保存在本机。应用无需注册账号，也不收集遥测数据。",
@@ -157,7 +159,7 @@ const MESSAGES = {
     "platform.macUnknownNote":
       "无法确认 Mac 芯片架构，请选择 Apple Silicon 版本；Intel Mac 暂不支持。",
     "platform.windowsArmSummary": "已识别：Windows ARM64（暂不支持）",
-    "platform.windowsArmNote":
+    "platform.windowsX64Only":
       "当前版本仅支持 Windows x64，可前往 GitHub Releases 查看全部产物。",
     "platform.mobileSummary": "已识别：移动设备",
     "platform.mobileNote": "请在 macOS、Windows 或 Linux 电脑上打开本页下载桌面端。",
@@ -276,9 +278,11 @@ const MESSAGES = {
     "download.releaseErrorMeta":
       "Could not load the latest version; downloads will still open GitHub Releases.",
     "download.downloadArchive": "Download archive",
+    "download.downloadDeb": "Download .deb",
     "download.viewRelease": "View release",
     "download.linuxFirstOpenLabel": "First launch on Linux",
-    "download.linuxFirstOpenBody": "Use <code>uname -m</code> to choose amd64 for <code>x86_64</code> or arm64 for <code>aarch64</code>. Install <code>libgtk-3-0t64</code> and <code>fonts-noto-cjk</code> on Ubuntu 24.04 LTS with X11. Download <code>SHA256SUMS.txt</code> from the same release and run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>. After verification, extract to a separate directory and run <code>./ssh-guard</code> there.",
+    "download.linuxFirstOpenBody": "Use <code>uname -m</code> to choose amd64 for <code>x86_64</code> or arm64 for <code>aarch64</code>. For <code>.tar.gz</code>, install <code>libgtk-3-0t64</code> and <code>fonts-noto-cjk</code> on Ubuntu 24.04 LTS with X11. Download <code>SHA256SUMS.txt</code> from the same release and run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>. After verification, extract the archive to a separate directory and run <code>./ssh-guard</code> there.",
+    "download.linuxDebBody": "For a <code>.deb</code> package, run the matching <code>apt</code> command in the download directory.",
     "faq.title": "Frequently asked questions",
     "faq.q1": "Does SSH-Guard upload my credentials?",
     "faq.a1":
@@ -330,7 +334,7 @@ const MESSAGES = {
     "platform.macUnknownNote":
       "Could not determine this Mac's chip architecture. Choose Apple Silicon; Intel Mac is not supported yet.",
     "platform.windowsArmSummary": "Detected: Windows ARM64 (not supported yet)",
-    "platform.windowsArmNote":
+    "platform.windowsX64Only":
       "This release supports Windows x64 only. Visit GitHub Releases to see all artifacts.",
     "platform.mobileSummary": "Detected: mobile device",
     "platform.mobileNote":
@@ -443,9 +447,11 @@ const MESSAGES = {
     "download.releaseErrorMeta":
       "最新バージョン情報を取得できませんでした。ダウンロードは引き続き GitHub Releases に移動します。",
     "download.downloadArchive": "アーカイブ",
+    "download.downloadDeb": ".deb",
     "download.viewRelease": "リリースを確認",
     "download.linuxFirstOpenLabel": "Linux での初回起動",
-    "download.linuxFirstOpenBody": "<code>uname -m</code> が <code>x86_64</code> なら amd64、<code>aarch64</code> なら arm64 を選びます。Ubuntu 24.04 LTS の X11 セッションで <code>libgtk-3-0t64</code> と <code>fonts-noto-cjk</code> をインストールしてください。同じリリースの <code>SHA256SUMS.txt</code> を取得し、<code>sha256sum --ignore-missing -c SHA256SUMS.txt</code> で検証します。検証後、専用ディレクトリに展開して <code>./ssh-guard</code> を実行します。",
+    "download.linuxFirstOpenBody": "<code>uname -m</code> が <code>x86_64</code> なら amd64、<code>aarch64</code> なら arm64 を選びます。<code>.tar.gz</code> を使う場合は Ubuntu 24.04 LTS の X11 セッションで <code>libgtk-3-0t64</code> と <code>fonts-noto-cjk</code> をインストールしてください。同じリリースの <code>SHA256SUMS.txt</code> を取得し、<code>sha256sum --ignore-missing -c SHA256SUMS.txt</code> で検証します。検証後、アーカイブを専用ディレクトリに展開して <code>./ssh-guard</code> を実行します。",
+    "download.linuxDebBody": "<code>.deb</code> の場合は、ダウンロード先のディレクトリで該当する <code>apt</code> コマンドを実行します。",
     "faq.title": "よくある質問",
     "faq.q1": "SSH-Guard は認証情報をアップロードしますか？",
     "faq.a1": "いいえ。保管庫、ホスト鍵の指紋、監査ログ、セッション録画はすべて端末内に保存されます。アカウント登録は不要で、アプリはテレメトリを収集しません。",
@@ -494,7 +500,7 @@ const MESSAGES = {
     "platform.macUnknownNote":
       "Mac のチップアーキテクチャを確認できません。Apple Silicon 版を選択してください。Intel Mac は未対応です。",
     "platform.windowsArmSummary": "検出：Windows ARM64（未対応）",
-    "platform.windowsArmNote":
+    "platform.windowsX64Only":
       "現在のバージョンは Windows x64 のみ対応しています。GitHub Releases ですべての成果物を確認できます。",
     "platform.mobileSummary": "検出：モバイルデバイス",
     "platform.mobileNote":
@@ -607,9 +613,11 @@ const MESSAGES = {
     "download.releaseErrorMeta":
       "최신 버전 정보를 가져오지 못했습니다. 다운로드는 계속 GitHub Releases로 이동합니다.",
     "download.downloadArchive": "압축 파일 다운로드",
+    "download.downloadDeb": ".deb 다운로드",
     "download.viewRelease": "릴리스 보기",
     "download.linuxFirstOpenLabel": "Linux에서 처음 실행",
-    "download.linuxFirstOpenBody": "<code>uname -m</code>이 <code>x86_64</code>이면 amd64, <code>aarch64</code>이면 arm64를 선택하세요. Ubuntu 24.04 LTS의 X11 세션에 <code>libgtk-3-0t64</code>와 <code>fonts-noto-cjk</code>를 설치하세요. 같은 릴리스에서 <code>SHA256SUMS.txt</code>를 받아 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>로 확인하세요. 검증 후 전용 디렉터리에 압축을 풀고 <code>./ssh-guard</code>를 실행하세요.",
+    "download.linuxFirstOpenBody": "<code>uname -m</code>이 <code>x86_64</code>이면 amd64, <code>aarch64</code>이면 arm64를 선택하세요. <code>.tar.gz</code>를 사용하는 경우 Ubuntu 24.04 LTS의 X11 세션에 <code>libgtk-3-0t64</code>와 <code>fonts-noto-cjk</code>를 설치하세요. 같은 릴리스에서 <code>SHA256SUMS.txt</code>를 받아 <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>로 확인하세요. 검증 후 전용 디렉터리에 압축을 풀고 <code>./ssh-guard</code>를 실행하세요.",
+    "download.linuxDebBody": "<code>.deb</code> 파일을 받은 폴더에서 해당 <code>apt</code> 설치 명령을 실행하세요.",
     "faq.title": "자주 묻는 질문",
     "faq.q1": "SSH-Guard가 인증 정보를 업로드하나요?",
     "faq.a1":
@@ -660,7 +668,7 @@ const MESSAGES = {
     "platform.macUnknownNote":
       "Mac 칩 아키텍처를 확인할 수 없습니다. Apple Silicon 버전을 선택하세요. Intel Mac은 지원되지 않습니다.",
     "platform.windowsArmSummary": "감지됨: Windows ARM64 (아직 지원되지 않음)",
-    "platform.windowsArmNote":
+    "platform.windowsX64Only":
       "현재 버전은 Windows x64만 지원합니다. GitHub Releases에서 모든 산출물을 확인하세요.",
     "platform.mobileSummary": "감지됨: 모바일 기기",
     "platform.mobileNote":

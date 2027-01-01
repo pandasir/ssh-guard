@@ -18,10 +18,12 @@ const (
 	macDMGAsset      = "SSH-Guard-macOS-arm64.dmg"
 	winPortableAsset = "SSH-Guard-Windows-amd64-portable.exe"
 	winSetupAsset    = "SSH-Guard-Windows-amd64-installer.exe"
+	wingetPackageID  = "pandasir.SSH-Guard"
+	wingetSchema     = "1.28.0"
 )
 
 var (
-	semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
+	semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 	sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
@@ -126,15 +128,15 @@ func run(opts options) error {
 		}
 		files = append(files,
 			generatedFile{
-				path:    filepath.Join(opts.wingetDir, "pandasir.SSH-Guard.yaml"),
-				content: []byte(renderWingetVersionManifest(version)),
+				path:    filepath.Join(opts.wingetDir, wingetPackageID+".yaml"),
+				content: []byte(renderWingetManifest(version, "version", "DefaultLocale: en-US")),
 			},
 			generatedFile{
-				path:    filepath.Join(opts.wingetDir, "pandasir.SSH-Guard.installer.yaml"),
+				path:    filepath.Join(opts.wingetDir, wingetPackageID+".installer.yaml"),
 				content: []byte(renderWingetInstallerManifest(version, repo, setupSHA)),
 			},
 			generatedFile{
-				path:    filepath.Join(opts.wingetDir, "pandasir.SSH-Guard.locale.en-US.yaml"),
+				path:    filepath.Join(opts.wingetDir, wingetPackageID+".locale.en-US.yaml"),
 				content: []byte(renderWingetLocaleManifest(version, repo)),
 			},
 		)
@@ -301,54 +303,48 @@ func renderScoopManifest(version, repo, sha256Hex string) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-func renderWingetVersionManifest(version string) string {
+func renderWingetManifest(version, kind, fields string) string {
 	return fmt.Sprintf(`# Created with SSH-Guard release manifest generator
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.%s.%s.schema.json
 
-PackageIdentifier: pandasir.SSH-Guard
+PackageIdentifier: %s
 PackageVersion: %s
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.6.0
-`, version)
+%s
+ManifestType: %s
+ManifestVersion: %s
+`, strings.ToLower(kind), wingetSchema, wingetPackageID, version, fields, kind, wingetSchema)
 }
 
 func renderWingetInstallerManifest(version, repo, sha256Hex string) string {
-	return fmt.Sprintf(`# Created with SSH-Guard release manifest generator
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-
-PackageIdentifier: pandasir.SSH-Guard
-PackageVersion: %s
+	// MyGo registers its per-user NSIS uninstaller under the app identifier in HKCU.
+	fields := fmt.Sprintf(`MinimumOSVersion: 10.0.17763.0
 InstallerType: nullsoft
+Scope: user
 InstallerSwitches:
   Silent: /S
   SilentWithProgress: /S
+  InstallLocation: /D=<INSTALLPATH>
+UpgradeBehavior: install
+ProductCode: com.pandasir.sshguard
+InstallationMetadata:
+  DefaultInstallLocation: '%%LOCALAPPDATA%%\Programs\SSH-Guard'
 Installers:
   - Architecture: x64
     InstallerUrl: %s
-    InstallerSha256: %s
-ManifestType: installer
-ManifestVersion: 1.6.0
-`, version, releaseDownloadURL(repo, version, winSetupAsset), strings.ToUpper(sha256Hex))
+    InstallerSha256: %s`, releaseDownloadURL(repo, version, winSetupAsset), strings.ToUpper(sha256Hex))
+	return renderWingetManifest(version, "installer", fields)
 }
 
 func renderWingetLocaleManifest(version, repo string) string {
-	return fmt.Sprintf(`# Created with SSH-Guard release manifest generator
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
-
-PackageIdentifier: pandasir.SSH-Guard
-PackageVersion: %s
-PackageLocale: en-US
-Publisher: pandasir
+	fields := fmt.Sprintf(`PackageLocale: en-US
+Publisher: SSH-Guard
 PublisherUrl: https://github.com/pandasir
 PublisherSupportUrl: https://github.com/%s/issues
 PackageName: SSH-Guard
 PackageUrl: %s
 License: MIT
 LicenseUrl: https://github.com/%s/blob/main/LICENSE
-ShortDescription: Local-first zero-trust native SSH desktop client
-ReleaseNotesUrl: https://github.com/%s/releases/tag/v%s
-ManifestType: defaultLocale
-ManifestVersion: 1.6.0
-`, version, repo, defaultHomepage, repo, repo, version)
+ShortDescription: SSH and SFTP client with configurable command checks
+ReleaseNotesUrl: https://github.com/%s/releases/tag/v%s`, repo, defaultHomepage, repo, repo, version)
+	return renderWingetManifest(version, "defaultLocale", fields)
 }

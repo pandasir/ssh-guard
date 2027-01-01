@@ -66,7 +66,8 @@
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | 原生桌面安装镜像 |
 | **Windows 10/11 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | 安装向导版本 |
 | **Windows 10/11 绿色版 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 免安装单文件版本 |
-| **Linux (amd64 / arm64)** | `ssh-guard-<版本>-linux-<架构>.tar.gz` | 适用于 Ubuntu 24.04 LTS (X11) |
+| **Ubuntu 24.04 LTS (X11，amd64 / arm64)** | `ssh-guard_<版本>_<架构>.deb` | 通过 APT 安装，自动处理依赖 |
+| **Linux (amd64 / arm64)** | `ssh-guard-<版本>-linux-<架构>.tar.gz` | 解压后执行 `./ssh-guard`，已验证 Ubuntu 24.04 LTS (X11) |
 
 ### 包管理器安装
 
@@ -79,11 +80,12 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
+- **Ubuntu (DEB)**　发行版提供 `.deb` 时，用 `dpkg --print-architecture` 确认架构，下载并校验对应文件。在下载目录运行 `sudo apt install ./ssh-guard_1.7.0_amd64.deb`，将示例文件名替换为实际名称。
 
 ### 首次运行说明
 
 - **macOS**：开源构建未经过 Apple 公证，首次打开可在系统设置「隐私与安全性」中允许运行；如仍受阻，可在仓库目录执行 `./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app` 进行本地签名。
-- **Linux**：运行前需安装 GTK 3 与 CJK 字体（以 Ubuntu 24.04 为例）：
+- **Linux 归档版**：运行前需安装 GTK 3 与 CJK 字体（以 Ubuntu 24.04 为例）：
   ```bash
   sudo apt install libgtk-3-0t64 fonts-noto-cjk
   ```
@@ -110,7 +112,7 @@ make dev-desktop
 | `make vet` | 运行静态检查 |
 | `make build-desktop-mac-m4` | 构建 macOS ARM64 应用与 `.dmg` |
 | `make build-desktop-win-nsis` | 构建 Windows 安装包与绿色版（交叉编译需先安装 `makensis`） |
-| `make build-desktop-linux` | 构建 Linux amd64 / arm64 归档 |
+| `make build-desktop-linux` | 构建 Linux amd64 / arm64 的 DEB 安装包与归档 |
 
 ---
 

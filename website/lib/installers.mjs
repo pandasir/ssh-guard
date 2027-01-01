@@ -1,3 +1,6 @@
+import { downloadKindForOverride } from "./platform.mjs";
+import { selectReleaseAsset } from "./release.mjs";
+
 /**
  * Package manager installation channels for the SSH-Guard homepage.
  * Toggle `live: true` on `winget` once the initial microsoft/winget-pkgs PR is merged.
@@ -5,21 +8,21 @@
 export const PACKAGE_MANAGERS = Object.freeze([
   Object.freeze({
     id: "homebrew",
-    os: "macos",
+    kind: "macos",
     label: "macOS · Homebrew",
     command: "brew install --cask pandasir/tap/ssh-guard",
     live: true,
   }),
   Object.freeze({
     id: "winget",
-    os: "windows",
+    kind: "windows-installer",
     label: "Windows · Winget",
     command: "winget install pandasir.SSH-Guard",
     live: false,
   }),
   Object.freeze({
     id: "scoop",
-    os: "windows",
+    kind: "windows-portable",
     label: "Windows · Scoop",
     command:
       "scoop bucket add pandasir https://github.com/pandasir/scoop-bucket\nscoop install pandasir/ssh-guard",
@@ -31,38 +34,24 @@ export function liveInstallers(channels = PACKAGE_MANAGERS) {
   return channels.filter((channel) => Boolean(channel?.live));
 }
 
-export function defaultInstallerId(
-  platform = {},
-  override = "auto",
-  channels = PACKAGE_MANAGERS,
-) {
+export function installerOptions(platform, override, release, channels = PACKAGE_MANAGERS) {
+  const kind = downloadKindForOverride(override) || platform?.downloadKind;
   const available = liveInstallers(channels);
-  if (!available.length) return "";
-
-  const findById = (id) => available.find((item) => item.id === id)?.id || "";
-  const findByOS = (os) => available.find((item) => item.os === os)?.id || "";
-
-  if (override === "macos") {
-    return findByOS("macos") || available[0].id;
+  if (kind?.startsWith("linux-")) {
+    const deb = selectReleaseAsset(release, `${kind}-deb`);
+    if (deb) {
+      available.push({
+        id: "apt",
+        kind,
+        label: "Ubuntu · .deb",
+        command: `sudo apt install ./${deb.name}`,
+        live: true,
+      });
+    }
   }
-  if (override === "windows-installer") {
-    return findById("winget") || findByOS("windows") || available[0].id;
-  }
-  if (override === "windows-portable") {
-    return findById("scoop") || findByOS("windows") || available[0].id;
-  }
-
-  if (platform?.os === "windows") {
-    return findByOS("windows") || available[0].id;
-  }
-  if (platform?.os === "macos") {
-    return findByOS("macos") || available[0].id;
-  }
-
-  return available[0].id;
+  return { available, preferred: available.find((item) => item.kind === kind)?.id || "" };
 }
 
 export function getInstallerById(id, channels = PACKAGE_MANAGERS) {
-  const available = liveInstallers(channels);
-  return available.find((item) => item.id === id) || available[0] || null;
+  return liveInstallers(channels).find((item) => item.id === id) || null;
 }

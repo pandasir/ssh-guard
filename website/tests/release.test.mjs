@@ -140,6 +140,8 @@ test("rejects untrusted release and asset URLs", () => {
     "windows-portable": `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
     "linux-amd64": null,
     "linux-arm64": null,
+    "linux-amd64-deb": null,
+    "linux-arm64-deb": null,
   });
 
   // Also verify direct calls that bypass normalizeRelease
@@ -159,6 +161,8 @@ test("returns null for missing assets and complete link maps", () => {
     "windows-portable": null,
     "linux-amd64": null,
     "linux-arm64": null,
+    "linux-amd64-deb": null,
+    "linux-arm64-deb": null,
   });
 });
 
@@ -177,6 +181,76 @@ test("selects an architecture-matched Linux archive from the current release onl
   release.assets.push({ name: arm64, browser_download_url: `${RELEASE_DOWNLOAD_BASE}/${arm64}` });
   assert.equal(resolveReleaseLinks(release)["linux-arm64"], `${RELEASE_DOWNLOAD_BASE}/${arm64}`);
   assert.equal(resolveReleaseLinks(normalizeRelease(releasePayload))["linux-amd64"], null);
+});
+
+test("matches both optional .deb packages and preserves older Linux archives", () => {
+  const base = RELEASE_DOWNLOAD_BASE.replace("0.8.0", "1.7.0");
+  const release = normalizeRelease({ tag_name: "v1.7.0", assets: [] });
+  for (const arch of ["amd64", "arm64"]) {
+    const kind = `linux-${arch}`;
+    const name = `ssh-guard-1.7.0-${kind}.tar.gz`;
+    const url = `${base}/${name}`;
+    release.assets.push({ name, browser_download_url: url });
+    const links = resolveReleaseLinks(release);
+    assert.equal(links[kind], url);
+    assert.equal(links[`${kind}-deb`], null);
+  }
+  for (const arch of ["amd64", "arm64"]) {
+    const name = `ssh-guard_1.7.0_${arch}.deb`;
+    const url = `${base}/${name}`;
+    release.assets.push({ name, browser_download_url: url });
+    assert.equal(resolveReleaseLinks(release)[`linux-${arch}-deb`], url);
+  }
+});
+
+test("matches MyGo prerelease naming and rejects .deb path, version and architecture mismatches", () => {
+  const tag = "v1.8.0-rc-1+build.2";
+  const name = "ssh-guard_1.8.0~rc.1~build.2_amd64.deb";
+  const base = RELEASE_DOWNLOAD_BASE.replace("v0.8.0", encodeURIComponent(tag));
+  const release = normalizeRelease({
+    tag_name: tag,
+    assets: [
+      { name, browser_download_url: `${RELEASE_DOWNLOAD_BASE}/${name}` },
+      { name, browser_download_url: `${base}/${name.replace("amd64", "arm64")}` },
+      { name: "ssh-guard_1.7.0_amd64.deb", browser_download_url: `${base}/${name}` },
+      { name, browser_download_url: `${base.replace("github.com", "example.org")}/${name}` },
+    ],
+  });
+  assert.equal(selectReleaseAsset(release, "linux-amd64-deb"), null);
+  release.assets.push({ name, browser_download_url: `${base}/${name}` });
+  assert.equal(resolveReleaseLinks(release)["linux-amd64-deb"], `${base}/${name}`);
+  assert.equal(selectReleaseAsset(release, "linux-arm64-deb"), null);
+});
+
+test("keeps shell metacharacters out of copyable .deb names", () => {
+  const tag = "v1.8.0;foo";
+  const name = "ssh-guard_1.8.0;foo_arm64.deb";
+  const base = RELEASE_DOWNLOAD_BASE.replace("v0.8.0", encodeURIComponent(tag));
+  const release = normalizeRelease({
+    tag_name: tag,
+    assets: [{ name, browser_download_url: `${base}/${encodeURIComponent(name)}` }],
+  });
+  assert.equal(selectReleaseAsset(release, "linux-arm64-deb"), null);
+});
+
+test("accepts literal and escaped plus signs only in the matching Linux release path", () => {
+  const tag = "v1.8.0+build.2";
+  const archive = "ssh-guard-1.8.0+build.2-linux-arm64.tar.gz";
+  const deb = "ssh-guard_1.8.0~build.2_arm64.deb";
+  for (const plus of ["+", "%2B", "%2b"]) {
+    const base = RELEASE_DOWNLOAD_BASE.replace("v0.8.0", tag.replace("+", plus));
+    const release = normalizeRelease({
+      tag_name: tag,
+      assets: [archive, deb].map((name) => ({
+        name,
+        browser_download_url: `${base}/${name.replace("+", plus)}`,
+      })),
+    });
+    assert.equal(selectReleaseAsset(release, "linux-arm64")?.name, archive);
+    assert.equal(selectReleaseAsset(release, "linux-arm64-deb")?.name, deb);
+    release.tagName = "v1.8.0-build.2";
+    assert.equal(selectReleaseAsset(release, "linux-arm64-deb"), null);
+  }
 });
 
 test("rejects malformed release metadata", () => {

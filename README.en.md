@@ -66,6 +66,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | Native desktop disk image |
 | **Windows 10/11 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | Installer edition |
 | **Windows 10/11 Portable (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | Single-file portable edition |
+| **Ubuntu 24.04 LTS (X11, amd64 / arm64)** | `ssh-guard_<version>_<arch>.deb` | APT installs the required dependencies |
 | **Linux (amd64 / arm64)** | `ssh-guard-<version>-linux-<arch>.tar.gz` | For Ubuntu 24.04 LTS (X11) |
 
 ### Package Managers
@@ -79,11 +80,12 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.7.0_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 
 - **macOS**: Open-source builds are not Apple-notarized. You can allow the app in **System Settings → Privacy & Security**, or run `./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app` from the repo to apply a local signature.
-- **Linux**: Install GTK 3 and CJK fonts before running (e.g., on Ubuntu 24.04):
+- **Linux archive**: Install GTK 3 and CJK fonts before running (e.g., on Ubuntu 24.04):
   ```bash
   sudo apt install libgtk-3-0t64 fonts-noto-cjk
   ```
@@ -110,7 +112,7 @@ Common commands:
 | `make vet` | Run static checks |
 | `make build-desktop-mac-m4` | Build macOS ARM64 app and `.dmg` |
 | `make build-desktop-win-nsis` | Build Windows installer and portable exe (requires `makensis` for cross-compilation) |
-| `make build-desktop-linux` | Build Linux amd64 / arm64 archives |
+| `make build-desktop-linux` | Build Linux amd64 / arm64 DEB packages and archives |
 
 ---
 

@@ -17,9 +17,8 @@ import {
   t,
 } from "./lib/i18n.mjs";
 import {
-  defaultInstallerId,
+  installerOptions,
   getInstallerById,
-  liveInstallers,
 } from "./lib/installers.mjs";
 
 const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -34,8 +33,9 @@ let releaseFailed = false;
 let guardRunning = false;
 let guardTimers = [];
 let locale = "zh";
-let activeCliInstaller = "";
-let cliUserSelected = false;
+let cliInstallers = [];
+// null follows the platform default. An archive download clears the selection.
+let manualInstaller = null;
 let cliCopyTimers = new Map();
 
 const elements = {
@@ -46,6 +46,7 @@ const elements = {
   versionLabels: document.querySelectorAll("[data-version], [data-release-version]"),
   downloadLinks: document.querySelectorAll("[data-download-link]"),
   downloadCards: document.querySelectorAll("[data-download-card]"),
+  debNote: document.querySelector("[data-deb-note]"),
   recommendBadges: document.querySelectorAll("[data-recommend]"),
   releaseRetry: document.querySelector("[data-release-retry]"),
   releaseMeta: document.querySelector("[data-release-meta]"),
@@ -176,9 +177,17 @@ function updateVersionLabels(version) {
 }
 
 function applyDownloadLinks() {
+  elements.debNote.hidden = !latestLinks["linux-amd64-deb"] && !latestLinks["linux-arm64-deb"];
   for (const link of elements.downloadLinks) {
     const kind = link.dataset.downloadLink;
     const available = latestLinks[kind];
+    if (kind.endsWith("-deb")) {
+      link.hidden = !available;
+      if (!available) {
+        link.removeAttribute("href");
+        continue;
+      }
+    }
     setHref(link, available || LATEST_RELEASE_PAGE);
     link.classList.toggle("direct-download", Boolean(available));
     link.querySelector("use").setAttribute("href", available ? "#download-icon" : "#arrow");
@@ -207,6 +216,7 @@ function applyPlatformState() {
   elements.platformSelect.title = copy.summary;
   for (const link of elements.primaryDownloads) {
     setHref(link, primaryHref);
+    link.dataset.primaryDownload = action.kind || "";
     link.title = copy.note;
   }
   for (const label of elements.primaryLabels) {
@@ -224,27 +234,29 @@ function applyPlatformState() {
   syncCliInstallerSelection();
 }
 
-function renderCliInstallers() {
-  if (!elements.cliTabs || !elements.cliPanels) return;
-  const channels = liveInstallers();
-  elements.cliTabs.textContent = "";
-  elements.cliPanels.textContent = "";
-
+function renderCliInstallers(channels) {
+  // Keep existing controls focused if a matching .deb arrives after detection.
+  for (const previous of cliInstallers) {
+    const current = getInstallerById(previous.id, channels);
+    if (current?.command === previous.command) continue;
+    document.getElementById(`cli-tab-${previous.id}`).remove();
+    document.getElementById(`cli-panel-${previous.id}`).remove();
+  }
   for (const channel of channels) {
+    if (document.getElementById(`cli-tab-${channel.id}`)) continue;
     const tab = document.createElement("button");
     tab.className = "cli-install-tab";
     tab.type = "button";
-    tab.setAttribute("role", "tab");
     tab.id = `cli-tab-${channel.id}`;
     tab.setAttribute("aria-controls", `cli-panel-${channel.id}`);
-    tab.setAttribute("aria-selected", "false");
+    tab.setAttribute("aria-pressed", "false");
     tab.dataset.cliTab = channel.id;
     tab.textContent = channel.label;
     elements.cliTabs.appendChild(tab);
 
     const panel = document.createElement("div");
     panel.className = "cli-install-panel";
-    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("role", "region");
     panel.id = `cli-panel-${channel.id}`;
     panel.setAttribute("aria-labelledby", tab.id);
     panel.dataset.cliPanel = channel.id;
@@ -265,6 +277,7 @@ function renderCliInstallers() {
     panel.append(pre, copyBtn);
     elements.cliPanels.appendChild(panel);
   }
+  cliInstallers = channels;
 }
 
 function renderCliInstallerLabels() {
@@ -275,29 +288,19 @@ function renderCliInstallerLabels() {
   }
 }
 
-function selectCliInstaller(id, { userInitiated = false } = {}) {
-  const chosen = getInstallerById(id);
-  if (!chosen || !elements.cliTabs || !elements.cliPanels) return;
-  activeCliInstaller = chosen.id;
-  if (userInitiated) cliUserSelected = true;
-
+function selectCliInstaller(id) {
   for (const tab of elements.cliTabs.querySelectorAll("[data-cli-tab]")) {
-    const selected = tab.dataset.cliTab === chosen.id;
-    tab.setAttribute("aria-selected", String(selected));
-    tab.tabIndex = selected ? 0 : -1;
+    tab.setAttribute("aria-pressed", String(tab.dataset.cliTab === id));
   }
   for (const panel of elements.cliPanels.querySelectorAll("[data-cli-panel]")) {
-    panel.hidden = panel.dataset.cliPanel !== chosen.id;
+    panel.hidden = panel.dataset.cliPanel !== id;
   }
 }
 
-function syncCliInstallerSelection({ force = false } = {}) {
-  if (!force && cliUserSelected && activeCliInstaller) {
-    selectCliInstaller(activeCliInstaller);
-    return;
-  }
-  const preferred = defaultInstallerId(detectedPlatform, platformOverride);
-  selectCliInstaller(preferred);
+function syncCliInstallerSelection() {
+  const { available, preferred } = installerOptions(detectedPlatform, platformOverride, latestRelease);
+  renderCliInstallers(available);
+  selectCliInstaller(manualInstaller ?? preferred);
 }
 
 async function copyTextToClipboard(text) {
@@ -318,7 +321,7 @@ async function copyTextToClipboard(text) {
 }
 
 async function handleCliCopy(button) {
-  const installer = getInstallerById(button.dataset.cliCopy);
+  const installer = getInstallerById(button.dataset.cliCopy, cliInstallers);
   if (!installer) return;
 
   const existingTimer = cliCopyTimers.get(button);
@@ -350,6 +353,7 @@ async function handleCliCopy(button) {
 async function detectVisitorPlatform() {
   let architecture = "";
   let bitness = "";
+  let wow64 = false;
   let reportedPlatform = "";
   let mobile = false;
 
@@ -359,9 +363,10 @@ async function detectVisitorPlatform() {
     mobile = Boolean(userAgentData.mobile);
     if (typeof userAgentData.getHighEntropyValues === "function") {
       try {
-        const values = await userAgentData.getHighEntropyValues(["architecture", "bitness"]);
+        const values = await userAgentData.getHighEntropyValues(["architecture", "bitness", "wow64"]);
         architecture = values.architecture || "";
         bitness = values.bitness || "";
+        wow64 = values.wow64 === true;
       } catch {
         architecture = "";
       }
@@ -373,6 +378,7 @@ async function detectVisitorPlatform() {
     platform: navigator.platform,
     architecture,
     bitness,
+    wow64,
     maxTouchPoints: navigator.maxTouchPoints,
     mobile,
     userAgentData: { platform: reportedPlatform, mobile },
@@ -613,19 +619,34 @@ function setupDetails() {
   });
 }
 
+function selectPlatform(kind, installer = null) {
+  platformOverride = kind;
+  manualInstaller = installer;
+  applyPlatformState();
+}
+
 function bindEvents() {
   elements.languageSelect?.addEventListener("change", (event) => {
     setLocale(event.target.value);
   });
   elements.platformSelect?.addEventListener("change", (event) => {
-    platformOverride = event.target.value;
-    cliUserSelected = false;
-    applyPlatformState();
+    selectPlatform(event.target.value);
   });
+  for (const link of [...elements.downloadLinks, ...elements.primaryDownloads]) {
+    link.addEventListener("click", () => {
+      const kind = link.dataset.downloadLink || link.dataset.primaryDownload;
+      if (!latestLinks[kind]) return;
+      const archive = kind === "linux-amd64" || kind === "linux-arm64";
+      if (link.dataset.primaryDownload && !archive) return;
+      const target = link.dataset.downloadLink?.replace(/-deb$/, "") || platformOverride;
+      selectPlatform(target, archive ? "" : null);
+    });
+  }
   elements.cliTabs?.addEventListener("click", (event) => {
     const tab = event.target.closest("[data-cli-tab]");
     if (!tab) return;
-    selectCliInstaller(tab.dataset.cliTab, { userInitiated: true });
+    manualInstaller = tab.dataset.cliTab;
+    selectCliInstaller(manualInstaller);
   });
   elements.cliTabs?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -635,7 +656,8 @@ function bindEvents() {
     event.preventDefault();
     const delta = event.key === "ArrowRight" ? 1 : -1;
     const nextTab = tabs[(currentIndex + delta + tabs.length) % tabs.length];
-    selectCliInstaller(nextTab.dataset.cliTab, { userInitiated: true });
+    manualInstaller = nextTab.dataset.cliTab;
+    selectCliInstaller(manualInstaller);
     nextTab.focus();
   });
   elements.cliPanels?.addEventListener("click", (event) => {
@@ -652,7 +674,7 @@ function init() {
   if (elements.year) elements.year.textContent = String(new Date().getFullYear());
   locale = initialLocaleForPath(window.location.pathname);
   if (redirectLegacyLangParam()) return;
-  renderCliInstallers();
+  elements.cliPanels.replaceChildren();
   bindEvents();
   applyLocale(locale);
   setupShowcases();

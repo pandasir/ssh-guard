@@ -66,7 +66,6 @@ func TestSFTPTwinWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, tab := newEditorTestApp(t, remote)
-	app.platform = "darwin/arm64"
 	view := ui.NewTester(app.View, 960, 640)
 	view.Frame()
 	click := func(label string) {
@@ -88,7 +87,7 @@ func TestSFTPTwinWorkspace(t *testing.T) {
 	if !view.Focused("左栏路径") {
 		t.Fatal("left path did not take focus")
 	}
-	view.Key(ui.Super, ui.KeyA)
+	view.Key(ui.Cmd, ui.KeyA)
 	view.Type(local)
 	view.Key(0, ui.KeyEnter)
 	waitForDrawer(t, app, "left path", func() bool { return !p.twin.left.busy })

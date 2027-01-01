@@ -103,7 +103,7 @@
     <main id="main">
       <section class="hero" id="top" aria-labelledby="hero-title">
         <a class="version-link" href="https://github.com/pandasir/ssh-guard/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">
-          <span data-version>v1.6.0</span>
+          <span data-version>v1.7.0</span>
           <span data-i18n="hero.changelog">更新日志</span>
           <svg aria-hidden="true"><use href="#chevron" /></svg>
         </a>
@@ -138,7 +138,7 @@
             <span class="traffic-lights"></span>
             <svg><use href="#expand" /></svg>
           </span>
-          <img src="assets/zh/hosts.webp" width="2240" height="1168" fetchpriority="high" data-i18n-alt="hero.imageAlt" alt="SSH-Guard 工作区，左侧按环境分组主机，中间显示终端输出，右侧是 SFTP 文件列表" />
+          <img src="assets/zh/hosts.webp" width="2240" height="1168" fetchpriority="high" data-i18n-alt="hero.imageAlt" alt="SSH-Guard 三窗格终端，左侧显示命令输出，右上查看进程，右下跟踪访问日志" />
         </a>
       </section>
 
@@ -212,7 +212,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M12 4v16m0-8h9" /></svg>
               <span data-i18n="features.localShellTitle">分屏终端</span>
             </summary>
-            <p data-i18n-html="features.localShellBody">可用多个标签页打开 SSH 会话和本地终端，每个 SSH 标签最多分成四个窗格。支持同步输入、搜索历史输出和复用离线命令片段。</p>
+            <p data-i18n-html="features.localShellBody">从顶部标签切换 SSH 会话和本地终端。每个 SSH 标签最多可分为四个窗格，双击标题可放大或还原。支持同步输入、搜索输出和复用命令片段。</p>
             <div class="showcase-media">
               <a href="assets/zh/split.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/split.webp" alt="分屏终端" data-i18n-alt="features.localShellTitle" loading="lazy" />
@@ -225,7 +225,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" /></svg>
               <span data-i18n="features.sftpTitle">SFTP 文件管理</span>
             </summary>
-            <p data-i18n-html="features.sftpBody">在终端旁打开 SFTP 文件栏，沿用当前 SSH 连接批量上传或下载文件。可从终端中的路径定位远程文件，预览并编辑文本。</p>
+            <p data-i18n-html="features.sftpBody">在终端旁打开 SFTP 文件栏，或展开文件工作区，在上方浏览目录和预览文本，下方继续操作终端。可直接编辑远程文件、批量传输并断点续传。</p>
             <div class="showcase-media">
               <a href="assets/zh/sftp.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/sftp.webp" alt="SFTP 文件管理" data-i18n-alt="features.sftpTitle" loading="lazy" />
@@ -238,10 +238,23 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.5M7 17.5h.5" /></svg>
               <span data-i18n="features.inventoryTitle">主机管理</span>
             </summary>
-            <p data-i18n-html="features.inventoryBody">按分组和标签整理主机，按名称、IP、用户名或备注搜索。也可预览 <code>~/.ssh/config</code> 中的主机和跳板配置再导入。</p>
+            <p data-i18n-html="features.inventoryBody">从左侧工具栏展开主机列表，按分组或标签筛选主机，搜索 JumpServer 资产。可预览并导入 <code>~/.ssh/config</code> 中的主机与跳板配置。</p>
             <div class="showcase-media">
               <a href="assets/zh/inventory.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/inventory.webp" alt="主机管理" data-i18n-alt="features.inventoryTitle" loading="lazy" />
+                <svg aria-hidden="true"><use href="#expand" /></svg>
+              </a>
+            </div>
+          </details>
+          <details name="features">
+            <summary>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5" /></svg>
+              <span data-i18n="features.monitorTitle">资源监控</span>
+            </summary>
+            <p data-i18n="features.monitorBody">在终端旁查看 Linux 主机最近一分钟的 CPU 和网络曲线，核对内存、磁盘和进程用量。可随时暂停和恢复采样。</p>
+            <div class="showcase-media">
+              <a href="assets/zh/monitor.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
+                <img src="assets/zh/monitor.webp" alt="资源监控" data-i18n-alt="features.monitorTitle" loading="lazy" />
                 <svg aria-hidden="true"><use href="#expand" /></svg>
               </a>
             </div>
@@ -303,7 +316,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11m-18 10h11m4 0h3" /><circle cx="8" cy="7" r="2.4" /><circle cx="16" cy="17" r="2.4" /></svg>
               <span data-i18n="features.preferencesTitle">终端偏好设置</span>
             </summary>
-            <p data-i18n-html="features.preferencesBody">调整终端配色、字体、行高、光标和每个窗格保留的历史输出量。可为不同主机或标签指定高亮规则，也可自定义正则表达式。</p>
+            <p data-i18n-html="features.preferencesBody">切换深浅外观，终端配色可跟随界面或单独设置。调整字体、行高、光标和历史输出的保留量，为主机或标签指定高亮规则。</p>
             <div class="showcase-media">
               <a href="assets/zh/preferences.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/preferences.webp" alt="终端偏好设置" data-i18n-alt="features.preferencesTitle" loading="lazy" />
@@ -321,7 +334,7 @@
             <div class="release-meta" data-release-meta>
               <a href="https://github.com/pandasir/ssh-guard/releases/latest" target="_blank" rel="noreferrer">
                 <span data-i18n="download.releaseLatest">最新版</span>
-                <span data-release-version>v1.6.0</span>
+                <span data-release-version>v1.7.0</span>
                 <svg class="external" aria-hidden="true"><use href="#arrow" /></svg>
               </a>
               <button type="button" data-release-retry data-i18n="download.retry" hidden>重试</button>

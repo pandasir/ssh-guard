@@ -37,7 +37,7 @@ const MESSAGES = {
     "hero.demo": "查看演示",
     "hero.workspace": "工作区预览",
     "hero.imageAlt":
-      "SSH-Guard 工作区，左侧按环境分组主机，中间显示终端输出，右侧是 SFTP 文件列表",
+      "SSH-Guard 三窗格终端，左侧显示命令输出，右上查看进程，右下跟踪访问日志",
     "security.title": "会话防护",
     "security.unlockTitle": "本地保险库",
     "security.unlockBody": "凭据在本机加密保存，主密码只在内存中处理。",
@@ -56,15 +56,19 @@ const MESSAGES = {
     "features.title": "工作区功能",
     "features.localShellTitle": "分屏终端",
     "features.localShellBody":
-      "可用多个标签页打开 SSH 会话和本地终端，每个 SSH 标签最多分成四个窗格。支持同步输入、搜索历史输出和复用离线命令片段。",
+      "从顶部标签切换 SSH 会话和本地终端。每个 SSH 标签最多可分为四个窗格，双击标题可放大或还原。支持同步输入、搜索输出和复用命令片段。",
     "features.sftpTitle": "SFTP 文件管理",
-    "features.sftpBody": "在终端旁打开 SFTP 文件栏，沿用当前 SSH 连接批量上传或下载文件。可从终端中的路径定位远程文件，预览并编辑文本。",
+    "features.sftpBody":
+      "在终端旁打开 SFTP 文件栏，或展开文件工作区，在上方浏览目录和预览文本，下方继续操作终端。可直接编辑远程文件、批量传输并断点续传。",
     "features.replayTitle": "会话录制与回放",
     "features.replayBody":
       "可按主机设置是否录制会话，录像加密保存在本机。支持以 1 倍、2 倍或 4 倍速回放，也可导出为未加密的 <code>.cast</code> 文件。",
     "features.inventoryTitle": "主机管理",
     "features.inventoryBody":
-      "按分组和标签整理主机，按名称、IP、用户名或备注搜索。也可预览 <code>~/.ssh/config</code> 中的主机和跳板配置再导入。",
+      "从左侧工具栏展开主机列表，按分组或标签筛选主机，搜索 JumpServer 资产。可预览并导入 <code>~/.ssh/config</code> 中的主机与跳板配置。",
+    "features.monitorTitle": "资源监控",
+    "features.monitorBody":
+      "在终端旁查看 Linux 主机最近一分钟的 CPU 和网络曲线，核对内存、磁盘和进程用量。可随时暂停和恢复采样。",
     "features.routingTitle": "跳板与端口转发",
     "features.routingBody":
       "应用支持多级跳板和 HTTP、SOCKS5 代理，默认不监听端口，也没有内置 Web 服务。在 SSH 会话中手动启动转发后，应用只监听相应一端的回环地址。",
@@ -74,7 +78,8 @@ const MESSAGES = {
     "features.backupTitle": "备份与恢复",
     "features.backupBody": "用独立的备份密码将保险库导出为加密文件。更换主密码后，已有备份仍用原来的备份密码恢复。",
     "features.preferencesTitle": "终端偏好设置",
-    "features.preferencesBody": "调整终端配色、字体、行高、光标和每个窗格保留的历史输出量。可为不同主机或标签指定高亮规则，也可自定义正则表达式。",
+    "features.preferencesBody":
+      "切换深浅外观，终端配色可跟随界面或单独设置。调整字体、行高、光标和历史输出的保留量，为主机或标签指定高亮规则。",
     "download.title": "下载与安装",
     "download.releaseLatest": "最新版",
     "download.auto": "自动识别",
@@ -191,7 +196,7 @@ const MESSAGES = {
     "hero.demo": "View demo",
     "hero.workspace": "Workspace preview",
     "hero.imageAlt":
-      "SSH-Guard with grouped hosts on the left, terminal output in the center, and SFTP files on the right",
+      "SSH-Guard with command output on the left, running processes at the top right, and access logs below",
     "security.title": "Session security",
     "security.unlockTitle": "Local vault",
     "security.unlockBody":
@@ -213,16 +218,19 @@ const MESSAGES = {
     "features.title": "Workspace features",
     "features.localShellTitle": "Split terminals",
     "features.localShellBody":
-      "Use tabs for SSH sessions and local shells, with up to four panes per SSH tab. Send input to several panes, search scrollback, or reuse saved command snippets offline.",
+      "Switch between SSH sessions and local shells using the tabs at the top. Split an SSH tab into up to four panes and double-click a pane title to zoom or restore it. Sync input, search output, or reuse saved snippets.",
     "features.sftpTitle": "SFTP file manager",
     "features.sftpBody":
-      "Open the SFTP panel beside the terminal to transfer files in batches over the current SSH connection. Follow a path in the terminal to locate a remote file, preview it, or edit its text.",
+      "Open the SFTP panel beside your terminal or expand it to browse directories and preview text above the shell. Edit remote files, transfer files in batches, and resume interrupted transfers.",
     "features.replayTitle": "Recording and playback",
     "features.replayBody":
       "Choose which hosts to record. Recordings are encrypted locally and can be played at 1×, 2×, or 4× speed or exported as unencrypted <code>.cast</code> files.",
     "features.inventoryTitle": "Host management",
     "features.inventoryBody":
-      "Group and tag hosts, then search by name, IP address, username, or notes. Preview hosts and jump settings from <code>~/.ssh/config</code> before importing them.",
+      "Open the host list from the left toolbar. Search hosts and JumpServer assets, filter by group or tag, and preview hosts and jump settings before importing them from <code>~/.ssh/config</code>.",
+    "features.monitorTitle": "Resource monitor",
+    "features.monitorBody":
+      "Track the last minute of CPU and network activity on a Linux host alongside your terminal. Check memory, disk, and process usage, or pause and resume sampling.",
     "features.routingTitle": "Jump hosts and forwarding",
     "features.routingBody":
       "Connect through jump hosts or HTTP and SOCKS5 proxies. The app has no web server or default listeners and binds only to loopback when you start forwarding in an SSH session.",
@@ -234,7 +242,7 @@ const MESSAGES = {
       "Export an encrypted copy of the vault with a separate backup password. Older backups still use their original backup password after you change the master password.",
     "features.preferencesTitle": "Terminal preferences",
     "features.preferencesBody":
-      "Adjust colors, font, line height, cursor shape, and scrollback per pane. Set highlighting rules by host or tag and add your own regular expressions.",
+      "Choose a light or dark interface. Match the terminal colors to it or pick a separate scheme. Adjust fonts, line height, cursor style, and scrollback, and set highlighting rules by host or tag.",
     "download.title": "Download and install",
     "download.releaseLatest": "Latest",
     "download.auto": "Auto-detect",
@@ -360,7 +368,7 @@ const MESSAGES = {
     "hero.demo": "デモを見る",
     "hero.workspace": "ワークスペースのプレビュー",
     "hero.imageAlt":
-      "SSH-Guard のワークスペース。左にグループ別のホスト、中央にターミナルの出力、右に SFTP のファイル一覧",
+      "SSH-Guard の 3 分割ターミナル。左にコマンド出力、右上にプロセス一覧、右下にアクセスログを表示",
     "security.title": "セッションの保護",
     "security.unlockTitle": "ローカル保管庫",
     "security.unlockBody": "認証情報は端末内で暗号化して保存し、マスターパスワードはメモリ上でのみ扱います。",
@@ -379,16 +387,19 @@ const MESSAGES = {
     "features.title": "ワークスペースの機能",
     "features.localShellTitle": "ターミナルの分割",
     "features.localShellBody":
-      "SSH セッションとローカルシェルをタブで開き、SSH タブを最大 4 つのペインに分割できます。複数ペインへの同時入力、出力履歴の検索、保存したコマンドのオフライン利用に対応しています。",
+      "上部のタブで SSH セッションとローカルシェルを切り替えられます。SSH タブは最大 4 分割でき、タイトルをダブルクリックするとペインを拡大・復元できます。入力の同期、出力の検索、コマンドの再利用にも対応しています。",
     "features.sftpTitle": "SFTP ファイル管理",
     "features.sftpBody":
-      "ターミナルの横に SFTP パネルを開き、現在の SSH 接続でファイルをまとめて転送できます。ターミナル上のパスからリモートファイルを開き、テキストのプレビューや編集もできます。",
+      "SFTP パネルをターミナルの横に表示するか、上部に広げてディレクトリの閲覧とテキストのプレビューを並べられます。リモートファイルの編集、一括転送、中断した転送の再開にも対応しています。",
     "features.replayTitle": "セッションの録画と再生",
     "features.replayBody":
       "ホストごとに録画の有無を設定でき、録画は端末内で暗号化して保存されます。等速、2 倍速、4 倍速で再生したり、暗号化されていない <code>.cast</code> ファイルとして書き出したりできます。",
     "features.inventoryTitle": "ホスト管理",
     "features.inventoryBody":
-      "ホストをグループとタグで整理し、名前、IP アドレス、ユーザー名、メモで検索できます。<code>~/.ssh/config</code> からホストと踏み台の設定を確認して取り込めます。",
+      "左のツールバーからホスト一覧を開き、ホストや JumpServer の資産を検索できます。グループやタグで絞り込み、<code>~/.ssh/config</code> のホストと踏み台の設定を確認してから取り込めます。",
+    "features.monitorTitle": "リソースモニター",
+    "features.monitorBody":
+      "ターミナルの横で Linux ホストの直近 1 分間の CPU 使用率と通信量をグラフで確認できます。メモリ、ディスク、プロセスの使用状況も確認でき、計測は一時停止・再開できます。",
     "features.routingTitle": "踏み台とポート転送",
     "features.routingBody":
       "多段の踏み台や HTTP、SOCKS5 プロキシを利用でき、Web サーバーは内蔵していません。初期状態ではポートを開かず、SSH セッションで手動で転送を開始したときだけループバックアドレスで待ち受けます。",
@@ -400,7 +411,7 @@ const MESSAGES = {
       "保管庫を専用のバックアップパスワードで暗号化して書き出せます。マスターパスワードを変更した後も、以前のバックアップは作成時のバックアップパスワードで復元できます。",
     "features.preferencesTitle": "ターミナル設定",
     "features.preferencesBody":
-      "配色、フォント、行間、カーソルの形、ペインごとの出力履歴の保存量を調整できます。ホストやタグごとにハイライト規則を選んだり、独自の正規表現を設定したりできます。",
+      "ライトとダークを切り替え、ターミナルの配色は画面に合わせるか個別に選べます。フォント、行間、カーソル、出力履歴の保存量を調整し、ホストやタグごとにハイライト規則を設定できます。",
     "download.title": "ダウンロード",
     "download.releaseLatest": "最新版",
     "download.auto": "自動検出",
@@ -521,7 +532,7 @@ const MESSAGES = {
     "hero.demo": "데모 보기",
     "hero.workspace": "작업 공간 미리보기",
     "hero.imageAlt":
-      "SSH-Guard 작업 공간. 왼쪽에는 그룹별 호스트, 가운데에는 터미널 출력, 오른쪽에는 SFTP 파일 목록이 표시됩니다.",
+      "SSH-Guard의 3분할 터미널. 왼쪽에 명령 출력, 오른쪽 위에 프로세스 목록, 오른쪽 아래에 액세스 로그가 표시됩니다.",
     "security.title": "세션 보호",
     "security.unlockTitle": "로컬 보관소",
     "security.unlockBody": "인증 정보는 기기에 암호화해 저장하고 마스터 비밀번호는 메모리에서만 처리합니다.",
@@ -540,16 +551,19 @@ const MESSAGES = {
     "features.title": "작업 공간 기능",
     "features.localShellTitle": "터미널 분할",
     "features.localShellBody":
-      "SSH 세션과 로컬 터미널을 여러 탭으로 열고 SSH 탭을 최대 4개 창으로 나눌 수 있습니다. 여러 창에 동시에 입력하거나 이전 출력을 검색하고 저장한 명령을 오프라인에서 다시 사용할 수 있습니다.",
+      "상단 탭에서 SSH 세션과 로컬 터미널을 전환합니다. SSH 탭 하나를 최대 네 개의 창으로 나누고 제목을 두 번 클릭해 확대하거나 복원할 수 있습니다. 동시 입력, 출력 검색, 저장한 명령 재사용도 지원합니다.",
     "features.sftpTitle": "SFTP 파일 관리",
     "features.sftpBody":
-      "터미널 옆에 SFTP 패널을 열어 현재 SSH 연결로 여러 파일을 한꺼번에 전송할 수 있습니다. 터미널에 표시된 경로에서 원격 파일을 찾아 텍스트를 미리 보고 편집할 수 있습니다.",
+      "터미널 옆에 SFTP 패널을 열거나 위쪽으로 펼쳐 폴더 목록과 텍스트 미리보기를 나란히 볼 수 있습니다. 원격 파일을 편집하고 여러 파일을 한꺼번에 전송하거나 중단된 전송을 이어갈 수 있습니다.",
     "features.replayTitle": "세션 녹화 및 재생",
     "features.replayBody":
       "호스트별로 녹화 여부를 설정할 수 있으며 녹화 파일은 기기에 암호화해 저장합니다. 1배속, 2배속, 4배속으로 재생하거나 암호화되지 않은 <code>.cast</code> 파일로 내보낼 수 있습니다.",
     "features.inventoryTitle": "호스트 관리",
     "features.inventoryBody":
-      "그룹과 태그로 호스트를 정리하고 이름, IP 주소, 사용자 이름, 메모로 검색할 수 있습니다. <code>~/.ssh/config</code>에서 호스트와 점프 호스트 설정을 미리 보고 가져올 수 있습니다.",
+      "왼쪽 도구 모음에서 호스트 목록을 열어 호스트와 JumpServer 자산을 검색하고 그룹이나 태그로 필터링할 수 있습니다. <code>~/.ssh/config</code>의 호스트와 점프 호스트 설정을 확인한 뒤 가져올 수 있습니다.",
+    "features.monitorTitle": "리소스 모니터",
+    "features.monitorBody":
+      "터미널 옆에서 Linux 호스트의 최근 1분간 CPU 사용률과 네트워크 트래픽을 그래프로 확인하세요. 메모리, 디스크, 프로세스 사용량을 살펴보고 측정을 일시 중지하거나 재개할 수 있습니다.",
     "features.routingTitle": "점프 호스트 및 포트 포워딩",
     "features.routingBody":
       "다단계 점프 호스트와 HTTP, SOCKS5 프록시를 지원하며 내장 웹 서버가 없고 기본적으로 수신 포트를 열지 않습니다. SSH 세션에서 포워딩을 직접 시작하면 해당 측의 루프백 주소에서만 연결을 수신합니다.",
@@ -561,7 +575,7 @@ const MESSAGES = {
       "보관소를 별도의 백업 비밀번호로 암호화해 파일로 내보낼 수 있습니다. 마스터 비밀번호를 변경한 뒤에도 기존 백업은 백업 당시의 비밀번호로 복원합니다.",
     "features.preferencesTitle": "터미널 설정",
     "features.preferencesBody":
-      "색상, 글꼴, 줄 높이, 커서 모양, 창마다 보관할 출력 기록의 양을 조절할 수 있습니다. 호스트나 태그별로 강조 표시 규칙을 지정하고 정규 표현식을 추가할 수 있습니다.",
+      "밝은 모드와 어두운 모드를 전환하고 터미널 색상을 화면에 맞추거나 별도로 설정할 수 있습니다. 글꼴, 줄 높이, 커서 모양, 출력 기록 보관량을 조절하고 호스트나 태그별로 강조 규칙을 지정합니다.",
     "download.title": "다운로드 및 설치",
     "download.releaseLatest": "최신 버전",
     "download.auto": "자동 감지",

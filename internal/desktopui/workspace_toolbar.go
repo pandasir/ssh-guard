@@ -80,7 +80,16 @@ func (a *App) newSessionMenu(m *ui.Menu) {
 	if m.Item(a.tr("导入 OpenSSH 配置", "Import OpenSSH Config")).Chosen() {
 		a.openHostImport()
 	}
+	if m.Item(a.tr("从其他客户端导入…", "Import from Other Clients...")).Chosen() {
+		a.openClientImport()
+	}
 	m.Separator()
+	if m.Item(a.tr("后台隧道…", "Background Tunnels...")).Chosen() {
+		a.openTunnelManager()
+	}
+	if m.Item(a.tr("批量执行…", "Run on Hosts...")).Chosen() {
+		a.openScriptPanel()
+	}
 	if m.Item(a.tr("工作区…", "Workspaces...")).Chosen() {
 		a.openWorkspaces()
 	}
@@ -170,6 +179,9 @@ func (a *App) sessionMenu(m *ui.Menu, tab *SessionTab) {
 		a.openHistory()
 	}
 	if tab.kind == tabKindSSH {
+		if canManageTmux(tab) && m.Item(a.tr("tmux 会话…", "tmux Sessions...")).Chosen() {
+			a.openTmuxDialog()
+		}
 		if m.Item(a.tr("传输队列", "Transfer Queue")).Chosen() {
 			a.openTransferQueue()
 		}

@@ -43,6 +43,7 @@ type pathSegment struct {
 
 type remoteFilePanel struct {
 	live           *sshproxy.LiveSession
+	twin           *twinPaneState
 	list           sshproxy.RemoteDirectory
 	listGen        uint64
 	homeDir        string
@@ -102,6 +103,7 @@ type remoteFilePanel struct {
 	renameNewName    string
 	renameErr        string
 	mutation         *remoteEntryMutation
+	clipboard        *remoteClipboard
 	batchMode        bool
 	batchSelected    map[string]bool
 	batch            *sftpBatchDialog
@@ -145,6 +147,7 @@ func (a *App) leaveFilePane(panel *remoteFilePanel) {
 	}
 	panel.releaseKeyboardFocus()
 	panel.closePreview()
+	panel.closeTwin()
 	if task := panel.task; task != nil && task.confirmClose {
 		task.confirmClose = false
 		// An interrupted confirmation can never authorize a new transfer.
@@ -386,7 +389,11 @@ func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entr
 		}
 	}
 	panel.picking = true
-	parent, hostName := a.win, tab.host.Name
+	parent, hostName := a.win, a.sftpHostLabel(tab, panel)
+	downloadTitle := a.tr("保存下载文件", "Save Download")
+	if panel.live.IsPTYJump() {
+		downloadTitle += " · " + hostName
+	}
 	go func() {
 		var err error
 		if tr.upload {
@@ -396,7 +403,7 @@ func (a *App) chooseRemoteTransfer(tab *SessionTab, panel *remoteFilePanel, entr
 		}
 		// Never join a server filename directly into a local destination path.
 		tr.local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent: parent, Title: "保存下载文件", DefaultPath: localNameSuggestion(entry.Name()),
+			Parent: parent, Title: downloadTitle, DefaultPath: localNameSuggestion(entry.Name()),
 		})
 		a.runUI(func() { a.finishTransferPicker(tab, panel, dir, tr, err) })
 	}()
@@ -765,7 +772,6 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 	}
 	canBrowse := connected && !panel.busy && !panel.blocksWorkspace()
 	canQueue := connected && panel.canQueueFile()
-	dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
 
 	palette := colors(c)
 	workspace := a.fileWorkspace
@@ -805,8 +811,23 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 					a.chooseRemoteTransfer(tab, panel, nil)
 				}
 				iconToolButton(c.Key("show-transfer-queue"), iconQueueSVG, a.tr("传输队列", "Transfer Queue"), false).OnClick(a.openTransferQueue)
-				if iconToolButton(c, iconNewFolderSVG, a.tr("新建文件夹", "New Folder"), false, !canMutate).Clicked() && canMutate {
-					a.openNewFolderModal(panel)
+				if !panel.targetFilesAvailable() {
+					if iconToolButton(c, iconNewFolderSVG, a.tr("新建文件夹", "New Folder"), false, !canMutate).Clicked() && canMutate {
+						a.openNewFolderModal(panel)
+					}
+				} else {
+					iconToolButton(c, iconNewFolderSVG, a.tr("新建或粘贴", "New or Paste"), false, !canMutate).
+						PopoverMenuButton(func(menu *ui.Menu) {
+							if menu.Item(a.tr("新建文件", "New File")).Chosen() && canMutate {
+								a.openFileAction(panel, actionNewFile, panel.list.Path, nil)
+							}
+							if menu.Item(a.tr("新建文件夹", "New Folder")).Chosen() && canMutate {
+								a.openNewFolderModal(panel)
+							}
+							if panel.clipboard != nil && menu.Item(a.tr("粘贴", "Paste")).Chosen() && canMutate {
+								a.pasteRemoteEntry(tab, panel)
+							}
+						})
 				}
 				var batchBtn ui.Element
 				if compact {
@@ -899,15 +920,7 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 			browser = ui.Row
 		}
 		listArea := browser(c.Key("sftp-drop-zone")).Grow(1).FillWidth().MinHeight(0)
-		dragOver := false
-		if canQueue {
-			if _, ok := ui.DataDragOver(listArea, dropOpts); ok {
-				dragOver = true
-			}
-			if dropped, ok := ui.DropData(listArea, dropOpts); ok {
-				a.handleDroppedUpload(tab, panel, dropped.Data)
-			}
-		}
+		dragOver := canQueue && !panel.twinVisible() && a.acceptSFTPDrop(listArea, tab, panel)
 		listArea.Children(func() {
 			a.renderSFTPBrowser(c, listArea, tab, panel, canBrowse)
 			if dragOver {
@@ -941,6 +954,15 @@ func (a *App) renderRemoteFiles(c *ui.Context, tab *SessionTab) {
 	a.renderSFTPBatchDialog(c, tab, panel)
 	a.renderRemoteTextEditor(c, tab, panel)
 	a.renderDrawerCloseDialog(c, tab, panel)
+}
+
+func (a *App) acceptSFTPDrop(area ui.Element, tab *SessionTab, panel *remoteFilePanel) bool {
+	options := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}
+	_, over := ui.DataDragOver(area, options)
+	if dropped, ok := ui.DropData(area, options); ok {
+		a.handleDroppedUpload(tab, panel, dropped.Data)
+	}
+	return over
 }
 
 func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
@@ -1041,6 +1063,9 @@ func (a *App) renderSFTPPathBar(c *ui.Context, tab *SessionTab, panel *remoteFil
 			a.touchActivity()
 			panel.follow = !panel.follow
 			if panel.follow {
+				if panel.twin.linked() {
+					panel.twin.unlink()
+				}
 				panel.followSeen = 0
 				a.followSFTPDirectory(tab, panel)
 			} else if panel.followTask == nil || panel.followTask.manualTarget == nil {
@@ -1173,7 +1198,14 @@ func (a *App) renderSFTPBrowser(c *ui.Context, area ui.Element, tab *SessionTab,
 		area.Focus()
 		panel.focusList = false
 	}
+	if canBrowse && !panel.contextMenuOpen && !a.hasOtherBlockingModal(tab) && area.Focused() {
+		a.remoteFileShortcuts(area, tab, panel)
+	}
 	if !panel.contextMenuOpen && !a.hasOtherBlockingModal(tab) && area.Shortcut(0, ui.KeyEscape) {
+		if panel.twinVisible() && panel.twin.left.editingPath {
+			panel.twin.left.editingPath = false
+			return
+		}
 		if panel.preview != nil {
 			panel.closePreview()
 			panel.requestListFocus()
@@ -1200,6 +1232,26 @@ func (a *App) renderSFTPBrowser(c *ui.Context, area ui.Element, tab *SessionTab,
 	// A new list's parents are linked at layout commit. Keep the explicit
 	// request through any earlier build passes that would autofocus the PTY.
 	panel.listFocused = requested || area.FocusWithin() || panel.listState.Focused(c)
+}
+
+func (a *App) moveFileSelection(list ui.Element, panel *remoteFilePanel, visible []fs.FileInfo) {
+	delta := 1
+	if list.Shortcut(0, ui.KeyUp) {
+		delta = -1
+	} else if !list.Shortcut(0, ui.KeyDown) {
+		return
+	}
+	if len(visible) == 0 {
+		return
+	}
+	current := slices.IndexFunc(visible, func(entry fs.FileInfo) bool { return entry.Name() == panel.selectedName })
+	if current < 0 && delta < 0 {
+		current = len(visible)
+	}
+	next := min(max(0, current+delta), len(visible)-1)
+	panel.selectEntry(visible[next].Name())
+	panel.listState.ScrollIntoView(next)
+	a.touchActivity()
 }
 
 func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse, focus bool) {
@@ -1235,6 +1287,9 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		}
 		ui.Column(c).Fill().Center().Padding(24).Gap(6).Children(func() {
 			ui.Text(c, msg).FontSize(12.5).TextColor(palette.TextMuted)
+			if canBrowse && panel.targetFilesAvailable() && panel.clipboard != nil && subtleButton(c, a.tr("粘贴", "Paste"), 4, 8).Clicked() {
+				a.pasteRemoteEntry(tab, panel)
+			}
 			if panel.filterQuery == "" && !panel.showHidden && len(panel.list.Entries) > 0 {
 				if subtleButton(c, a.tr("显示隐藏文件", "Show Hidden Files"), 4, 8).Clicked() {
 					panel.showHidden = true
@@ -1259,38 +1314,8 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		listEl.Focus(ui.FocusOptions{PreventScroll: true})
 	}
 	if canBrowse && !panel.contextMenuOpen && !panel.blocksWorkspace() && listEl.Focused() {
-		moveSelected := func(delta int) {
-			cur := -1
-			for i, e := range visible {
-				if e.Name() == panel.selectedName {
-					cur = i
-					break
-				}
-			}
-			var next int
-			if cur < 0 {
-				if delta > 0 {
-					next = 0
-				} else {
-					next = len(visible) - 1
-				}
-			} else {
-				next = cur + delta
-				if next < 0 {
-					next = 0
-				} else if next >= len(visible) {
-					next = len(visible) - 1
-				}
-			}
-			panel.selectEntry(visible[next].Name())
-			panel.listState.ScrollIntoView(next)
-			a.touchActivity()
-		}
-		if listEl.Shortcut(0, ui.KeyDown) {
-			moveSelected(1)
-		} else if listEl.Shortcut(0, ui.KeyUp) {
-			moveSelected(-1)
-		}
+		a.remoteFileShortcuts(listEl, tab, panel)
+		a.moveFileSelection(listEl, panel, visible)
 		preview := !panel.batchMode && listEl.Shortcut(0, ui.KeySpace)
 		if (preview || listEl.Shortcut(0, ui.KeyEnter)) && panel.selectedName != "" {
 			for _, e := range visible {
@@ -1320,6 +1345,10 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 
 		rowBox := ui.Row(row.Context.Key(name)).FillWidth().Height(34).Padding(0, 10).Gap(8).
 			AlignItems(ui.Center).Tooltip(formatEntryTooltip(entry)).Cursor(ui.CursorPointer)
+		draggable := canBrowse && a.fileWorkspace && panel.twinVisible() && (isDir || isRegular)
+		if draggable {
+			rowBox.Drag(panel.twinDrag(name, false))
+		}
 		if isSelected {
 			rowBox.Background(palette.Selection).
 				BorderWidth(0, 0, 0, 2).BorderColor(palette.AccentLight)
@@ -1328,13 +1357,13 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 		} else if a.fileWorkspace && row.Index%2 == 1 {
 			rowBox.Background(palette.TopBarBg)
 		}
-		if rowBox.RowClicked() {
+		if rowBox.RowClicked() || draggable && rowBox.Clicked() {
 			a.touchActivity()
 			panel.selectEntry(name)
 			listEl.Focus()
 			panel.listFocused = true
 		}
-		if rowBox.RowDoubleClicked() && canBrowse {
+		if (rowBox.RowDoubleClicked() || draggable && rowBox.DoubleClicked()) && canBrowse {
 			if isDir {
 				a.loadRemoteFiles(tab, panel, path.Join(panel.list.Path, name))
 			} else if isRegular {
@@ -1385,12 +1414,15 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 				}
 			}
 			if canBrowse && (isRegular || isDir) {
+				a.remoteFileContextActions(row.Context, cm, tab, panel, entry)
 				if contextMenuItem(row.Context, cm, a.tr("修改权限", "Permissions")).Clicked() {
 					a.openRemoteMutation(panel, entry, true)
 				}
-			}
-			if canBrowse && isRegular {
-				if contextMenuItem(row.Context, cm, a.tr("删除文件", "Delete File")).Clicked() {
+				label := a.tr("删除文件", "Delete File")
+				if isDir {
+					label = a.tr("删除文件夹…", "Delete Folder…")
+				}
+				if panel.permitsFileAction(actionDelete, entry) && contextMenuItem(row.Context, cm, label).Clicked() {
 					a.openRemoteMutation(panel, entry, false)
 				}
 			}
@@ -1406,6 +1438,9 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 			}
 			ui.Divider(row.Context).Background(palette.Divider)
 			if canBrowse {
+				if panel.targetFilesAvailable() && contextMenuItem(row.Context, cm, a.tr("新建文件", "New File")).Clicked() {
+					a.openFileAction(panel, actionNewFile, panel.list.Path, nil)
+				}
 				if contextMenuItem(row.Context, cm, a.tr("新建文件夹", "New Folder")).Clicked() {
 					panel.contextMenuOpen = false
 					a.openNewFolderModal(panel)
@@ -1453,7 +1488,7 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 			ui.Text(row.Context, name).FontSize(12.5).TextColor(nameColor).SingleLine().Grow(1).Shrink(1)
 
 			showActions := row.Hovered() || isSelected
-			if a.fileWorkspace {
+			if a.fileWorkspace && !panel.twinVisible() {
 				renderFileMetadata(row.Context, entry)
 				if !showActions {
 					ui.Box(row.Context).Width(fileActionsColumn)
@@ -1462,7 +1497,7 @@ func (a *App) renderSFTPListBody(c *ui.Context, tab *SessionTab, panel *remoteFi
 			}
 			if showActions {
 				actions := ui.Row(row.Context).Gap(3).AlignItems(ui.Center)
-				if a.fileWorkspace {
+				if a.fileWorkspace && !panel.twinVisible() {
 					actions.Width(fileActionsColumn).Justify(ui.End)
 				}
 				actions.Children(func() {
@@ -1589,8 +1624,10 @@ func (a *App) renderSFTPOverwriteModal(c *ui.Context, tab *SessionTab, panel *re
 	target := tr.local
 	title := "覆盖本地文件？"
 	if tr.upload {
-		target = tab.host.Name + ":" + tr.remote
+		target = a.sftpHostLabel(tab, panel) + ":" + tr.remote
 		title = "覆盖远程文件？"
+	} else if panel.live != nil && panel.live.IsPTYJump() {
+		target = a.sftpHostLabel(tab, panel) + ":" + tr.remote + " → " + target
 	}
 	ui.DialogBase(c.Key("sftp-overwrite-modal"), &panel.pendingOpen, func(backdrop, modal ui.Element) {
 		styleModalPanel(c, backdrop, modal, 460)
@@ -1636,7 +1673,11 @@ func (a *App) renderSFTPNewFolderModal(c *ui.Context, tab *SessionTab, panel *re
 			panel.newFolderOpen = false
 			panel.newFolderErr = ""
 		})
-		ui.Text(c, "目标目录："+panel.list.Path).FontSize(11.5).TextColor(colors(c).TextMuted).SingleLine()
+		dir := panel.list.Path
+		if panel.live != nil && panel.live.IsPTYJump() {
+			dir = a.sftpHostLabel(tab, panel) + ":" + dir
+		}
+		ui.Text(c, a.tr("目标目录：", "Folder: ")+dir).FontSize(11.5).TextColor(colors(c).TextMuted).SingleLine().Tooltip(dir)
 		inp := ui.TextInput(c.Key("sftp-newfolder-input"), &panel.newFolderName).
 			Placeholder("输入文件夹名称（不含 /）").FillWidth().AutoFocus()
 		if inp.Changed() {
@@ -1668,7 +1709,11 @@ func (a *App) renderSFTPRenameModal(c *ui.Context, tab *SessionTab, panel *remot
 			panel.renameOpen = false
 			panel.renameErr = ""
 		})
-		ui.Text(c, "原名称："+panel.renameOldName).FontSize(11.5).TextColor(colors(c).TextMuted).SingleLine()
+		original := panel.renameOldName
+		if panel.live != nil && panel.live.IsPTYJump() {
+			original = a.sftpHostLabel(tab, panel) + ":" + path.Join(panel.list.Path, original)
+		}
+		ui.Text(c, a.tr("原名称：", "Original: ")+original).FontSize(11.5).TextColor(colors(c).TextMuted).SingleLine().Tooltip(original)
 		inp := ui.TextInput(c.Key("sftp-rename-input"), &panel.renameNewName).
 			Placeholder("输入新名称（不含 /）").FillWidth().AutoFocus()
 		if inp.Changed() {

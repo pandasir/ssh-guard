@@ -18,9 +18,10 @@ type ImportJump struct {
 }
 
 type ImportHost struct {
-	Host  Host
-	Key   *SSHKey
-	Jumps []ImportJump
+	Host      Host
+	Key       *SSHKey
+	Jumps     []ImportJump
+	GroupPath string
 }
 
 // ImportHosts writes only confirmed hosts, key material supplied as envelopes,
@@ -57,9 +58,24 @@ func (w *CredentialWriter) ImportHosts(ctx context.Context, batch []ImportHost) 
 		}
 	}
 	ids := make([]int64, len(batch))
+	groups := make(map[string]int64)
 	for i, item := range batch {
 		h := item.Host
 		h.RoutePending = pending[i]
+		if item.GroupPath != "" {
+			path, err := NormalizeGroupPath(item.GroupPath)
+			if err != nil {
+				return err
+			}
+			if groups[path] == 0 {
+				group, err := ensureGroup(tx, path)
+				if err != nil {
+					return err
+				}
+				groups[path] = group.ID
+			}
+			h.GroupID = groups[path]
+		}
 		if item.Key != nil {
 			key := *item.Key
 			key.Name, err = availableImportedKeyName(tx, item.Key.Name)

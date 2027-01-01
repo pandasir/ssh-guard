@@ -48,21 +48,38 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 	}
 	batchID := rand.Text()
 	intents := make([]store.SFTPAuditIntent, 0, len(plan.Items))
+	var incoming []store.SFTPAuditIntent
 	for index, item := range plan.Items {
 		event, remote := "SFTP_DOWNLOAD", item.Source
-		if plan.Upload {
+		target := ""
+		if plan.destination != nil {
+			event, target = "SFTP_COPY", item.Target
+			if plan.destination != s {
+				receive := plan.destination.auditIntent("SFTP_COPY_IN", item.Target, item.Source, "")
+				receive.BatchID, receive.ItemID = batchID, strconv.Itoa(index)
+				incoming = append(incoming, receive)
+			}
+		} else if plan.Upload {
 			event, remote = "SFTP_UPLOAD", item.Target
 			if item.Directory {
 				event = "SFTP_MKDIR"
 			}
 		}
-		intent := s.auditIntent(event, remote, "", "")
+		intent := s.auditIntent(event, remote, target, "")
 		intent.BatchID = batchID
 		intent.ItemID = strconv.Itoa(index)
 		intents = append(intents, intent)
 	}
 	if err := s.store.BeginSFTPAudits(ctx, intents); err != nil {
 		return nil, fmt.Errorf("无法保存批量 SFTP 审计: %w", err)
+	}
+	if len(incoming) > 0 {
+		if err := plan.destination.store.BeginSFTPAudits(ctx, incoming); err != nil {
+			for _, intent := range intents {
+				err = errors.Join(err, s.store.FinishSFTPAudit(intent.OperationID, "skipped", "audit_failure", 0))
+			}
+			return nil, fmt.Errorf("无法保存目标主机 SFTP 审计: %w", err)
+		}
 	}
 	results := make([]SFTPBatchResult, 0, len(plan.Items))
 	blocked := make(map[string]bool)
@@ -100,7 +117,13 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 				}
 				meter.notify(0, -1)
 			}
-			if err := s.applyBatchItem(ctx, plan.Upload, item, &meter); err != nil {
+			var err error
+			if plan.destination != nil {
+				err = s.copyRemoteItem(ctx, plan.destination, item, &meter)
+			} else {
+				err = s.applyBatchItem(ctx, plan.Upload, item, &meter)
+			}
+			if err != nil {
 				result.Detail, result.State = err.Error(), classifyBatchFailure(ctx, err)
 				auditResult, auditReason = sftpAuditResult(ctx, err)
 			}
@@ -119,6 +142,16 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 		}
 		if err := s.store.FinishSFTPAudit(intents[index].OperationID, auditResult, auditReason, meter.copied.Load(), cleanup); err != nil {
 			auditErr = errors.Join(auditErr, fmt.Errorf("批量 SFTP 审计结果未保存: %w", err))
+		}
+		if len(incoming) > 0 {
+			var pending <-chan struct{}
+			if operationStarted {
+				pending = plan.destination.activeSFTPCleanup()
+				cleanupPending = cleanupPending || pending != nil
+			}
+			if err := plan.destination.store.FinishSFTPAudit(incoming[index].OperationID, auditResult, auditReason, meter.copied.Load(), pending); err != nil {
+				auditErr = errors.Join(auditErr, fmt.Errorf("目标主机 SFTP 审计结果未保存: %w", err))
+			}
 		}
 		if item.Directory && result.State != BatchComplete {
 			blocked[item.Relative] = true

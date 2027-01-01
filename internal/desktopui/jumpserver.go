@@ -239,7 +239,7 @@ func (a *App) openJumpServerAssets(id int64) {
 	}
 	a.showHostInventory()
 	a.resetInventoryFilters()
-	delete(a.collapsedGroups, tree.host.GroupID)
+	a.revealHostGroup(tree.host.GroupID)
 	a.sidebar.selectedHost = id
 	a.sidebar.selectedAsset = jumpAssetKey{}
 	tree.reveal = true

@@ -303,7 +303,7 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 			}
 			if editor.revision != nil &&
 				applyDisabledButton(glowPrimaryButton(c, a.tr("保存并替换", "Save and Replace"), 5, 10), editor.saving || editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes).
-					Tooltip(a.tr("保存会原子替换原文件。暂存权限为 0600，替换可能改变原文件权限、所有者或 ACL。", "Saving atomically replaces the file using mode 0600. Permissions, ownership or ACLs may change.")).Clicked() {
+					Tooltip(a.tr("保存时保留读写执行权限，特殊权限位、所有者或 ACL 可能改变。", "Saving preserves read, write and execute permissions. Special bits, ownership or ACLs may change.")).Clicked() {
 				a.saveRemoteTextEditor(tab, panel, editor)
 			}
 		})

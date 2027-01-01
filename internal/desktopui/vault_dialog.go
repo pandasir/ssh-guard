@@ -151,6 +151,7 @@ func (a *App) prepareVaultRotation(ctx context.Context, d *vaultDialog) error {
 		a.closeQuickJumpModal()
 		a.closeHostImport()
 		a.closeSSHKeyEditor()
+		a.stopBackgroundWork()
 		a.closeAllTabs()
 		if a.jumpPool != nil {
 			a.jumpPool.DrainAll()

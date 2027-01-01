@@ -112,7 +112,7 @@ func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remot
 		if err != nil {
 			return err
 		}
-		return a.publishRemoteFile(ctx, remote, overwrite, verify, src, info.Size(), progress)
+		return a.publishRemoteFile(ctx, remote, overwrite, verify, src, info.Size(), progress, 0o600)
 	})
 }
 
@@ -127,7 +127,7 @@ func (a *sftpAccess) requireSafePublication(remote string, overwrite bool) error
 	return nil
 }
 
-func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress *transferMeter) (result error) {
+func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress *transferMeter, mode fs.FileMode) (result error) {
 	staging := path.Join(path.Dir(remote), newStagingName())
 	if err := ctx.Err(); err != nil {
 		return err
@@ -154,6 +154,11 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 	if err == nil {
 		err = dst.upload(ctx, src, size, progress)
 	}
+	// Keep incomplete uploads private and set only ordinary permission bits on
+	// the verified handle. A failed chmod must leave the original file intact.
+	if err == nil && meta.Mode().Perm() != mode && ctx.Err() == nil {
+		err = dst.setPermissions(mode)
+	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return transferError(ctx, err)
 	}
@@ -172,6 +177,22 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 		return err
 	}
 	removeStaging = !overwrite
+	return nil
+}
+
+func (f *sftpHandle) setPermissions(mode fs.FileMode) error {
+	var attrs sshfx.Attributes
+	attrs.SetPermissions(sshfx.FileMode(mode.Perm()))
+	if err := f.protocol.status(&sshfx.FSetStatPacket{Handle: f.id, Attrs: attrs}); err != nil {
+		return err
+	}
+	meta, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !IsRegularTransferFile(meta) || meta.Mode() != mode.Perm() {
+		return errors.New("服务器未保留文件权限")
+	}
 	return nil
 }
 

@@ -294,6 +294,7 @@ type SessionTab struct {
 	kind            tabKind
 	title           string
 	shellTitle      string
+	tmuxSession     string
 	host            store.Host
 	conn            *TabConn
 	term            *terminal.Terminal
@@ -820,6 +821,12 @@ func (a *App) scheduleAutoReconnect(tab *SessionTab, nextAttempt int) {
 					cur.statusText = a.tr("主机配置不存在", "Host not found")
 					return
 				}
+				if cur.tmuxSession != "" && !fresh.SameSSHRoute(cur.host) {
+					a.cancelAutoReconnect(cur)
+					cur.status = "error"
+					cur.statusText = a.tr("主机或路由已变更", "Host or route changed")
+					return
+				}
 				cur.host = *fresh
 			}
 			cur.status = "connecting"
@@ -840,6 +847,10 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		fresh, err := a.store.GetHost(tab.host.ID)
 		if err != nil {
 			a.pushToast(a.tr("无法重连", "Cannot Reconnect"), a.tr("找不到当前主机配置。", "Host configuration not found."), "error")
+			return
+		}
+		if tab.tmuxSession != "" && !fresh.SameSSHRoute(tab.host) {
+			a.pushToast(a.tr("无法接回 tmux 会话", "Unable to reattach tmux"), a.tr("主机或路由已变更", "Host or route changed"), "error")
 			return
 		}
 		tab.host = *fresh
@@ -873,6 +884,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 	attempt := tab.dialAttempt
 	epoch := a.unlockEpoch.Load()
 	hostCopy := tab.host
+	tmuxSession := tab.tmuxSession
 	tabID := tab.id
 	tc := tab.conn
 	sweepSignal := a.recordingSweepSignal
@@ -920,6 +932,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 			RecordingsDir:     recordingsDir,
 			InitialCols:       cols,
 			InitialRows:       rows,
+			TmuxSession:       tmuxSession,
 			JumpPool:          a.jumpPool,
 			EphemeralPassword: ephemPassCopy,
 			EphemeralTrust:    ephemTrustCopy,

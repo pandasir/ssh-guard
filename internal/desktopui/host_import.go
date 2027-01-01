@@ -20,11 +20,13 @@ import (
 )
 
 type hostImportState struct {
-	open   bool
-	busy   bool
-	err    string
-	rows   []hostImportRow
-	cancel context.CancelFunc
+	open         bool
+	busy         bool
+	client       string
+	skippedFiles int
+	err          string
+	rows         []hostImportRow
+	cancel       context.CancelFunc
 }
 
 type hostImportRow struct {
@@ -91,13 +93,18 @@ func (a *App) openHostImport() {
 				state.err = err.Error()
 				return
 			}
-			for _, p := range profiles {
-				state.rows = append(state.rows, hostImportRow{
-					profile: p, selected: !p.Invalid && p.Conflict == "", identity: noImportedIdentity,
-				})
-			}
+			state.setProfiles(profiles)
 		})
 	}()
+}
+
+func (s *hostImportState) setProfiles(profiles []sshconfig.Profile) {
+	s.rows = make([]hostImportRow, 0, len(profiles))
+	for _, profile := range profiles {
+		s.rows = append(s.rows, hostImportRow{
+			profile: profile, selected: !profile.Invalid && profile.Conflict == "", identity: noImportedIdentity,
+		})
+	}
 }
 
 func (a *App) previewHostImport(filename string) ([]sshconfig.Profile, error) {
@@ -107,6 +114,14 @@ func (a *App) previewHostImport(filename string) ([]sshconfig.Profile, error) {
 	}
 	defer config.Close()
 	home, _ := os.UserHomeDir()
+	hosts, err := a.store.ListHosts()
+	if err != nil {
+		return nil, err
+	}
+	return sshconfig.Preview(config, sshconfig.PreviewOptions{HomeDir: home, Username: importUsername(), Hosts: hosts})
+}
+
+func importUsername() string {
 	username := ""
 	if account, err := user.Current(); err == nil {
 		username = account.Username
@@ -114,11 +129,7 @@ func (a *App) previewHostImport(filename string) ([]sshconfig.Profile, error) {
 			username = name
 		}
 	}
-	hosts, err := a.store.ListHosts()
-	if err != nil {
-		return nil, err
-	}
-	return sshconfig.Preview(config, sshconfig.PreviewOptions{HomeDir: home, Username: username, Hosts: hosts})
+	return username
 }
 
 func openImportRegular(filename string) (*os.File, error) {
@@ -164,7 +175,12 @@ func (a *App) commitHostImport(state *hostImportState) {
 				Name: p.Name, Address: p.Address, Port: p.Port, Username: p.Username,
 				AuthType: store.AuthPending, GuardEnabled: true, RoutePending: p.RoutePending,
 			}
-			item := store.ImportHost{Host: h}
+			item := store.ImportHost{Host: h, GroupPath: p.GroupPath}
+			if state.client != "" {
+				// Third-party files provide connection metadata only.
+				selected = append(selected, hostImportSelection{item: item})
+				continue
+			}
 			for _, j := range p.Jumps {
 				item.Jumps = append(item.Jumps, store.ImportJump{
 					Alias: j.Alias, HostID: j.HostID, Address: j.Address, Port: j.Port, Username: j.Username,
@@ -206,10 +222,10 @@ func (a *App) commitHostImport(state *hostImportState) {
 			}
 			a.closeHostImport()
 			if err := a.loadHosts(); err != nil {
-				a.pushToast("加载主机失败", err.Error(), "error")
+				a.pushToast(a.tr("加载主机失败", "Failed to Load Hosts"), err.Error(), "error")
 				return
 			}
-			a.pushToast("OpenSSH 配置已导入", fmt.Sprintf("已导入 %d 台主机", len(selected)), "info")
+			a.pushToast(a.trf("已导入 %d 台主机", "Imported %d hosts", len(selected)), "", "info")
 		})
 	}()
 }
@@ -284,12 +300,21 @@ func (a *App) renderHostImport(c *ui.Context) {
 	m := ui.DialogBase(c, &state.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(c, backdrop, panel, 620)
 		panel.MaxHeight(680)
-		modalHeader(c, "导入 OpenSSH 配置", a.closeHostImport)
+		title := a.tr("导入 OpenSSH 配置", "Import OpenSSH Config")
+		if state.client != "" {
+			title = a.tr("从其他客户端导入", "Import from Other Clients")
+		}
+		modalHeader(c, title, a.closeHostImport)
+		if state.client != "" && !state.busy {
+			a.renderClientPicker(c, state)
+		}
 		switch {
 		case state.busy:
-			ui.Text(c, "正在处理配置…").TextColor(palette.TextMuted)
+			ui.Text(c, a.tr("正在处理配置…", "Processing configuration...")).TextColor(palette.TextMuted)
 		case state.err != "":
 			errorBanner(c, state.err)
+		case state.skippedFiles > 0:
+			ui.Text(c, a.trf("跳过 %d 个无法解析的文件", "Skipped %d unreadable files", state.skippedFiles)).TextColor(palette.Warn)
 		}
 		ready := false
 		if !state.busy && len(state.rows) > 0 {
@@ -306,10 +331,10 @@ func (a *App) renderHostImport(c *ui.Context) {
 				}
 			}
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(6, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
-				ui.Text(c, fmt.Sprintf("可导入 %d 台 · 跳过 %d 台 · 已选 %d 台", importable, skipped, selectedCount)).
+				ui.Text(c, a.trf("可导入 %d 台 · 跳过 %d 台 · 已选 %d 台", "%d available · %d skipped · %d selected", importable, skipped, selectedCount)).
 					FontSize(12).TextColor(palette.TextMuted)
 				ui.Row(c).Gap(6).Children(func() {
-					if applyDisabledButton(subtleButton(c, "全选可导入", 3, 8), importable == 0 || selectedCount == importable).Clicked() {
+					if applyDisabledButton(subtleButton(c, a.tr("全选可导入", "Select All"), 3, 8), importable == 0 || selectedCount == importable).Clicked() {
 						for i := range state.rows {
 							p := state.rows[i].profile
 							if !p.Invalid && p.Conflict == "" {
@@ -317,7 +342,7 @@ func (a *App) renderHostImport(c *ui.Context) {
 							}
 						}
 					}
-					if applyDisabledButton(subtleButton(c, "全不选", 3, 8), selectedCount == 0).Clicked() {
+					if applyDisabledButton(subtleButton(c, a.tr("全不选", "Clear"), 3, 8), selectedCount == 0).Clicked() {
 						for i := range state.rows {
 							state.rows[i].selected = false
 							state.rows[i].phrase = ""
@@ -326,21 +351,21 @@ func (a *App) renderHostImport(c *ui.Context) {
 					}
 				})
 			})
-			ui.Scroll(c.Key("ssh-import-list")).MaxHeight(440).Gap(10).Children(func() {
+			ui.Scroll(c.Key("ssh-import-list")).MaxHeight(390).Shrink(1).Gap(10).Children(func() {
 				for i := range state.rows {
 					row := &state.rows[i]
-					renderHostImportRow(c.Key(i), row)
+					a.renderHostImportRow(c.Key(i), row)
 					ready = ready || row.selected
 				}
 			})
-		} else if !state.busy && state.err == "" {
-			ui.Text(c, "所选文件没有可导入的具体 Host 别名。").TextColor(palette.TextMuted)
+		} else if !state.busy && state.err == "" && (state.client == "" || state.rows != nil) {
+			ui.Text(c, a.tr("没有找到可导入的 SSH 主机。", "No SSH hosts found.")).TextColor(palette.TextMuted)
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if subtleButton(c, "取消", 6, 12).Clicked() {
+			if subtleButton(c, a.tr("取消", "Cancel"), 6, 12).Clicked() {
 				a.closeHostImport()
 			}
-			if applyDisabledButton(glowPrimaryButton(c, "导入所选主机", 6, 14), !ready || state.busy).Clicked() {
+			if applyDisabledButton(glowPrimaryButton(c, a.tr("导入所选主机", "Import Selected"), 6, 14), !ready || state.busy).Clicked() {
 				a.commitHostImport(state)
 			}
 		})
@@ -350,18 +375,28 @@ func (a *App) renderHostImport(c *ui.Context) {
 	}
 }
 
-func renderHostImportRow(c *ui.Context, row *hostImportRow) {
+func (a *App) renderHostImportRow(c *ui.Context, row *hostImportRow) {
 	p := row.profile
 	palette := colors(c)
 	ui.Column(c).Gap(4).Padding(9).Background(palette.InputBg).Children(func() {
 		v := store.Host{Address: p.Address, Port: p.Port, Username: p.Username}
-		if ui.Checkbox(c.Key("selected"), &row.selected, p.Name+"  ·  "+formatHostEndpoint(v)).
+		name := p.Name
+		if p.GroupPath != "" && !strings.HasPrefix(name, p.GroupPath+"/") {
+			name = p.GroupPath + "/" + name
+		}
+		if ui.Checkbox(c.Key("selected"), &row.selected, name+"  ·  "+formatHostEndpoint(v)).
 			Disabled(p.Invalid || p.Conflict != "").Changed() {
 			row.phrase = ""
 			row.phraseGen++
 		}
 		if p.Conflict != "" {
-			ui.Text(c, "已跳过：与 "+p.Conflict+" 冲突。").TextColor(palette.Warn)
+			ui.Text(c, a.trf("与 %s 重复，已跳过。", "Duplicate of %s, skipped.", p.Conflict)).TextColor(palette.Warn)
+		}
+		if p.Invalid && len(p.Issues) == 0 {
+			ui.Text(c, a.tr("连接信息无效，已跳过。", "Invalid connection details, skipped.")).TextColor(palette.Warn)
+		}
+		if p.RoutePending && len(p.Issues) == 0 {
+			ui.Text(c, a.tr("路由待配置", "Route pending")).TextColor(palette.Warn)
 		}
 		for _, issue := range p.Issues {
 			ui.Text(c, issue).FontSize(11).TextColor(palette.Warn)

@@ -325,7 +325,7 @@ func (a *App) saveJumpAssetEditor(e *jumpAssetEditor, connect bool) {
 	a.jumpEditor = nil
 	if adding {
 		a.resetInventoryFilters()
-		delete(a.collapsedGroups, e.tree.host.GroupID)
+		a.revealHostGroup(e.tree.host.GroupID)
 		e.tree.expanded = true
 		delete(e.tree.collapsed, row.asset.Group)
 		a.sidebar.selectedHost = 0

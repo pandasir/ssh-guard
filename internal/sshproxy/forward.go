@@ -114,6 +114,18 @@ func (s *LiveSession) ActiveForward(ruleID int64) (string, bool) {
 	return "", true
 }
 
+// ForwardDone signals listener failure or cancellation independently of the SSH transport.
+func (s *LiveSession) ForwardDone(ruleID int64) <-chan struct{} {
+	s.forwardMu.Lock()
+	defer s.forwardMu.Unlock()
+	if f := s.forwards[ruleID]; f != nil {
+		return f.ctx.Done()
+	}
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
 func (s *LiveSession) ActiveForwardCount() int {
 	if s == nil {
 		return 0

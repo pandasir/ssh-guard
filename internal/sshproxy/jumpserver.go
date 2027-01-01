@@ -133,7 +133,7 @@ func ListJumpServerAssets(ctx context.Context, cfg BridgeConfig) ([]JumpServerAs
 	// A wide, read-only inventory channel avoids wrapping ordinary columns;
 	// it has no use for a forwarded agent, even if the raw terminal enables it.
 	host.ForwardAgent = false
-	shell, err := openPTYShell(ctx, clients[len(clients)-1], host, jumpMenuColumns, jumpMenuRows)
+	shell, err := openPTYShell(ctx, clients[len(clients)-1], host, jumpMenuColumns, jumpMenuRows, "")
 	if err != nil {
 		return nil, err
 	}

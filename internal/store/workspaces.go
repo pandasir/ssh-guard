@@ -33,6 +33,7 @@ type WorkspacePane struct {
 	Port     int            `json:",omitempty"`
 	Dir      string         `json:",omitempty"`
 	Files    string         `json:",omitempty"`
+	Tmux     string         `json:",omitempty"`
 }
 
 var ErrWorkspaceChanged = errors.New("工作区已变更，请重新打开工作区列表")

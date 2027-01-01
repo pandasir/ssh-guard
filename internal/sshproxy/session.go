@@ -101,6 +101,7 @@ type BridgeConfig struct {
 	RecordingsDir string
 	InitialCols   int
 	InitialRows   int
+	TmuxSession   string // Optional persistent session on the SSH target.
 
 	// Optional callbacks consumed by native UI adapters.
 	OnStatus            func(msg string)
@@ -179,6 +180,7 @@ type LiveSession struct {
 	onCommandDone      func(CommandCompletion)
 	cmdTracker         oscCommandTracker
 	monitorBusy        atomic.Bool
+	execBusy           atomic.Bool
 
 	done             chan struct{}
 	closeOnce        sync.Once
@@ -234,6 +236,9 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	}
 
 	isPTYJump := cfg.Host.RouteMode == store.RoutePTYJump
+	if cfg.TmuxSession != "" && (isPTYJump || !ValidTmuxName(cfg.TmuxSession)) {
+		return nil, errors.New("无效的 tmux 会话名称或连接类型")
+	}
 	var ptyCfg PTYJumpConfig
 	if isPTYJump {
 		var err error
@@ -265,7 +270,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 	if ptyCfg.Template == PTYTemplateJumpServerAsset {
 		ptyCols, ptyRows = jumpMenuColumns, jumpMenuRows
 	}
-	shell, err := openPTYShell(ctx, client, cfg.Host, ptyCols, ptyRows)
+	shell, err := openPTYShell(ctx, client, cfg.Host, ptyCols, ptyRows, cfg.TmuxSession)
 	if err != nil {
 		releaseRoute()
 		return nil, err
@@ -376,8 +381,11 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 					observe := ls.guardActive.Load()
 					ls.feedPTYTappedOutput(slice)
 					if observe {
-						// Track alternate-screen switches (vim/less/top) for the guard.
-						ls.guard.ObserveOutput(slice)
+						// tmux owns the outer alternate screen for its entire lifetime,
+						// including ordinary shell prompts. Keep command checks active there.
+						if cfg.TmuxSession == "" {
+							ls.guard.ObserveOutput(slice)
+						}
 						osc.feed(slice, ls.observeTerminalOSC)
 						if ls.history != nil {
 							ls.guard.mu.Lock()
@@ -483,7 +491,7 @@ type ptyShell struct {
 	cleanupAgent func()
 }
 
-func openPTYShell(parent context.Context, client *ssh.Client, host *store.Host, cols, rows int) (*ptyShell, error) {
+func openPTYShell(parent context.Context, client *ssh.Client, host *store.Host, cols, rows int, tmuxName string) (*ptyShell, error) {
 	ctx, cancel := context.WithTimeout(parent, sshDialTimeout)
 	defer cancel()
 	shell := &ptyShell{}
@@ -491,7 +499,7 @@ func openPTYShell(parent context.Context, client *ssh.Client, host *store.Host, 
 	// outlive the caller, so only transfer ownership to a waiting receiver.
 	ready := make(chan error)
 	go func() {
-		err := shell.start(ctx, client, host, cols, rows)
+		err := shell.start(ctx, client, host, cols, rows, tmuxName)
 		select {
 		case ready <- err:
 		case <-ctx.Done():
@@ -523,7 +531,7 @@ func (s *ptyShell) close() {
 	}
 }
 
-func (s *ptyShell) start(ctx context.Context, client *ssh.Client, host *store.Host, cols, rows int) error {
+func (s *ptyShell) start(ctx context.Context, client *ssh.Client, host *store.Host, cols, rows int, tmuxName string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -568,6 +576,10 @@ func (s *ptyShell) start(ctx context.Context, client *ssh.Client, host *store.Ho
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if tmuxName != "" {
+		// Use an SSH exec request on a fresh PTY, never type into a running shell.
+		return session.Start("tmux new-session -A -s '" + tmuxName + "'")
 	}
 	if err := session.Shell(); err != nil {
 		return fmt.Errorf("启动远程 Shell 失败: %w", err)

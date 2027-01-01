@@ -149,6 +149,12 @@ func (a *App) collectPaletteItems() []paletteItem {
 
 	// 3. Actions
 	actionCat := a.tr("操作", "Action")
+	if canManageTmux(active) {
+		items = append(items, paletteItem{
+			id: "action:tmux", category: actionCat, title: a.tr("tmux 会话", "tmux Sessions"),
+			keywords: "tmux attach detach 恢复 分离 接入", run: a.openTmuxDialog,
+		})
+	}
 	items = append(items,
 		paletteItem{
 			id:       "action:new_local",
@@ -180,6 +186,18 @@ func (a *App) collectPaletteItems() []paletteItem {
 			shortcut: a.paletteShortcut("⌘N", "Ctrl+Shift+N"),
 			keywords: "new add host ssh 新建 添加 主机",
 			run:      a.openAddHostModal,
+		},
+		paletteItem{
+			id: "action:import_clients", category: actionCat, title: a.tr("从其他客户端导入", "Import from Other Clients"),
+			keywords: "xshell finalshell securecrt putty mobaxterm tabby windterm 导入", run: a.openClientImport,
+		},
+		paletteItem{
+			id: "action:background_tunnels", category: actionCat, title: a.tr("后台隧道", "Background Tunnels"),
+			keywords: "tunnel port forward socks 后台 转发 隧道", run: a.openTunnelManager,
+		},
+		paletteItem{
+			id: "action:run_script", category: actionCat, title: a.tr("批量执行", "Run on Hosts"),
+			keywords: "script snippets batch 批量 执行 脚本 片段", run: a.openScriptPanel,
 		},
 	)
 	if len(a.connectableBastions()) > 0 {

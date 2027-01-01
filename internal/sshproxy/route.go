@@ -16,6 +16,10 @@ import (
 
 type transportDialer func(context.Context, string) (net.Conn, error)
 
+// ErrAuthenticationSetup marks a local credential problem. Retrying the
+// network connection cannot fix a missing or invalid authentication method.
+var ErrAuthenticationSetup = errors.New("准备认证失败")
+
 func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
@@ -118,7 +122,7 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 		return nil, crypto.ErrVaultLocked
 	}
 	if host.AuthType == store.AuthPending {
-		return nil, fmt.Errorf("%s (%s)：请在主机设置中配置认证方式", endpoint.Name, endpoint)
+		return nil, fmt.Errorf("%s (%s)：%w：请在主机设置中配置认证方式", endpoint.Name, endpoint, ErrAuthenticationSetup)
 	}
 	timeout := sshDialTimeout
 	if host.AuthType == store.AuthAgent || (cfg.OnChallenge != nil && (host.KeyboardInteractive || host.AuthType == store.AuthInteractive)) {
@@ -139,7 +143,7 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 		methods, cleanup, err = buildAuthMethodsWithEphemeral(handshakeCtx, cfg.Store, cfg.Vault, &host, cfg.OnChallenge, cfg.EphemeralPassword)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s (%s)：准备认证失败：%w", endpoint.Name, endpoint, err)
+		return nil, fmt.Errorf("%s (%s)：%w：%w", endpoint.Name, endpoint, ErrAuthenticationSetup, err)
 	}
 	defer cleanup()
 	sshConfig := &ssh.ClientConfig{

@@ -183,6 +183,24 @@ func TestSFTPPreviewLimitsAndAudit(t *testing.T) {
 	if !live.IsPTYJump() || other.remoteFiles.preview != nil {
 		t.Fatal("interactive jump exposed bastion file")
 	}
+	// Saved PTY profiles may use the original bastion operations, but cannot
+	// present destructive target actions for a shell reached inside that PTY.
+	files := other.remoteFiles
+	entry := fakeFileInfo{name: "valid.txt", mode: 0o600}
+	app.rememberRemoteEntry(files, entry, true)
+	app.openFileAction(files, actionNewFile, files.list.Path, nil)
+	app.openFileAction(files, actionCompress, files.list.Path, entry)
+	app.openRemoteMutation(files, fakeFileInfo{name: "tree", mode: fs.ModeDir | 0o700}, false)
+	app.selectTwinPeer(other, files, nil)
+	if files.clipboard != nil || files.mutation != nil || files.twin != nil {
+		t.Fatal("PTY route exposed target-only operations")
+	}
+	app.openRemoteMutation(files, entry, false)
+	view := ui.NewTester(func(c *ui.Context) { app.renderRemoteMutation(c, other, files) }, 720, 520)
+	view.Frame()
+	if !view.HasText("跳板机 127.0.0.1:22:" + filepath.Join(files.list.Path, entry.Name())) {
+		t.Fatalf("confirmation did not identify the actual bastion: %v", view.Texts())
+	}
 }
 
 func TestSFTPPreviewDropsQueuedContent(t *testing.T) {

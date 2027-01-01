@@ -68,6 +68,8 @@ func (a *App) submitUnlock() {
 	a.sftpNotices = nil
 	if err := a.loadHosts(); err != nil {
 		a.pushToast(a.tr("加载主机列表失败", "Failed to load hosts"), err.Error(), "error")
+	} else {
+		a.startConfiguredTunnels()
 	}
 	if err := a.loadWorkspaces(); err != nil {
 		a.pushToast(a.tr("加载工作区失败", "Failed to load workspaces"), err.Error(), "error")

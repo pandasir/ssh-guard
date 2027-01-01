@@ -15,6 +15,26 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestBatchOutcomeRequiresAttention(t *testing.T) {
+	app, _, panel := transferPanelFixture()
+	for _, test := range []struct {
+		state          sshproxy.BatchItemState
+		level, message string
+	}{
+		{sshproxy.BatchComplete, "success", "完成"},
+		{sshproxy.BatchFailed, "error", "失败"},
+		{sshproxy.BatchCanceled, "warning", "取消"},
+		{sshproxy.BatchSkipped, "warning", "查看"},
+		{sshproxy.BatchUnknown, "warning", "核对目标"},
+	} {
+		app.showBatchOutcome(panel, []sshproxy.SFTPBatchResult{{State: sshproxy.BatchComplete}, {State: test.state}})
+		toast := app.pendingToasts[len(app.pendingToasts)-1]
+		if toast.Type != test.level || !strings.Contains(toast.Title, test.message) {
+			t.Fatalf("state %v generated %q (%s)", test.state, toast.Title, toast.Type)
+		}
+	}
+}
+
 func TestBatchPreflightEscapeAndClose(t *testing.T) {
 	app, tab, panel := transferPanelFixture()
 	b := &sftpBatchDialog{open: true, upload: true, dir: panel.list.Path}

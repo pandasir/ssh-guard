@@ -11,6 +11,7 @@ import (
 // A preflight and the resulting transfer each have their own identity. A
 // late answer must never cancel the operation that replaced the original.
 type sftpTransferTask struct {
+	operation        string
 	checking         bool
 	cancel           context.CancelFunc
 	cancelled        bool
@@ -156,6 +157,9 @@ func (a *App) renderDrawerCloseActions(c *ui.Context, tab *SessionTab, panel *re
 	if task.checking {
 		title = a.tr("取消检查并关闭文件栏？", "Cancel check and close files?")
 		keep = a.tr("继续检查", "Continue Check")
+	} else if task.operation != "" {
+		title = a.trf("取消“%s”并关闭文件栏？", "Cancel “%s” and close files?", task.operation)
+		keep = a.tr("继续操作", "Continue")
 	}
 	ui.Text(c, title).FontSize(15).Bold().TextColor(colors(c).TextPrimary)
 	ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {

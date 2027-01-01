@@ -609,6 +609,19 @@ func (w *CredentialWriter) UpdateHost(h *Host) error {
 		return err
 	}
 	defer tx.Rollback()
+	previous, err := readHost(tx, h.ID)
+	if err != nil {
+		return err
+	}
+	if !previous.SameSSHRoute(*h) {
+		// A background listener was authorized on a specific route. Changing
+		// any hop invalidates that choice for dependent hosts as well.
+		if _, err := tx.Exec(`WITH RECURSIVE affected(id) AS (
+			SELECT ? UNION SELECT j.host_id FROM host_jumps j JOIN affected a ON j.jump_id = a.id
+		) UPDATE forward_rules SET auto_start=0 WHERE host_id IN (SELECT id FROM affected)`, h.ID); err != nil {
+			return err
+		}
+	}
 	result, err := tx.Exec(`
 		UPDATE hosts
 		SET name = ?, address = ?, port = ?, username = ?, auth_type = ?,

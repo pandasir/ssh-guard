@@ -120,7 +120,7 @@ func (s *LiveSession) SaveRemoteText(ctx context.Context, revision *RemoteTextRe
 			if err := verify(access.client); err != nil {
 				return err
 			}
-			return access.publishRemoteFile(ctx, remote, true, verify, bytes.NewReader(owned), int64(len(owned)), progress)
+			return access.publishRemoteFile(ctx, remote, true, verify, bytes.NewReader(owned), int64(len(owned)), progress, revision.info.Mode().Perm())
 		}, func() { clear(owned) })
 	})
 }

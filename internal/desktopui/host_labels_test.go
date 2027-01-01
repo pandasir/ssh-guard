@@ -57,12 +57,19 @@ func TestHostOrganizationAndCombinedFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pane := &SessionTab{id: 1, kind: tabKindSSH, host: *saved}
+	previous := &SessionTab{id: 2, kind: tabKindSSH, host: *saved}
+	previous.host.Address = "previous.example"
+	app.tabs = []*SessionTab{pane, previous}
 	app.openEditHostModal(*saved)
 	app.hostModal.groupID = group.ID
 	app.hostModal.tagIDs = []int64{ops.ID, web.ID}
 	app.saveHostForm()
 	if app.hostOpen {
 		t.Fatal(app.hostModal.errMsg)
+	}
+	if pane.host.GroupID != group.ID || !slices.Equal(pane.host.TagIDs, []int64{ops.ID, web.ID}) || previous.host.GroupID != 0 || len(previous.host.TagIDs) != 0 {
+		t.Fatal("editing a host did not refresh only panes with the same endpoint")
 	}
 
 	app.groupFilter = group.ID
@@ -92,6 +99,9 @@ func TestHostOrganizationAndCombinedFilters(t *testing.T) {
 	}
 	if result.GroupID != 0 || !slices.Equal(result.TagIDs, []int64{ops.ID}) || result.EncSecretData != host.EncSecretData {
 		t.Fatalf("deleting labels changed the host or its credentials: %+v", result)
+	}
+	if pane.host.GroupID != result.GroupID || !slices.Equal(pane.host.TagIDs, result.TagIDs) {
+		t.Fatal("open pane still references a deleted group or tag")
 	}
 	if app.groupFilter != 0 || app.tagFilter != 0 {
 		t.Fatal("filter still refers to a deleted label")

@@ -18,6 +18,7 @@ const (
 
 var (
 	iconFilePreviewSVG = workspaceIcon(`<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M14 4v16M17 8h1.5m-1.5 4h1.5"/>`)
+	iconFileTwinSVG    = workspaceIcon(`<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 4v16M5 8h4M15 8h4"/>`)
 	iconFileBatchSVG   = workspaceIcon(`<path d="m3 7 2 2 4-5m-6 12 2 2 4-5m3-6h9m-9 9h9"/>`)
 )
 
@@ -29,6 +30,9 @@ func (a *App) toggleFileWorkspace() {
 	a.touchActivity()
 	a.fileFocus = false
 	a.fileWorkspace = !a.fileWorkspace
+	if !a.fileWorkspace {
+		tab.remoteFiles.closeTwin()
+	}
 	a.dismissSidebarOverlay()
 	// The stacked drawer has less room for rows than the full-width list.
 	tab.remoteFiles.revealSelected = tab.remoteFiles.selectedName != ""
@@ -54,6 +58,10 @@ func (a *App) renderFileWorkspace(c *ui.Context, active *SessionTab) {
 }
 
 func (a *App) renderFileWorkspaceList(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse, focus bool) {
+	if panel.twinVisible() {
+		a.renderTwinBrowser(c, tab, panel, canBrowse, focus)
+		return
+	}
 	palette := colors(c)
 	column := func(field sftpSortField, title string, width float32) {
 		label := a.trf("按%s排序", "Sort by %s", title)
@@ -113,6 +121,18 @@ func renderFileMetadata(c *ui.Context, entry fs.FileInfo) {
 }
 
 func (a *App) renderFilePreviewButton(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
+	canOpen := canBrowse && panel.list.Path != "" && !panel.live.IsPTYJump()
+	if iconToolButton(c.Key("toggle-twin"), iconFileTwinSVG, a.tr("双栏文件管理", "Dual Pane"), panel.twinVisible(), !canOpen).Clicked() && canOpen {
+		a.touchActivity()
+		if panel.twinVisible() {
+			panel.closeTwin()
+		} else {
+			panel.closePreview()
+			if panel.twin == nil {
+				a.selectTwinPeer(tab, panel, nil)
+			}
+		}
+	}
 	var selected fs.FileInfo
 	if canBrowse && !panel.batchMode && !panel.live.IsPTYJump() && panel.selectedName != "" {
 		for _, entry := range panel.visibleEntries() {

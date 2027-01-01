@@ -68,6 +68,7 @@ func snapshotPane(node *terminalPaneLayout, active *SessionTab) *store.Workspace
 		return saved
 	}
 	saved.HostID = pane.host.ID
+	saved.Tmux = pane.tmuxSession
 	if pane.ephemeral {
 		saved.HostID = pane.savedAsID
 	}
@@ -165,6 +166,7 @@ func (a *App) buildWorkspacePane(saved *store.WorkspacePane, group *terminalWork
 		pane, err = a.newSSHPane(*host)
 		if err == nil {
 			pane.restoreFiles, pane.restoreDir = saved.Files, saved.Dir
+			pane.tmuxSession = saved.Tmux
 		}
 	}
 	if err != nil {

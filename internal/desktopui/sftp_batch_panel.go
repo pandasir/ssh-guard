@@ -2,9 +2,7 @@ package desktopui
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"sort"
 	"sync/atomic"
 
 	"ssh-guard/internal/sshproxy"
@@ -16,6 +14,8 @@ import (
 type sftpBatchDialog struct {
 	open       bool
 	upload     bool
+	route      string
+	remoteCopy *remoteCopySelection
 	picking    bool
 	running    bool
 	pause      atomic.Pointer[chan struct{}]
@@ -36,6 +36,43 @@ type sftpBatchDialog struct {
 	bytes     int64
 }
 
+type remoteCopySelection struct {
+	source, destination       *sshproxy.LiveSession
+	sourceDir, destinationDir string
+	names                     []string
+}
+
+func (a *App) copySession(live *sshproxy.LiveSession) *SessionTab {
+	if live == nil || live.IsPTYJump() || live.TransfersClosed() {
+		return nil
+	}
+	for _, candidate := range a.tabs {
+		if !candidate.closing && candidate.status == "connected" && candidate.conn != nil && candidate.conn.liveSession() == live {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func (a *App) startRemoteCopy(tab *SessionTab, panel *remoteFilePanel, source *sshproxy.LiveSession, sourceDir string, names []string, destination *sshproxy.LiveSession, destinationDir string) {
+	if !a.remotePanelConnected(tab, panel) || a.activeSessionTab() != tab || panel.busy || panel.picking || len(names) == 0 ||
+		(panel.live != source && panel.live != destination) || panel.batch != nil && panel.batch.open {
+		return
+	}
+	from, to := a.copySession(source), a.copySession(destination)
+	if from == nil || to == nil {
+		panel.status, panel.failed = a.tr("原会话已断开，请重新选择", "Session disconnected. Select the files again."), true
+		return
+	}
+	b := &sftpBatchDialog{
+		open: true, upload: destination == panel.live, dir: panel.list.Path, gen: panel.listGen, approved: make(map[string]bool),
+		route:      a.paneLabel(from) + " · " + sourceDir + " → " + a.paneLabel(to) + " · " + destinationDir,
+		remoteCopy: &remoteCopySelection{source, destination, sourceDir, destinationDir, slices.Clone(names)},
+	}
+	panel.batch = b
+	a.planSFTPBatch(tab, panel, b, sshproxy.SFTPBatchSelection{})
+}
+
 func (a *App) batchSelectionCurrent(tab *SessionTab, panel *remoteFilePanel, b *sftpBatchDialog) bool {
 	return a.remotePanelConnected(tab, panel) && a.activeSessionTab() == tab &&
 		panel.batch == b && panel.list.Path == b.dir && panel.listGen == b.gen
@@ -52,11 +89,11 @@ func (a *App) openSFTPBatch(tab *SessionTab, panel *remoteFilePanel, upload bool
 	}
 	panel.batch = b
 	if !upload {
-		names := make([]string, 0, len(panel.batchSelected))
-		for name := range panel.batchSelected {
-			names = append(names, name)
+		names := panel.transferNames("")
+		if len(names) == 0 {
+			panel.batch = nil
+			return
 		}
-		sort.Strings(names)
 		a.pickBatchPaths(tab, panel, b, true, names)
 	}
 }
@@ -73,6 +110,9 @@ func (a *App) pickBatchPaths(tab *SessionTab, panel *remoteFilePanel, b *sftpBat
 	}
 	if !b.upload {
 		title = "选择批量下载的目标文件夹"
+	}
+	if panel.live.IsPTYJump() {
+		title += " · " + a.sftpHostLabel(tab, panel)
 	}
 	go func() {
 		found, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -122,7 +162,13 @@ func (a *App) planSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatc
 	epoch := a.unlockEpoch.Load()
 	b.err = ""
 	go func() {
-		plan, err := panel.live.PlanSFTPBatch(ctx, selection)
+		var plan *sshproxy.SFTPBatchPlan
+		var err error
+		if remote := b.remoteCopy; remote != nil {
+			plan, err = remote.source.PlanRemoteCopy(ctx, remote.sourceDir, remote.names, remote.destination, remote.destinationDir)
+		} else {
+			plan, err = panel.live.PlanSFTPBatch(ctx, selection)
+		}
 		cancel()
 		a.runUIEpoch(epoch, func() {
 			a.finishTransferCheck(tab, panel, task, func() {
@@ -154,6 +200,16 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 	if !a.batchSelectionCurrent(tab, panel, b) || panel.busy || b.plan == nil {
 		return
 	}
+	runner := panel.live
+	var peerDone <-chan struct{}
+	if remote := b.remoteCopy; remote != nil {
+		if a.copySession(remote.source) == nil || a.copySession(remote.destination) == nil {
+			b.err = a.tr("原会话已断开，请重新选择", "Session disconnected. Select the files again.")
+			return
+		}
+		runner = remote.source
+		peerDone = remote.destination.Done()
+	}
 	a.touchActivity()
 	ctx, cancel := context.WithCancel(context.Background())
 	task := panel.beginTransferTask(cancel, false)
@@ -161,14 +217,15 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 	b.running, b.open = true, false
 	go func() {
 		defer cancel()
-		result, err := panel.live.RunSFTPBatch(ctx, b.plan, b.approved, func(processed, _ int, item sshproxy.SFTPBatchItem, copied, total int64) {
+		result, err := runner.RunSFTPBatch(ctx, b.plan, b.approved, func(processed, _ int, item sshproxy.SFTPBatchItem, copied, total int64) {
 			// A batch keeps its pinned directory roots, overwrite selections
 			// and audit IDs while the worker waits between progress updates.
 			if wait := b.pause.Load(); wait != nil {
 				select {
 				case <-*wait:
 				case <-ctx.Done():
-				case <-panel.live.Done():
+				case <-runner.Done():
+				case <-peerDone:
 				}
 			}
 			a.runUI(func() {
@@ -199,16 +256,20 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 			b.listState = ui.ListState{}
 			if err != nil {
 				panel.status, panel.failed = err.Error(), true
-				a.pushToast("SFTP 批量传输失败", err.Error(), "error")
+				a.pushToast(a.tr("SFTP 批量传输失败", "SFTP Batch Transfer Failed"), err.Error(), "error")
 				return
 			}
-			summary := batchResultSummary(result)
-			panel.status = summary
-			toastLevel := "success"
-			if slices.ContainsFunc(result, func(r sshproxy.SFTPBatchResult) bool { return r.State == sshproxy.BatchFailed }) {
-				toastLevel = "error"
+			a.showBatchOutcome(panel, result)
+			if !b.upload && panel.twinVisible() && !task.closeAfterCancel {
+				a.loadTwinDirectory(tab, panel, panel.twin.left.list.Path)
 			}
-			a.pushToast("SFTP 批量传输完成", summary, toastLevel)
+			if remote := b.remoteCopy; remote != nil && remote.destination != panel.live && !panel.twinVisible() {
+				if peer := a.copySession(remote.destination); peer != nil {
+					if other := peer.remoteFiles; other != nil && other.live == remote.destination && other.list.Path == remote.destinationDir && !other.busy && !other.blocksWorkspace() {
+						a.loadRemoteFiles(peer, other, remote.destinationDir)
+					}
+				}
+			}
 			if b.upload && !task.closeAfterCancel && a.remotePanelConnected(tab, panel) && panel.list.Path == b.dir {
 				panel.refreshQueued = true
 			}
@@ -216,14 +277,45 @@ func (a *App) runSFTPBatch(tab *SessionTab, panel *remoteFilePanel, b *sftpBatch
 	}()
 }
 
-func batchResultSummary(entries []sshproxy.SFTPBatchResult) string {
+func (a *App) showBatchOutcome(panel *remoteFilePanel, results []sshproxy.SFTPBatchResult) {
+	var failed, unknown, cancelled, review bool
+	for _, item := range results {
+		switch item.State {
+		case sshproxy.BatchUnknown:
+			unknown = true
+		case sshproxy.BatchFailed:
+			failed = true
+		case sshproxy.BatchCanceled:
+			cancelled = true
+		case sshproxy.BatchSkipped:
+			review = true
+		case sshproxy.BatchComplete:
+			review = review || item.Detail != ""
+		}
+	}
+	title, level := a.tr("SFTP 批量传输完成", "SFTP Batch Transfer Complete"), "success"
+	switch {
+	case unknown:
+		title, level = a.tr("部分结果未知，请核对目标文件", "Some results are unknown. Check the destination files."), "warning"
+	case failed:
+		title, level = a.tr("SFTP 批量传输有失败项", "Some SFTP transfers failed"), "error"
+	case cancelled:
+		title, level = a.tr("SFTP 批量传输已取消", "SFTP batch transfer cancelled"), "warning"
+	case review:
+		title, level = a.tr("请查看批次结果", "Review batch results"), "warning"
+	}
+	panel.status, panel.failed = a.batchResultSummary(results), unknown || failed
+	a.pushToast(title, panel.status, level)
+}
+
+func (a *App) batchResultSummary(entries []sshproxy.SFTPBatchResult) string {
 	done := 0
 	for _, entry := range entries {
 		if entry.State == sshproxy.BatchComplete {
 			done++
 		}
 	}
-	return fmt.Sprintf("成功 %d 项，共 %d 项", done, len(entries))
+	return a.trf("成功 %d 项，共 %d 项", "%d of %d items copied", done, len(entries))
 }
 
 func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
@@ -240,15 +332,21 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 	}
 	ui.Row(c).Padding(5, 10).Gap(6).AlignItems(ui.Center).Background(palette.CardBg).BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider).Children(func() {
 		if panel.batchMode {
-			if applyDisabledButton(subtleButton(c, "批量上传", 4, 9), !canBrowse).Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("批量上传", "Batch Upload"), 4, 9), !canBrowse).Clicked() {
 				a.openSFTPBatch(tab, panel, true)
 			}
-			download := fmt.Sprintf("下载所选 (%d)", len(panel.batchSelected))
-			if applyDisabledButton(subtleButton(c, download, 4, 9), !canBrowse || len(panel.batchSelected) == 0).Clicked() {
+			visible := panel.visibleEntries()
+			selected := 0
+			for _, entry := range visible {
+				if panel.transferSelected(entry, "") {
+					selected++
+				}
+			}
+			download := a.trf("下载所选 (%d)", "Download (%d)", selected)
+			if applyDisabledButton(subtleButton(c, download, 4, 9), !canBrowse || selected == 0).Clicked() {
 				a.openSFTPBatch(tab, panel, false)
 			}
-			visible := panel.visibleEntries()
-			if applyDisabledButton(subtleButton(c, "全选", 4, 8), !canBrowse || len(visible) == 0).Clicked() {
+			if applyDisabledButton(subtleButton(c, a.tr("全选", "Select All"), 4, 8), !canBrowse || len(visible) == 0).Clicked() {
 				if panel.batchSelected == nil {
 					panel.batchSelected = make(map[string]bool)
 				}
@@ -259,16 +357,16 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 				}
 			}
 			if len(panel.batchSelected) > 0 {
-				if subtleButton(c, "清空", 4, 8).Clicked() {
+				if subtleButton(c, a.tr("清空", "Clear"), 4, 8).Clicked() {
 					panel.batchSelected = nil
 				}
 			}
 		}
 		if b != nil && b.results != nil {
-			if subtleButton(c, "批次结果", 4, 9).Clicked() {
+			if subtleButton(c, a.tr("批次结果", "Batch Results"), 4, 9).Clicked() {
 				b.open = true
 			}
-			if subtleButton(c, "×", 4, 7).Label("关闭批次结果").Clicked() {
+			if subtleButton(c, "×", 4, 7).Label(a.tr("关闭批次结果", "Close Batch Results")).Clicked() {
 				panel.batch = nil
 			}
 		}
@@ -291,25 +389,35 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 			a.renderDrawerCloseActions(c, tab, panel, panel.task)
 			return
 		}
-		title := "批量下载"
+		title := a.tr("批量下载", "Batch Download")
 		if b.upload {
-			title = "批量上传"
+			title = a.tr("批量上传", "Batch Upload")
 		}
-		modalHeader(c, title, func() { b.open = false })
-		ui.Text(c, b.dir).TextColor(colors(c).TextMuted)
+		if b.remoteCopy != nil {
+			title = a.tr("远程复制", "Remote Copy")
+		}
+		a.modalHeader(c, title, func() { b.open = false })
+		route := b.route
+		if route == "" {
+			route = b.dir
+		}
+		if panel.live != nil && panel.live.IsPTYJump() {
+			route = a.sftpHostLabel(tab, panel) + ":" + route
+		}
+		ui.Text(c, route).TextColor(colors(c).TextMuted).SingleLine().TruncateMiddle().Tooltip(route)
 		switch {
 		case b.results != nil:
-			renderSFTPBatchResults(c, b)
+			a.renderSFTPBatchResults(c, b)
 		case b.picking || panel.busy:
-			ui.Text(c, "正在准备批次…")
+			ui.Text(c, a.tr("正在准备批次…", "Preparing transfer…"))
 		case b.plan != nil:
 			a.renderSFTPBatchReview(c, tab, panel, b)
-		case b.upload:
+		case b.upload && b.route == "":
 			a.renderSFTPBatchUploadSelection(c, tab, panel, b)
 		}
 		errorBanner(c, b.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-			if b.plan != nil && b.upload && !panel.busy && b.results == nil {
+			if b.plan != nil && b.upload && b.route == "" && !panel.busy && b.results == nil {
 				if subtleButton(c, "返回修改", 5, 12).Clicked() {
 					b.plan = nil
 					b.inspect = nil
@@ -317,16 +425,16 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 					b.err = ""
 				}
 			}
-			if subtleButton(c, "关闭", 5, 12).Clicked() {
+			if subtleButton(c, a.tr("关闭", "Close"), 5, 12).Clicked() {
 				b.open = false
 			}
 			switch {
 			case b.results != nil || b.picking || panel.busy:
 			case b.plan != nil:
-				if applyDisabledButton(glowPrimaryButton(c, "开始传输", 5, 14), len(b.plan.Items) == 0).Clicked() {
+				if applyDisabledButton(glowPrimaryButton(c, a.tr("开始传输", "Start Transfer"), 5, 14), len(b.plan.Items) == 0).Clicked() {
 					a.runSFTPBatch(tab, panel, b)
 				}
-			case b.upload:
+			case b.upload && b.route == "":
 				if applyDisabledButton(glowPrimaryButton(c, "预览批次", 5, 14), len(b.locals) == 0).Clicked() {
 					a.planSFTPBatch(tab, panel, b, sshproxy.SFTPBatchSelection{RemoteDir: b.dir, LocalSources: slices.Clone(b.locals)})
 				}
@@ -384,9 +492,9 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 	palette := colors(c)
 	hasConflict := slices.ContainsFunc(b.plan.Items, func(item sshproxy.SFTPBatchItem) bool { return item.Conflict })
 	if len(b.inspect) > 0 {
-		ui.Text(c, fmt.Sprintf("共 %d 项，其中 %d 项需确认或告警。勾选允许覆盖的目标。", len(b.plan.Items), len(b.inspect)))
+		ui.Text(c, a.trf("共 %d 项，其中 %d 项需确认或告警。勾选允许覆盖的目标。", "%d items, %d need review. Select targets to overwrite.", len(b.plan.Items), len(b.inspect)))
 	} else {
-		ui.Text(c, fmt.Sprintf("共 %d 项待传输，无覆盖冲突。", len(b.plan.Items))).TextColor(palette.Success)
+		ui.Text(c, a.trf("共 %d 项待传输，无覆盖冲突。", "%d items ready. No conflicts.", len(b.plan.Items))).TextColor(palette.Success)
 	}
 	if b.plan.Notice != "" {
 		ui.Text(c, b.plan.Notice).TextColor(palette.Warn)
@@ -401,8 +509,8 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 			}
 		}
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "覆盖使用暂存文件的权限、所有者和 ACL。").FontSize(11.5).TextColor(palette.Warn).Shrink(1)
-			if ui.Checkbox(c.Key("batch-approve-all"), &allApproved, "全部允许覆盖").Changed() {
+			ui.Text(c, a.tr("覆盖使用暂存文件的权限、所有者和 ACL。", "Overwrites use the staged file's permissions, owner, and ACL.")).FontSize(11.5).TextColor(palette.Warn).Shrink(1)
+			if ui.Checkbox(c.Key("batch-approve-all"), &allApproved, a.tr("全部允许覆盖", "Overwrite All")).Changed() {
 				if b.approved == nil {
 					b.approved = make(map[string]bool)
 				}
@@ -436,9 +544,9 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 	} else if len(b.plan.Items) > 0 {
 		ui.List(c.Key("batch-preview-all"), &b.listState, len(b.plan.Items)).Height(220).Rows(func(row ui.ListRow) {
 			entry := b.plan.Items[row.Index]
-			kind := "文件"
+			kind := a.tr("文件", "File")
 			if entry.Directory {
-				kind = "目录"
+				kind = a.tr("目录", "Folder")
 			}
 			ui.Row(row.Context).Height(32).Gap(8).AlignItems(ui.Center).Tooltip(entry.Target).Children(func() {
 				ui.Text(row.Context, kind).FontSize(11).TextColor(palette.TextDim).SingleLine()
@@ -448,32 +556,32 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 	}
 }
 
-func batchStateLabelAndColor(c *ui.Context, state sshproxy.BatchItemState) (string, ui.Color) {
+func (a *App) batchStateLabelAndColor(c *ui.Context, state sshproxy.BatchItemState) (string, ui.Color) {
 	palette := colors(c)
 	switch state {
 	case sshproxy.BatchComplete:
-		return "成功", palette.Success
+		return a.tr("成功", "Complete"), palette.Success
 	case sshproxy.BatchFailed:
-		return "失败", palette.Danger
+		return a.tr("失败", "Failed"), palette.Danger
 	case sshproxy.BatchSkipped:
-		return "跳过", palette.Warn
+		return a.tr("跳过", "Skipped"), palette.Warn
 	case sshproxy.BatchCanceled:
-		return "已取消", palette.TextMuted
+		return a.tr("已取消", "Canceled"), palette.TextMuted
 	case sshproxy.BatchUnknown:
-		return "状态未知", palette.Warn
+		return a.tr("状态未知", "Unknown"), palette.Warn
 	default:
 		return string(state), palette.TextSecondary
 	}
 }
 
-func renderSFTPBatchResults(c *ui.Context, b *sftpBatchDialog) {
-	ui.Text(c, batchResultSummary(b.results))
+func (a *App) renderSFTPBatchResults(c *ui.Context, b *sftpBatchDialog) {
+	ui.Text(c, a.batchResultSummary(b.results))
 	if len(b.results) == 0 {
 		return
 	}
 	ui.List(c.Key("batch-results"), &b.listState, len(b.results)).Height(290).Rows(func(row ui.ListRow) {
 		result := b.results[row.Index]
-		stateLabel, stateColor := batchStateLabelAndColor(row.Context, result.State)
+		stateLabel, stateColor := a.batchStateLabelAndColor(row.Context, result.State)
 		ui.Column(row.Context).Height(47).Tooltip(result.Detail).Children(func() {
 			ui.Row(row.Context).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(row.Context, stateLabel).FontSize(12).Bold().TextColor(stateColor).SingleLine()

@@ -9,28 +9,48 @@ const (
 )
 
 type ForwardRule struct {
-	ID     int64
-	HostID int64
-	Kind   ForwardKind
-	Listen string
-	Target string
+	ID        int64
+	HostID    int64
+	Kind      ForwardKind
+	Listen    string
+	Target    string
+	AutoStart bool `json:"-"` // Device-local opt-in. Restoring a backup never starts a listener.
 }
 
 func (s *Store) ListForwardRules(hostID int64) ([]ForwardRule, error) {
-	rows, err := s.db.Query("SELECT id, kind, listen_address, target_address FROM forward_rules WHERE host_id = ? ORDER BY id", hostID)
+	return s.listForwardRules("WHERE host_id = ?", hostID)
+}
+
+func (s *Store) AllForwardRules() ([]ForwardRule, error) {
+	return s.listForwardRules("")
+}
+
+func (s *Store) listForwardRules(filter string, args ...any) ([]ForwardRule, error) {
+	rows, err := s.db.Query("SELECT id, host_id, kind, listen_address, target_address, auto_start FROM forward_rules "+filter+" ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var rules []ForwardRule
 	for rows.Next() {
-		rule := ForwardRule{HostID: hostID}
-		if err := rows.Scan(&rule.ID, &rule.Kind, &rule.Listen, &rule.Target); err != nil {
+		var rule ForwardRule
+		if err := rows.Scan(&rule.ID, &rule.HostID, &rule.Kind, &rule.Listen, &rule.Target, &rule.AutoStart); err != nil {
 			return nil, err
 		}
 		rules = append(rules, rule)
 	}
 	return rules, rows.Err()
+}
+
+func (s *Store) SetForwardAutoStart(rule ForwardRule, enable bool) error {
+	result, err := s.db.Exec("UPDATE forward_rules SET auto_start = ? WHERE id = ? AND host_id = ? AND kind = ? AND listen_address = ? AND target_address = ?", enable, rule.ID, rule.HostID, rule.Kind, rule.Listen, rule.Target)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) SaveForwardRule(rule ForwardRule) error {

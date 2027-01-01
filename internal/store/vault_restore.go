@@ -259,7 +259,7 @@ func restoreRecord(ctx context.Context, tx sqlExecutor, source, destination *cry
 		}
 		plain, err := source.DecryptSecret(&item.Command)
 		defer crypto.Zeroize(plain)
-		if err != nil || ValidateSnippetCommand(plain) != nil {
+		if err != nil || ValidateScript(plain) != nil {
 			return crypto.ErrInvalidBackup
 		}
 		command, err := source.Rewrap(item.Command, destination)

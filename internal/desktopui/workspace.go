@@ -193,6 +193,9 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasBlockingDialog(active *SessionTab) bool {
+	if a.tmux != nil || a.tunnelManager != nil {
+		return true
+	}
 	if a.history.dialog != nil || a.transfersOpen || a.jumpEditor != nil || a.jumpServerAuthPrompt() != nil {
 		return true
 	}

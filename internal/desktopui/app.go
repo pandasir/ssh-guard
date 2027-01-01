@@ -165,6 +165,9 @@ type App struct {
 	fileWorkspace       bool
 	fileWorkspaceHeight float32
 	forwardPanel   *forwardPanel
+	tmux           *tmuxDialog
+	tunnelManager  *tunnelDialog
+	tunnels        map[int64]*backgroundTunnel
 	splitPicker    splitPickerState
 	commandPalette *commandPaletteState
 	workspaces      []store.Workspace
@@ -427,6 +430,7 @@ func (a *App) touchActivity() {
 func (a *App) LockVault(reason string) {
 	wasUnlocked := a.unlocked
 	a.unlockEpoch.Add(1)
+	a.stopBackgroundWork()
 	a.closeVaultDialog()
 	a.closeRecordingExport()
 	a.closeAuditExport()
@@ -521,6 +525,7 @@ func (a *App) shutdown(uiLocked bool) {
 		}
 		a.update.gen++
 		a.unlockEpoch.Add(1)
+		a.stopBackgroundWork()
 		a.cancelUpdateOp()
 		a.closeVaultDialog()
 		a.closeRecordingExport()
@@ -632,11 +637,12 @@ func (a *App) View(c *ui.Context) {
 	a.renderDeleteHostDialog(c)
 	a.renderCloseAllTabsDialog(c)
 	a.renderTofuModal(c)
-	a.renderSSHAuthPrompt(c)
 	a.renderGuardConfirmation(c)
 	a.renderGuardRules(c)
 	a.renderSnippetPanel(c)
 	a.renderForwardPanel(c)
+	a.renderTmuxDialog(c)
+	a.renderTunnelManager(c)
 	a.renderSplitPickerModal(c)
 	a.renderCommandPalette(c)
 	a.renderAuditModal(c)
@@ -651,9 +657,12 @@ func (a *App) View(c *ui.Context) {
 	a.renderPastePreviewModal(c)
 	a.renderOpenURLModal(c)
 	a.renderAboutModal(c)
+	a.renderSSHAuthPrompt(c)
 }
 
 func (a *App) closeSiblingModals() {
+	a.closeTmuxDialog()
+	a.tunnelManager = nil
 	a.jumpEditor = nil
 	a.transfersOpen = false
 	a.history.dialog = nil
@@ -871,6 +880,7 @@ func (a *App) loadHosts() error {
 	a.hostGroups = groups
 	a.hostTags = tags
 	a.sshKeys = keys
+	a.syncOpenHostLabels()
 	a.reloadHighlightConfig()
 	return nil
 }

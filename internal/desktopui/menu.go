@@ -16,6 +16,9 @@ const (
 	menuIDQuickJump         = "session.quick_jump"
 	menuIDQuickConnect      = "session.quick_connect"
 	menuIDImportConfig      = "session.import_ssh_config"
+	menuIDImportClient      = "session.import_client"
+	menuIDTunnelManager     = "terminal.background_tunnels"
+	menuIDRunScript         = "terminal.run_script"
 	menuIDReconnect         = "session.reconnect"
 	menuIDCloseTab          = "session.close_tab"
 	menuIDCloseWorkspaceTab = "session.close_workspace_tab"
@@ -182,6 +185,11 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 				a.runUI(a.openHostImport)
 			},
 		},
+		{
+			ID:    menuIDImportClient,
+			Label: a.tr("从其他客户端导入…", "Import from Other Clients..."),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.openClientImport) },
+		},
 		mygo.Separator(),
 		{
 			ID:          menuIDReconnect,
@@ -271,6 +279,16 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openSnippetPanel)
 			},
+		},
+		{
+			ID:    menuIDRunScript,
+			Label: a.tr("批量执行…", "Run on Hosts..."),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.openScriptPanel) },
+		},
+		{
+			ID:    menuIDTunnelManager,
+			Label: a.tr("后台隧道…", "Background Tunnels..."),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.openTunnelManager) },
 		},
 		{
 			ID:    menuIDForwardPanel,
@@ -819,6 +837,9 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDQuickJump, next.hasBastions)
 	setEnabled(menuIDQuickConnect, next.unlocked)
 	setEnabled(menuIDImportConfig, next.unlocked)
+	setEnabled(menuIDImportClient, next.unlocked)
+	setEnabled(menuIDRunScript, next.canSnippets)
+	setEnabled(menuIDTunnelManager, next.canSnippets)
 	setEnabled(menuIDReconnect, next.canReconnect)
 	setEnabled(menuIDCloseTab, next.canClose)
 	setEnabled(menuIDCloseWorkspaceTab, next.canClose)

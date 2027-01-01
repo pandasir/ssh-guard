@@ -48,12 +48,21 @@ func (s Snippet) AppliesTo(host Host) bool {
 var ErrInvalidSnippet = errors.New("命令片段的标题、标签、作用域或内容无效")
 
 func ValidateSnippetCommand(command []byte) error {
+	if bytes.ContainsAny(command, "\n\t") {
+		return ErrInvalidSnippet
+	}
+	return ValidateScript(command)
+}
+
+// ValidateScript accepts line breaks and indentation only for the SSH exec
+// path. Terminal drafts and history always require a single command line.
+func ValidateScript(command []byte) error {
 	if len(command) > MaxSnippetCommandBytes || len(bytes.TrimSpace(command)) == 0 || !utf8.Valid(command) {
 		return ErrInvalidSnippet
 	}
 	for len(command) > 0 {
 		r, size := utf8.DecodeRune(command)
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || r == '\u2028' || r == '\u2029' {
 			return ErrInvalidSnippet
 		}
 		command = command[size:]
@@ -142,7 +151,7 @@ func (s *Store) SaveSnippet(ctx context.Context, vault *crypto.Vault, snippet Sn
 	if err != nil {
 		return 0, err
 	}
-	if err := ValidateSnippetCommand(command); err != nil {
+	if err := ValidateScript(command); err != nil {
 		return 0, err
 	}
 	tags, err := json.Marshal(snippet.Tags)
@@ -224,7 +233,7 @@ func (s *Store) ReadSnippet(ctx context.Context, vault *crypto.Vault, id int64) 
 	}
 	command, err := vault.DecryptSecret(&envelope)
 	if err == nil {
-		err = ValidateSnippetCommand(command)
+		err = ValidateScript(command)
 	}
 	if err == nil {
 		err = vault.CommitAt(revision, false, ctx.Err)

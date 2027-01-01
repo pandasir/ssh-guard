@@ -32,6 +32,7 @@ type Jump struct {
 
 type Profile struct {
 	Name         string
+	GroupPath    string
 	Address      string
 	Port         int
 	Username     string

@@ -6,9 +6,19 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// SameSSHRoute compares the endpoint and routing choices referenced by an
+// operation, ignoring unrelated edits to tags, display settings and notes.
+func (h Host) SameSSHRoute(other Host) bool {
+	return h.ID == other.ID && h.Username == other.Username && h.Address == other.Address && h.Port == other.Port &&
+		normalizeRouteMode(h.RouteMode) == normalizeRouteMode(other.RouteMode) && h.IsJumpServer == other.IsJumpServer &&
+		h.ProxyKind == other.ProxyKind && h.ProxyAddress == other.ProxyAddress && h.ProxyCmdBin == other.ProxyCmdBin &&
+		slices.Equal(h.ProxyCmdArgs, other.ProxyCmdArgs) && slices.Equal(h.JumpIDs, other.JumpIDs)
+}
 
 // ResolveRoute snapshots the saved jump configurations and returns endpoints
 // in connection order, ending with target.

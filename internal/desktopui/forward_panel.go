@@ -10,6 +10,7 @@ import (
 )
 
 type forwardPanel struct {
+	hostID       int64
 	tab          *SessionTab
 	live         *sshproxy.LiveSession
 	open         bool
@@ -31,7 +32,7 @@ func (a *App) openForwardPanel(tab *SessionTab) {
 	a.touchActivity()
 	a.closeSiblingModals()
 	p := &forwardPanel{
-		tab: tab, live: live, open: true, busy: make(map[int64]bool),
+		tab: tab, hostID: tab.host.ID, live: live, open: true, busy: make(map[int64]bool),
 		kind: store.ForwardLocal, listen: "127.0.0.1:0",
 		remoteOK: tab.remoteForwardOK,
 	}
@@ -40,7 +41,13 @@ func (a *App) openForwardPanel(tab *SessionTab) {
 }
 
 func (a *App) refreshForwardPanel(p *forwardPanel) {
-	rules, err := a.store.ListForwardRules(p.tab.host.ID)
+	var rules []store.ForwardRule
+	var err error
+	if p.tab == nil {
+		rules, err = a.store.AllForwardRules()
+	} else {
+		rules, err = a.store.ListForwardRules(p.hostID)
+	}
 	if err != nil {
 		p.err = err.Error()
 		return
@@ -50,7 +57,11 @@ func (a *App) refreshForwardPanel(p *forwardPanel) {
 
 func (a *App) saveForwardRule(p *forwardPanel) {
 	a.touchActivity()
-	rule := store.ForwardRule{HostID: p.tab.host.ID, Kind: p.kind, Listen: strings.TrimSpace(p.listen)}
+	if p.hostID == 0 {
+		p.err = a.tr("请先选择已保存的主机", "Select a saved host first.")
+		return
+	}
+	rule := store.ForwardRule{HostID: p.hostID, Kind: p.kind, Listen: strings.TrimSpace(p.listen)}
 	if p.kind != store.ForwardDynamic {
 		rule.Target = strings.TrimSpace(p.target)
 	}
@@ -65,6 +76,9 @@ func (a *App) saveForwardRule(p *forwardPanel) {
 	p.target = ""
 	p.listen = "127.0.0.1:0"
 	a.refreshForwardPanel(p)
+	if a.tunnelManager != nil && a.tunnelManager.forwardPanel == p && p.err == "" {
+		a.tunnelManager.adding = false
+	}
 }
 
 func (a *App) runForwardAction(p *forwardPanel, rule store.ForwardRule, start bool) {
@@ -91,14 +105,14 @@ func (a *App) runForwardAction(p *forwardPanel, rule store.ForwardRule, start bo
 	}()
 }
 
-func describeForward(rule store.ForwardRule) string {
+func (a *App) describeForward(rule store.ForwardRule) string {
 	switch rule.Kind {
 	case store.ForwardLocal:
-		return "本机 " + rule.Listen + " → SSH 端访问 " + rule.Target
+		return a.trf("本机 %s → 远端 %s", "Local %s → Remote %s", rule.Listen, rule.Target)
 	case store.ForwardRemote:
-		return "SSH 端 " + rule.Listen + " → 本机访问 " + rule.Target
+		return a.trf("远端 %s → 本机 %s", "Remote %s → Local %s", rule.Listen, rule.Target)
 	default:
-		return "本机 " + rule.Listen + " → SSH 端访问 SOCKS5 目标"
+		return a.trf("本机 %s → SOCKS5", "Local %s → SOCKS5", rule.Listen)
 	}
 }
 
@@ -138,6 +152,13 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 			}
 			for _, rule := range p.rules {
 				address, active := p.live.ActiveForward(rule.ID)
+				owner, _ := a.sessionForward(rule.ID)
+				if a.tunnelRunning(rule.ID) || owner != nil && owner != p.live {
+					if subtleButton(c.Key(rule.ID), a.describeForward(rule)+a.tr(" · 管理隧道", " · Manage Tunnel"), 5, 8).Clicked() {
+						a.openTunnelManager()
+					}
+					continue
+				}
 				busy := p.busy[rule.ID]
 				rowBg, rowBorder := palette.InputBg, palette.Border
 				if active {
@@ -151,7 +172,7 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 					}
 					ui.Box(c).Size(7, 7).Radius(999).Background(dotColor).Shrink(0)
 					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, describeForward(rule)).SingleLine().TextColor(palette.TextPrimary)
+						ui.Text(c, a.describeForward(rule)).SingleLine().TextColor(palette.TextPrimary)
 						status := a.tr("已停止", "Stopped")
 						statusColor := palette.TextMuted
 						switch {
@@ -198,39 +219,48 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 			}
 		})
 		ui.Divider(c).Background(palette.Divider)
-		ui.Text(c, a.tr("新建规则", "New Rule")).FontSize(12).Bold().TextColor(palette.TextSecondary)
-		ui.RadioGroup(c, func() {
-			ui.Radio(c, &p.kind, store.ForwardLocal, a.tr("本地 (-L)", "Local (-L)"))
-			ui.Radio(c, &p.kind, store.ForwardRemote, a.tr("远程 (-R)", "Remote (-R)"))
-			ui.Radio(c, &p.kind, store.ForwardDynamic, a.tr("动态 (-D)", "Dynamic (-D)"))
-		}).Row().Gap(9)
-		listenLabel := a.tr("本机回环监听地址", "Local Listen Address")
-		listenTip := a.tr("本机其他进程也能访问本机回环监听", "Accessible to local processes on loopback")
-		targetLabel := a.tr("远端目标主机:端口", "Remote Target host:port")
-		if p.kind == store.ForwardRemote {
-			listenLabel = a.tr("远端回环监听地址", "Remote Listen Address")
-			listenTip = a.tr("在 SSH 服务端打开回环监听端口并转发回本机目标", "Opens a loopback listener on the SSH server")
-			targetLabel = a.tr("本机目标主机:端口", "Local Target host:port")
-		}
-		ui.Field(c, listenLabel, func() {
-			if ui.TextInput(c.Key("forward-listen"), &p.listen).Placeholder(a.tr("127.0.0.1:0（0 自动分配）", "127.0.0.1:0 (auto port)")).Tooltip(listenTip).Submitted() {
-				a.saveForwardRule(p)
+		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, a.tr("新建规则", "New Rule")).FontSize(12).Bold().TextColor(palette.TextSecondary)
+			if subtleButton(c, a.tr("后台隧道…", "Background Tunnels..."), 4, 8).Clicked() {
+				a.openTunnelManager()
 			}
 		})
-		if p.kind != store.ForwardDynamic {
-			ui.Field(c, targetLabel, func() {
-				if ui.TextInput(c.Key("forward-target"), &p.target).Placeholder(a.tr("主机:端口", "host:port")).Submitted() {
-					a.saveForwardRule(p)
-				}
-			})
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if glowPrimaryButton(c, a.tr("保存规则", "Save Rule"), 5, 12).Clicked() {
-				a.saveForwardRule(p)
-			}
-		})
+		a.renderForwardFields(c, p)
 	})
 	if dialog.Dismissed() || !p.open {
 		a.forwardPanel = nil
 	}
+}
+
+func (a *App) renderForwardFields(c *ui.Context, p *forwardPanel) {
+	ui.RadioGroup(c, func() {
+		ui.Radio(c, &p.kind, store.ForwardLocal, a.tr("本地 (-L)", "Local (-L)"))
+		ui.Radio(c, &p.kind, store.ForwardRemote, a.tr("远程 (-R)", "Remote (-R)"))
+		ui.Radio(c, &p.kind, store.ForwardDynamic, a.tr("动态 (-D)", "Dynamic (-D)"))
+	}).Row().Gap(9)
+	listenLabel := a.tr("本机回环监听地址", "Local Listen Address")
+	listenTip := a.tr("本机其他进程也能访问本机回环监听", "Accessible to local processes on loopback")
+	targetLabel := a.tr("远端目标主机:端口", "Remote Target host:port")
+	if p.kind == store.ForwardRemote {
+		listenLabel = a.tr("远端回环监听地址", "Remote Listen Address")
+		listenTip = a.tr("在 SSH 服务端打开回环监听端口并转发回本机目标", "Opens a loopback listener on the SSH server")
+		targetLabel = a.tr("本机目标主机:端口", "Local Target host:port")
+	}
+	ui.Field(c, listenLabel, func() {
+		if ui.TextInput(c.Key("forward-listen"), &p.listen).Placeholder(a.tr("127.0.0.1:0（0 自动分配）", "127.0.0.1:0 (auto port)")).Tooltip(listenTip).Submitted() {
+			a.saveForwardRule(p)
+		}
+	})
+	if p.kind != store.ForwardDynamic {
+		ui.Field(c, targetLabel, func() {
+			if ui.TextInput(c.Key("forward-target"), &p.target).Placeholder(a.tr("主机:端口", "host:port")).Submitted() {
+				a.saveForwardRule(p)
+			}
+		})
+	}
+	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+		if glowPrimaryButton(c, a.tr("保存规则", "Save Rule"), 5, 12).Clicked() {
+			a.saveForwardRule(p)
+		}
+	})
 }

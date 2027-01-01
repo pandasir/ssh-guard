@@ -36,10 +36,12 @@ type SFTPBatchPlan struct {
 	Items     []SFTPBatchItem
 	Notice    string
 	session   *LiveSession
-	runMu     sync.Mutex
-	completed bool
-	results   []SFTPBatchResult
-	runErr    error
+	// A non-nil destination binds a remote copy to both original transports.
+	destination *LiveSession
+	runMu       sync.Mutex
+	completed   bool
+	results     []SFTPBatchResult
+	runErr      error
 }
 
 type SFTPBatchItem struct {
@@ -249,6 +251,10 @@ func (p *SFTPBatchPlan) planDownloads(ctx context.Context, client *sftpProtocol,
 		item.Target = filepath.Join(destination.name, localName)
 		return item
 	}
+	return p.walkRemoteSources(ctx, client, names, makeItem)
+}
+
+func (p *SFTPBatchPlan) walkRemoteSources(ctx context.Context, client *sftpProtocol, names []string, makeItem func(string) SFTPBatchItem) error {
 	list := func(item SFTPBatchItem) ([]batchSource, error) {
 		entries, truncated, err := client.list(ctx, item.Source, batchDirectoryLimit)
 		if err != nil {

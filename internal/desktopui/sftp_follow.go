@@ -73,6 +73,8 @@ type sftpNavigation struct {
 	target string
 	locate bool
 	next   *sftpNavigation
+	// Preserve partial-operation details when refreshing a changed directory.
+	failure string
 }
 
 func (a *App) navigateSFTP(tab *SessionTab, panel *remoteFilePanel, nav *sftpNavigation) {
@@ -95,6 +97,22 @@ func (a *App) navigateSFTP(tab *SessionTab, panel *remoteFilePanel, nav *sftpNav
 		return
 	}
 	panel.closePreview()
+	twin := panel.twin
+	var other *sshproxy.LiveSession
+	var otherDir, otherRoot string
+	if twin.linked() && panel.list.Path != nav.target {
+		if target, ok := twin.counterpart(nav.target, false); ok && !nav.locate {
+			var ready bool
+			other, ready = a.twinPeer(twin)
+			if !ready || twin.left.busy {
+				panel.status, panel.failed = a.tr("左栏尚未就绪", "The left pane is unavailable"), true
+				return
+			}
+			otherDir, otherRoot = target, twin.leftRoot
+		} else {
+			twin.unlink()
+		}
+	}
 	a.touchActivity()
 	panel.navigation = nav
 	panel.locateName, panel.retryTarget = "", ""
@@ -107,6 +125,10 @@ func (a *App) navigateSFTP(tab *SessionTab, panel *remoteFilePanel, nav *sftpNav
 	panel.status, panel.failed = a.tr("正在读取目录…", "Loading directory…"), false
 	go func() {
 		listing, err := panel.live.ListRemoteFiles(ctx, nav.target)
+		var paired sshproxy.RemoteDirectory
+		if err == nil && otherDir != "" {
+			paired, err = readTwinDirectory(ctx, other, otherDir, otherRoot)
+		}
 		var name string
 		if nav.locate && err != nil && ctx.Err() == nil {
 			parent := path.Dir(nav.target)
@@ -130,13 +152,25 @@ func (a *App) navigateSFTP(tab *SessionTab, panel *remoteFilePanel, nav *sftpNav
 				return
 			}
 			panel.followSeen = panel.live.WorkingDirectory().Revision
-			panel.status, panel.failed = "", err != nil
+			panel.status, panel.failed = nav.failure, nav.failure != "" || err != nil
 			if err != nil {
 				panel.status = err.Error()
+				if nav.failure != "" {
+					panel.status = nav.failure + " · " + panel.status
+				}
 				if nav.locate {
 					panel.retryTarget = nav.target
 				}
 				return
+			}
+			// Commit both locations together; a missing counterpart leaves the
+			// two original selections and directories intact.
+			if otherDir != "" {
+				if live, ok := a.twinPeer(twin); panel.twin != twin || !ok || live != other {
+					return
+				}
+				twin.left.replaceDirectory(paired)
+				twin.left.status = ""
 			}
 			panel.replaceDirectory(listing)
 			if name != "" {
@@ -189,7 +223,7 @@ func (panel *remoteFilePanel) replaceDirectory(listing sshproxy.RemoteDirectory)
 }
 
 func (a *App) followSFTPDirectory(tab *SessionTab, panel *remoteFilePanel) {
-	if panel == nil || !panel.follow || panel.live.IsPTYJump() || tab != a.activeSessionTab() ||
+	if panel == nil || !panel.follow || panel.twin.linked() || panel.live.IsPTYJump() || tab != a.activeSessionTab() ||
 		!a.remotePanelConnected(tab, panel) || panel.list.Path == "" || panel.busy ||
 		panel.preview != nil || panel.hasActiveInput() || panel.contextMenuOpen || panel.batchMode || a.hasOtherBlockingModal(tab) {
 		return

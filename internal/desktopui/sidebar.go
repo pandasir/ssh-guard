@@ -15,13 +15,19 @@ func (a *App) filteredHosts() []store.Host {
 	if q == "" && a.groupFilter == 0 && a.tagFilter == 0 && a.bastionFilter == 0 {
 		return a.hosts
 	}
-	wantGroup := a.groupFilter
-	if wantGroup == ungroupedHostFilter {
-		wantGroup = 0
+	var groups map[int64]bool
+	if a.groupFilter != 0 {
+		groups = map[int64]bool{0: a.groupFilter == ungroupedHostFilter}
+		parent := a.groupPath(a.groupFilter)
+		for _, group := range a.hostGroups {
+			if store.GroupContains(parent, group.Name) {
+				groups[group.ID] = true
+			}
+		}
 	}
 	var out []store.Host
 	for _, h := range a.hosts {
-		if a.groupFilter != 0 && h.GroupID != wantGroup {
+		if groups != nil && !groups[h.GroupID] {
 			continue
 		}
 		if a.tagFilter != 0 && !slices.Contains(h.TagIDs, a.tagFilter) {
@@ -73,33 +79,78 @@ func formatHostEndpoint(h store.Host) string {
 type hostGroupSection struct {
 	id    int64
 	name  string
+	path  string
+	depth int
 	hosts []store.Host
+}
+
+func (a *App) groupPath(id int64) string {
+	for _, group := range a.hostGroups {
+		if group.ID == id {
+			return group.Name
+		}
+	}
+	return ""
+}
+
+func (a *App) revealHostGroup(id int64) {
+	delete(a.collapsedGroups, id)
+	path := a.groupPath(id)
+	for _, group := range a.hostGroups {
+		if store.GroupContains(group.Name, path) {
+			delete(a.collapsedGroups, group.ID)
+		}
+	}
 }
 
 func (a *App) groupHostsForSidebar(hosts []store.Host) []hostGroupSection {
 	if len(a.hostGroups) == 0 {
 		return []hostGroupSection{{id: 0, hosts: hosts}}
 	}
-	byGroup := make(map[int64][]store.Host, len(a.hostGroups)+1)
-	for _, h := range hosts {
-		byGroup[h.GroupID] = append(byGroup[h.GroupID], h)
-	}
-	var sections []hostGroupSection
-	seen := make(map[int64]bool, len(a.hostGroups))
+	ids := make(map[string]int64, len(a.hostGroups))
+	byGroup := make(map[int64][]store.Host, len(a.hostGroups))
 	for _, g := range a.hostGroups {
-		seen[g.ID] = true
-		if list := byGroup[g.ID]; len(list) > 0 {
-			sections = append(sections, hostGroupSection{id: g.ID, name: g.Name, hosts: list})
-		}
+		ids[g.Name] = g.ID
+		byGroup[g.ID] = nil
 	}
-	// Ungrouped or orphaned group IDs fall into "未分组" / "Ungrouped"
+	children := make(map[int64][]hostGroupSection)
+	for _, g := range a.hostGroups {
+		section := hostGroupSection{id: g.ID, name: g.Name, path: g.Name}
+		var parent int64
+		// A legacy label can contain a slash without a parent. Keep its full name.
+		if sep := strings.LastIndexByte(g.Name, '/'); sep > 0 && ids[g.Name[:sep]] != 0 {
+			parent = ids[g.Name[:sep]]
+			section.name = g.Name[sep+1:]
+		}
+		children[parent] = append(children[parent], section)
+	}
 	var ungrouped []store.Host
 	for _, h := range hosts {
-		if h.GroupID == 0 || !seen[h.GroupID] {
+		if _, found := byGroup[h.GroupID]; found {
+			byGroup[h.GroupID] = append(byGroup[h.GroupID], h)
+		} else {
 			ungrouped = append(ungrouped, h)
 		}
 	}
-	if len(ungrouped) > 0 {
+	var sections []hostGroupSection
+	filtered := a.inventoryFiltered()
+	var walk func(int64, int)
+	walk = func(parent int64, depth int) {
+		for _, group := range children[parent] {
+			group.hosts = byGroup[group.id]
+			group.depth = depth
+			start := len(sections)
+			sections = append(sections, group)
+			if filtered || !a.collapsedGroups[group.id] {
+				walk(group.id, depth+1)
+			}
+			if filtered && len(group.hosts) == 0 && len(sections) == start+1 {
+				sections = sections[:start]
+			}
+		}
+	}
+	walk(0, 0)
+	if len(ungrouped) > 0 || !filtered && len(hosts) > 0 {
 		sections = append(sections, hostGroupSection{id: 0, name: a.tr("未分组", "Ungrouped"), hosts: ungrouped})
 	}
 	return sections
@@ -197,6 +248,7 @@ const (
 type sidebarState struct {
 	page                                        int
 	selectedHost                                int64
+	selectedHosts                               map[int64]bool
 	selectedAsset                               jumpAssetKey
 	revealAsset                                 bool
 	hostScroll, sessionScroll                   ui.ScrollState
@@ -375,6 +427,9 @@ func (a *App) renderHostInventory(c *ui.Context) {
 	})
 
 	hosts := a.filteredHosts()
+	if a.sidebar.selectedHosts != nil {
+		a.renderHostSelection(c, hosts)
+	}
 	tags := make(map[int64]string, len(a.hostTags))
 	for _, tag := range a.hostTags {
 		tags[tag.ID] = tag.Name
@@ -387,7 +442,9 @@ func (a *App) renderHostInventory(c *ui.Context) {
 			})
 		}
 		query := strings.ToLower(strings.TrimSpace(a.hostQuery))
-		a.renderJumpFavorites(c, hosts, labels, query)
+		if a.sidebar.selectedHosts == nil {
+			a.renderJumpFavorites(c, hosts, labels, query)
+		}
 		for _, section := range a.groupHostsForSidebar(hosts) {
 			if len(a.hostGroups) > 0 {
 				collapsed := !filtered && a.collapsedGroups[section.id]
@@ -397,8 +454,8 @@ func (a *App) renderHostInventory(c *ui.Context) {
 				}
 			}
 			for _, h := range section.hosts {
-				a.renderCompactHostRow(c, h, labels[h.ID], tags)
-				if tree := a.jumpServers[h.ID]; tree != nil && (tree.expanded || query != "") {
+				a.renderCompactHostRow(c, h, labels[h.ID], tags, section.depth)
+				if tree := a.jumpServers[h.ID]; tree != nil && a.sidebar.selectedHosts == nil && (tree.expanded || query != "") {
 					ui.Column(c.Key(tree)).FillWidth().Children(func() {
 						a.renderJumpAssets(c, tree, query)
 					})
@@ -420,7 +477,8 @@ func (a *App) renderGroupChevron(c *ui.Context, collapsed bool, label string, to
 }
 
 func (a *App) renderHostGroup(c *ui.Context, section hostGroupSection, collapsed, filtered bool) {
-	row := ui.ButtonBase(c.Key(fmt.Sprintf("group-%d", section.id))).Height(30).FillWidth().Padding(0, 6).Radius(6).Disabled(filtered)
+	indent := float32(min(section.depth, 6) * 12)
+	row := ui.ButtonBase(c.Key(fmt.Sprintf("group-%d", section.id))).Height(30).FillWidth().Padding(0, 6, 0, 6+indent).Radius(6)
 	palette := colors(c)
 	if !filtered {
 		action := a.tr("折叠分组 ", "Collapse group ")
@@ -438,6 +496,9 @@ func (a *App) renderHostGroup(c *ui.Context, section hostGroupSection, collapsed
 			}
 			a.collapsedGroups[section.id] = !collapsed
 		}
+	}
+	if section.id >= 0 {
+		a.hostGroupActions(row, section, palette.Selection)
 	}
 	row.Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -465,7 +526,7 @@ func styleInventoryRow(c *ui.Context, row ui.Element, selected bool) {
 	}
 }
 
-func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, tags map[int64]string) {
+func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, tags map[int64]string, depth int) {
 	count := a.openTabCountForHost(h.ID)
 	auth := a.hostAuthSummary(h)
 	details := a.buildHostTooltip(h, auth, a.hostRouteSummary(h), tags, count)
@@ -473,7 +534,8 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 	menu := func(m *ui.Menu) { a.hostRowMenu(m, h, canConnect, details) }
 	selected := a.sidebar.selectedHost == h.ID
 	tree := a.jumpServers[h.ID]
-	row := ui.Row(c.Key(h.ID)).FillWidth().Height(34).Padding(0, 6).Radius(7).AlignItems(ui.Center).ContextMenu(menu)
+	indent := float32(min(depth, 6) * 12)
+	row := ui.Row(c.Key(h.ID)).FillWidth().Height(34).Padding(0, 6, 0, 6+indent).Radius(7).AlignItems(ui.Center).ContextMenu(menu)
 	connected := false
 	if count > 0 {
 		// A saved host can have a different address or route from an older tab.
@@ -494,10 +556,18 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 		row.ScrollIntoView()
 		tree.reveal = false
 	}
+	if a.sidebar.selectedHosts != nil {
+		selected = a.sidebar.selectedHosts[h.ID]
+	}
 	styleInventoryRow(c, row, selected)
 	palette := colors(c)
 	row.Children(func() {
-		if tree != nil && strings.TrimSpace(a.hostQuery) == "" {
+		if a.sidebar.selectedHosts != nil {
+			checked := selected
+			if ui.Checkbox(c.Key("select"), &checked, "").Label(a.tr("勾选 ", "Include ") + label).Changed() {
+				a.toggleHostSelection(h.ID)
+			}
+		} else if tree != nil && strings.TrimSpace(a.hostQuery) == "" {
 			a.renderGroupChevron(c, !tree.expanded, label, func() {
 				tree.expanded = !tree.expanded
 				if tree.expanded && !tree.loaded && canConnect {
@@ -508,7 +578,7 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 			})
 		}
 		host := ui.ButtonBase(c.Key("host")).Label(a.tr("选择主机 ", "Select host ") + label).AccessSelected(selected).
-			Height(32).Grow(1).Shrink(1).Tooltip(details).Cursor(ui.CursorPointer)
+			Height(32).Grow(1).Shrink(1).Tooltip(details).Cursor(ui.CursorPointer).Drag(inventoryDrag{hostID: h.ID})
 		host.Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				glyph, color := iconRailHostsSVG, palette.TextSecondary
@@ -524,10 +594,14 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 		})
 		if host.Clicked() {
 			a.touchActivity()
-			a.sidebar.selectedHost = h.ID
-			a.sidebar.selectedAsset = jumpAssetKey{}
+			if a.sidebar.selectedHosts != nil || host.ClickModifiers()&(ui.Super|ui.Ctrl) != 0 {
+				a.toggleHostSelection(h.ID)
+			} else {
+				a.sidebar.selectedHost = h.ID
+				a.sidebar.selectedAsset = jumpAssetKey{}
+			}
 		}
-		if host.DoubleClicked() && canConnect {
+		if host.DoubleClicked() && canConnect && a.sidebar.selectedHosts == nil {
 			a.connectHost(h.ID)
 		}
 		if h.RoutePending {
@@ -572,6 +646,9 @@ func (a *App) hostRowMenu(m *ui.Menu, h store.Host, canConnect bool, details str
 	if m.Item(a.tr("编辑", "Edit")).Chosen() {
 		a.touchActivity()
 		a.openEditHostModal(h)
+	}
+	if m.Item(a.tr("多选主机", "Select Multiple Hosts")).Checked(a.sidebar.selectedHosts[h.ID]).Chosen() {
+		a.toggleHostSelection(h.ID)
 	}
 	if tree := a.jumpServers[h.ID]; tree != nil {
 		m.Separator()

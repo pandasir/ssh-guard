@@ -13,14 +13,15 @@ import (
 )
 
 type authChallengeDialog struct {
-	ctx       context.Context
-	challenge sshproxy.AuthChallenge
-	load      *jumpServerLoad
-	accounts  []string
-	chosen    int
-	answers   []string
-	result    chan []string
-	open      bool
+	ctx        context.Context
+	challenge  sshproxy.AuthChallenge
+	load       *jumpServerLoad
+	background bool
+	accounts   []string
+	chosen     int
+	answers    []string
+	result     chan []string
+	open       bool
 }
 
 func (tab *SessionTab) clearAuthPrompt() {
@@ -58,8 +59,8 @@ func (a *App) waitForAuthDialog(ctx context.Context, tabID int, attempt uint64, 
 	ready := make(chan struct{})
 	go a.runUI(func() {
 		defer close(ready)
-		if req := dialog.load; req != nil {
-			if a.currentJumpServerLoad(req) && ctx.Err() == nil {
+		if req := dialog.load; req != nil || dialog.background {
+			if a.unlocked && ctx.Err() == nil && (dialog.background || a.currentJumpServerLoad(req)) {
 				a.jumpAuthQueue = append(a.jumpAuthQueue, dialog)
 			} else {
 				close(dialog.result)
@@ -78,7 +79,7 @@ func (a *App) waitForAuthDialog(ctx context.Context, tabID int, attempt uint64, 
 	})
 	defer func() {
 		go a.runUI(func() {
-			if req := dialog.load; req != nil {
+			if dialog.load != nil || dialog.background {
 				if i := slices.Index(a.jumpAuthQueue, dialog); i >= 0 {
 					clear(dialog.answers)
 					a.jumpAuthQueue = slices.Delete(a.jumpAuthQueue, i, i+1)
@@ -110,8 +111,8 @@ func (a *App) finishSSHAuthPrompt(tab *SessionTab, dialog *authChallengeDialog, 
 	if !a.unlocked || dialog == nil {
 		return
 	}
-	if req := dialog.load; req != nil {
-		if !a.currentJumpServerLoad(req) || a.jumpServerAuthPrompt() != dialog {
+	if req := dialog.load; req != nil || dialog.background {
+		if a.jumpServerAuthPrompt() != dialog || (req != nil && !a.currentJumpServerLoad(req)) {
 			return
 		}
 		a.jumpAuthQueue = slices.Delete(a.jumpAuthQueue, 0, 1)

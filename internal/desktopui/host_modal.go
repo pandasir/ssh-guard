@@ -463,6 +463,7 @@ func (a *App) saveHostForm() {
 			return
 		}
 		a.invalidateJumpServerAssets(h.ID)
+		a.stopHostTunnels(h.ID)
 		if a.jumpPool != nil {
 			a.jumpPool.EvictHost(h.ID)
 		}
@@ -1037,6 +1038,7 @@ func (a *App) deleteHost(target store.Host) {
 		return
 	}
 	a.closeTabsForHost(target.ID)
+	a.stopHostTunnels(target.ID)
 	if a.jumpPool != nil {
 		a.jumpPool.EvictHost(target.ID)
 	}

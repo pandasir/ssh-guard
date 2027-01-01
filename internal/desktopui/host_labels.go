@@ -1,6 +1,7 @@
 package desktopui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ type hostLabelDialog struct {
 	name       string
 	err        string
 	generation int
+	batch      *hostLabelBatch
 }
 
 func (d *hostLabelDialog) selectLabel(id int64, name string) {
@@ -103,6 +105,14 @@ func (a *App) inventoryFilterMenu(m *ui.Menu) {
 	if len(a.hostGroups)+len(a.hostTags)+len(bastions) > 0 {
 		m.Separator()
 	}
+	if m.Item(a.tr("多选主机", "Select Multiple Hosts")).Checked(a.sidebar.selectedHosts != nil).Disabled(len(a.hosts) == 0).Chosen() {
+		a.touchActivity()
+		if a.sidebar.selectedHosts == nil {
+			a.sidebar.selectedHosts = make(map[int64]bool)
+		} else {
+			a.sidebar.selectedHosts = nil
+		}
+	}
 	if m.Item(a.tr("管理分组和标签", "Manage Groups & Tags")).Chosen() {
 		a.touchActivity()
 		a.closeSiblingModals()
@@ -113,6 +123,9 @@ func (a *App) inventoryFilterMenu(m *ui.Menu) {
 	}
 	if m.Item(a.tr("导入 OpenSSH 配置", "Import OpenSSH Config")).Chosen() {
 		a.openHostImport()
+	}
+	if m.Item(a.tr("从其他客户端导入…", "Import from Other Clients...")).Chosen() {
+		a.openClientImport()
 	}
 }
 
@@ -164,7 +177,7 @@ func (a *App) saveHostLabel() {
 	a.touchActivity()
 	d := &a.hostLabels
 	if err := a.store.SaveHostLabel(d.kind, d.editing, d.name); err != nil {
-		d.err = "无法保存名称，请检查它是否为空或已被使用。"
+		d.err = a.tr("名称无效或已被使用。", "Invalid or duplicate name.")
 		return
 	}
 	d.selectLabel(0, "")
@@ -178,6 +191,9 @@ func (a *App) deleteHostLabel() {
 	d := &a.hostLabels
 	if err := a.store.DeleteHostLabel(d.kind, d.deleting.ID); err != nil {
 		d.err = err.Error()
+		if errors.Is(err, store.ErrGroupHasChildren) {
+			d.err = a.tr("请先移走或删除子分组。", "Move or delete the subgroups first.")
+		}
 		return
 	}
 	if d.kind == store.GroupLabel && a.groupFilter == d.deleting.ID {
@@ -195,6 +211,10 @@ func (a *App) deleteHostLabel() {
 func (a *App) renderHostLabels(c *ui.Context) {
 	d := &a.hostLabels
 	if !d.open {
+		return
+	}
+	if d.batch != nil {
+		a.renderHostLabelBatch(c, d)
 		return
 	}
 	palette := colors(c)
@@ -232,7 +252,10 @@ func (a *App) renderHostLabels(c *ui.Context) {
 					rowBorder = palette.Accent.Alpha(0.45)
 				}
 				ui.Row(c.Key(label.ID)).AlignItems(ui.Center).Gap(8).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).Children(func() {
-					ui.Text(c, label.Name).Grow(1).SingleLine().TextColor(palette.TextPrimary)
+					ui.Text(c, label.Name).Grow(1).Shrink(1).SingleLine().TruncateMiddle().Tooltip(label.Name).TextColor(palette.TextPrimary)
+					if d.kind == store.GroupLabel && iconToolButton(c, iconPlusSVG, a.tr("新建子分组", "New Subgroup"), false).Size(22, 22).Clicked() {
+						d.selectLabel(0, label.Name+"/")
+					}
 					if subtleButton(c, a.tr("重命名", "Rename"), 3, 9).Clicked() {
 						d.selectLabel(label.ID, label.Name)
 					}
@@ -258,7 +281,11 @@ func (a *App) renderHostLabels(c *ui.Context) {
 			title = a.tr("编辑名称", "Rename")
 		}
 		ui.Field(c, title, func() {
-			if ui.TextInput(c.Key(d.generation), &d.name).Placeholder(a.tr("输入名称", "Enter name")).Submitted() {
+			hint := a.tr("输入名称", "Enter name")
+			if d.kind == store.GroupLabel {
+				hint = a.tr("分组路径，如 生产/华东", "Group path, e.g. Production/East")
+			}
+			if ui.TextInput(c.Key(d.generation), &d.name).Placeholder(hint).Submitted() {
 				a.saveHostLabel()
 			}
 		})

@@ -25,6 +25,10 @@ func sameSessionTarget(pane, other *SessionTab) bool {
 		// Two organizations can use the same address and the same bastion.
 		return h.PTYJumpConfig == o.PTYJumpConfig && slices.Equal(h.JumpIDs, o.JumpIDs)
 	}
+	return sameSSHEndpoint(*h, *o)
+}
+
+func sameSSHEndpoint(h, o store.Host) bool {
 	return h.ID == o.ID && h.Username == o.Username && h.Address == o.Address && h.Port == o.Port && slices.Equal(h.JumpIDs, o.JumpIDs)
 }
 
@@ -146,6 +150,9 @@ func (a *App) sessionName(pane *SessionTab) string {
 			}
 		}
 		name = a.distinguishHost(&pane.host, peers)
+		if pane.tmuxSession != "" {
+			name += " · " + pane.tmuxSession
+		}
 	}
 	if sequence > 1 {
 		name += fmt.Sprintf(" #%d", sequence)

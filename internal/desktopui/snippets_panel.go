@@ -20,6 +20,7 @@ type snippetPanel struct {
 	query, err       string
 	entries          []store.Snippet
 	form             *snippetForm
+	script           *scriptPanel
 	deleteID         int64
 	selectedID       int64
 	previewID        int64
@@ -38,7 +39,7 @@ type paneSnippetOperation struct {
 }
 
 func (a *App) hasSecurityPromptOpen(pane *SessionTab) bool {
-	return a.vaultDialog != nil || a.tofuOpen || (pane != nil && (pane.authPrompt != nil || pane.guardPrompt != nil))
+	return a.vaultDialog != nil || a.tofuOpen || a.jumpServerAuthPrompt() != nil || (pane != nil && (pane.authPrompt != nil || pane.guardPrompt != nil))
 }
 
 func (a *App) openSnippetPanel() {
@@ -83,6 +84,7 @@ func (p *snippetPanel) closeForm() {
 
 func (a *App) closeSnippetPanel() {
 	if p := a.snippets; p != nil {
+		p.closeScript()
 		p.closeForm()
 		p.clearPreview()
 		p.query, p.err = "", ""
@@ -105,6 +107,14 @@ func (a *App) cancelPaneSnippet(pane *SessionTab) {
 }
 
 func (a *App) startPaneSnippet(p *snippetPanel, item store.Snippet, execute bool) {
+	a.loadSnippetPreview(p, item.ID)
+	if p.previewID != item.ID {
+		return
+	}
+	if scriptNeedsPreview(p.previewCmd) {
+		a.openSnippetScript(p, item)
+		return
+	}
 	pane, live := p.pane, p.live
 	if !a.unlocked || live == nil || pane != a.activeSessionTab() || pane.conn.liveSession() != live ||
 		!item.AppliesTo(pane.host) || !live.SnippetReady() {
@@ -205,7 +215,7 @@ func (a *App) saveSnippetForm(p *snippetPanel) {
 		return
 	}
 	form.item.Tags = strings.FieldsFunc(form.tags, func(r rune) bool { return r == ',' || r == '，' })
-	command := []byte(form.command)
+	command := []byte(strings.ReplaceAll(form.command, "\r\n", "\n"))
 	_, err := a.store.SaveSnippet(context.Background(), a.vault, form.item, command)
 	crypto.Zeroize(command)
 	if err != nil {
@@ -229,6 +239,10 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 	dialog := ui.DialogBase(c.Key(p), &p.open, func(backdrop, panel ui.Element) {
 		styleModalPanel(c, backdrop, panel, 680)
 		panel.MaxHeight(610)
+		if p.script != nil {
+			a.renderScriptPanel(c, p, p.script)
+			return
+		}
 		modalHeader(c, a.tr("命令片段", "Snippets"), func() { p.open = false })
 		errorBanner(c, p.err)
 		if p.form != nil {
@@ -246,7 +260,9 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 				}
 			})
 		} else {
-			ui.Text(c, a.tr("当前无已连接的 SSH 窗格，仅支持管理片段。", "No connected SSH pane. Managing snippets only.")).FontSize(12).TextColor(palette.TextDim)
+			if len(a.hosts) == 0 {
+				ui.Text(c, a.tr("当前无已连接的 SSH 窗格，仅支持管理片段。", "No connected SSH pane. Managing snippets only.")).FontSize(12).TextColor(palette.TextDim)
+			}
 		}
 
 		filtered := a.filteredSnippets(p)
@@ -299,6 +315,9 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 						break
 					}
 				}
+			}
+			if subtleButton(c, a.tr("批量执行…", "Run on Hosts..."), 5, 10).Clicked() {
+				a.beginScript(p, store.Snippet{Scope: store.SnippetGlobal}, "")
 			}
 			if glowPrimaryButton(c, a.tr("新建片段", "New Snippet"), 5, 10).Clicked() {
 				p.clearPreview()
@@ -364,11 +383,20 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 					a.loadSnippetPreview(p, item.ID)
 				}
 			}
-			if applyDisabledButton(subtleButton(c, a.tr("填入", "Insert"), 4, 8), !canApply).Tooltip(a.tr("插入命令草稿到终端提示符（需手动回车）", "Insert command draft at prompt (manual Enter)")).Clicked() {
-				a.startPaneSnippet(p, item, false)
-			}
-			if applyDisabledButton(glowPrimaryButton(c, a.tr("执行", "Run"), 4, 8), !canApply).Tooltip(a.tr("立即发送并执行命令", "Send and execute immediately")).Clicked() {
-				a.startPaneSnippet(p, item, true)
+			if p.previewID == item.ID && scriptNeedsPreview(p.previewCmd) {
+				if glowPrimaryButton(c, a.tr("预览执行…", "Preview Run..."), 4, 8).Tooltip(a.tr("选择主机、填写参数并预览脚本", "Choose hosts, fill parameters and preview")).Clicked() {
+					a.openSnippetScript(p, item)
+				}
+			} else {
+				if subtleButton(c, a.tr("多机…", "Hosts..."), 4, 7).Clicked() {
+					a.openSnippetScript(p, item)
+				}
+				if applyDisabledButton(subtleButton(c, a.tr("填入", "Insert"), 4, 8), !canApply).Tooltip(a.tr("插入命令草稿到终端提示符（需手动回车）", "Insert command draft at prompt (manual Enter)")).Clicked() {
+					a.startPaneSnippet(p, item, false)
+				}
+				if applyDisabledButton(glowPrimaryButton(c, a.tr("执行", "Run"), 4, 8), !canApply).Tooltip(a.tr("立即发送并执行命令", "Send and execute immediately")).Clicked() {
+					a.startPaneSnippet(p, item, true)
+				}
 			}
 			if subtleButton(c, a.tr("编辑", "Edit"), 4, 7).Clicked() {
 				meta, command, err := a.store.ReadSnippet(context.Background(), a.vault, item.ID)
@@ -427,9 +455,7 @@ func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 			}
 		})
 		ui.Field(c, a.tr("命令 *", "Command *"), func() {
-			if ui.TextInput(c.Key("snippet-command"), &form.command).Label(a.tr("片段命令", "Command")).Placeholder(a.tr("单行命令，如 df -h", "Single-line command, e.g. df -h")).FillWidth().Submitted() {
-				a.saveSnippetForm(p)
-			}
+			ui.TextArea(c.Key("snippet-command"), &form.command).Label(a.tr("片段命令", "Command")).Placeholder(a.tr("支持多行，例如 journalctl -u {{service}}", "Multi-line script, e.g. journalctl -u {{service}}")).FillWidth().Height(112)
 		})
 		ui.Field(c, a.tr("适用范围", "Scope"), func() {
 			ui.PopoverMenuButton(c.Key("snippet-scope"), a.snippetScopeLabel(form.item), func(menu *ui.Menu) {

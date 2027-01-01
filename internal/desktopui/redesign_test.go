@@ -300,8 +300,8 @@ func runWorkspaceRoundTrip(t *testing.T, lang, name string, width, height int) {
 	}
 	click(app.tr("关闭编辑器", "Close Editor"))
 	click(app.tr("关闭文件抽屉", "Close SFTP drawer"))
-	if !view.Focused("Terminal") || !app.sidebarVisible() {
-		t.Fatal("original pane lost focus")
+	if !view.Focused("Terminal") || app.activeSessionTab() != first || app.sidebarVisible() {
+		t.Fatal("closing the drawer did not restore the focused pane and compact layout")
 	}
 	click(app.tr("锁定", "Lock"))
 	if app.unlocked || len(app.tabs) != 0 || app.appMenu.ItemByID(menuIDCommandPalette).IsEnabled() {

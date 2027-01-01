@@ -109,17 +109,18 @@ func (a *App) renderRecordingExport(c *ui.Context) {
 	if d == nil {
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 520)
+		styleModalPanel(c, backdrop, panel, 520)
 		modalHeader(c, "导出明文录像", a.closeRecordingExport)
 		if d.picking {
-			ui.Text(c, "正在选择保存位置…").TextColor(colTextMuted)
+			ui.Text(c, "正在选择保存位置…").TextColor(palette.TextMuted)
 			return
 		}
-		ui.Text(c, "导出的录像包含可读取的终端内容，请妥善保管。").TextColor(colWarn)
-		ui.Text(c, d.path).TextColor(colTextPrimary)
+		ui.Text(c, "导出的录像包含可读取的终端内容，请妥善保管。").TextColor(palette.Warn)
+		ui.Text(c, d.path).TextColor(palette.TextPrimary)
 		if d.overwrite {
-			ui.Text(c, "确认后将替换已有文件。").TextColor(colWarn)
+			ui.Text(c, "确认后将替换已有文件。").TextColor(palette.Warn)
 		}
 		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {

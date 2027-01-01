@@ -20,29 +20,27 @@ func renderBackendLabel() string {
 	return "Ghostty GPU"
 }
 
-func statusDotColor(status string) ui.Color {
+func statusDotColor(c *ui.Context, status string) ui.Color {
+	palette := colors(c)
 	switch status {
 	case "connected":
-		return colSuccess
+		return palette.Success
 	case "connecting":
-		return colWarn
+		return palette.Warn
 	case "error":
-		return colDangerDot
+		return palette.DangerDot
 	default:
-		return colTextDim
+		return palette.TextDim
 	}
 }
 
 func (a *App) renderWorkspaceBody(c *ui.Context) {
 	active := a.activeSessionTab()
-	if a.terminalFind != nil && (active != a.terminalFind.tab || active.term != a.terminalFind.term) {
-		a.closeTerminalFind()
-	}
-	a.bindWorkspaceShortcuts(c, active)
-	ui.Column(c.Key("workspace-body")).Fill().Background(colCanvasBg).Children(func() {
-		a.renderToolbar(c, active)
+	ui.Column(c.Key("workspace-body")).Fill().Background(colors(c).CanvasBg).Children(func() {
 		if active == nil {
 			a.renderEmptyWorkspace(c)
+		} else if a.fileWorkspace && a.hasFileDrawer() && a.monitor == nil {
+			a.renderFileWorkspace(c, active)
 		} else if active.kind == tabKindSSH && (active.remoteFiles != nil || a.monitor != nil) {
 			a.renderTerminalAndFiles(c, active)
 		} else {
@@ -131,7 +129,7 @@ func (a *App) isInactiveSplitPane(pane *SessionTab) bool {
 }
 
 func (a *App) inactivePaneDimColor() ui.Color {
-	if a.termPrefs.ColorScheme == "light" {
+	if a.lightTerminal() {
 		return ui.RGBA(0, 0, 0, 0.12)
 	}
 	return ui.RGBA(0, 0, 0, 0.18)
@@ -139,7 +137,7 @@ func (a *App) inactivePaneDimColor() ui.Color {
 
 func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 	if active == nil || active.term == nil {
-		ui.Box(c).Fill().Background(colCanvasBg)
+		ui.Box(c).Fill().Background(colors(c).CanvasBg)
 		return
 	}
 	box := ui.Box(c).Grow(1).Fill().ObserveInput(func(ev ui.InputEvent) {
@@ -155,7 +153,7 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 		}
 	})
 	if active.workspace != nil && active.workspace.syncInput.Load() && active.conn != nil && active.conn.liveSession() != nil {
-		box.Border(1.5, colWarn)
+		box.Border(1.5, colors(c).Warn)
 	}
 	if a.isInactiveSplitPane(active) {
 		dimColor := a.inactivePaneDimColor()
@@ -214,13 +212,15 @@ func (a *App) hasBlockingDialog(active *SessionTab) bool {
 }
 
 func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
-	if a.hasBlockingModal(active) || a.sidebarOverlay || a.sidebarControlsFocused() {
+	if a.hasBlockingModal(active) || a.sidebarOverlay {
 		return false
 	}
-	if active != nil && active.remoteFiles != nil && active.remoteFiles.hasActiveInput() {
+	if active != nil && active.remoteFiles.hasActiveInput() {
 		return false
 	}
-	return true
+	// A tab shortcut can move focus while the pinned search field still
+	// reports the previous frame's focus. Only an explicit request wins.
+	return !a.sidebarControlsFocused() || (active != nil && active.term != nil && a.terminalFocus == active.term)
 }
 
 func (a *App) renderEmptyWorkspace(c *ui.Context) {

@@ -12,7 +12,7 @@ func workspaceIcon(paths string) *ui.SVG {
 }
 
 var (
-	iconSidebarSVG     = workspaceIcon(`<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16M5.5 8h.5m-.5 4h.5"/>`)
+	iconTerminalSVG    = workspaceIcon(`<path d="M4 5l7 7-7 7m9 0h7"/>`)
 	iconPlusSVG        = workspaceIcon(`<path d="M12 4v16M4 12h16"/>`)
 	iconCloseSVG       = workspaceIcon(`<path d="M6 6l12 12M18 6L6 18"/>`)
 	iconSearchSVG      = workspaceIcon(`<circle cx="10.5" cy="10.5" r="6.75"/><path d="M16 16l5 5"/>`)
@@ -26,18 +26,21 @@ var (
 
 func (a *App) renderToolbar(c *ui.Context, active *SessionTab) {
 	blocked := a.hasOtherBlockingModal(active)
-	ui.Row(c.Key("workspace-toolbar")).Height(40).FillWidth().Padding(0, 9).Gap(4).
-		AlignItems(ui.Center).Background(colTopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).
+	ui.Row(c.Key("workspace-toolbar")).Height(48).FillWidth().Padding(0, 10).Gap(5).
+		AlignItems(ui.Center).Background(colors(c).CanvasBg).
 		Children(func() {
-			side := a.tr("显示侧边栏", "Show Sidebar")
-			if a.sidebarVisible() {
-				side = a.tr("隐藏侧边栏", "Hide Sidebar")
+			if active != nil {
+				label := a.selectorLabel(active)
+				if !a.showingSessionTree() {
+					if visible := a.renderSessionTabs(c, active); visible {
+						label = ""
+					}
+				}
+				a.renderSessionSelector(c, active, label)
 			}
-			sideTip := side + " (" + a.paletteShortcut("⌘B", "Ctrl+Shift+B") + ")"
-			iconToolButtonWithTip(c.Key("toggle-sidebar"), iconSidebarSVG, side, sideTip, false, blocked).
-				KeepFocus().OnClick(a.toggleSidebar)
-			iconToolButton(c.Key("workspace-new"), iconPlusSVG, a.tr("新建", "New"), false, blocked).
+			iconToolButton(c.Key("workspace-new"), iconPlusSVG, a.tr("新建", "New"), false, blocked).Size(28, 28).
 				PopoverMenuButton(a.newSessionMenu)
+			ui.Spacer(c)
 			palette := a.tr("命令面板", "Command Palette")
 			paletteTip := palette + " (" + a.paletteShortcut("⌘K", "Ctrl+Shift+K") + ")"
 			iconToolButtonWithTip(c.Key("workspace-palette"), iconSearchSVG, palette, paletteTip, false, !a.canOpenPalette()).
@@ -45,8 +48,7 @@ func (a *App) renderToolbar(c *ui.Context, active *SessionTab) {
 			if active == nil {
 				return
 			}
-			a.renderSessionSelector(c, active)
-			ui.Spacer(c)
+			ui.Box(c).Size(1, 18).Background(colors(c).Divider).Margin(0, 4)
 			ui.Row(c.Key(active.id)).Gap(4).AlignItems(ui.Center).Shrink(0).Disabled(blocked).Children(func() {
 				a.renderSessionActions(c, active)
 				iconToolButton(c.Key("session-more"), iconMoreSVG, a.tr("会话操作", "Session Actions"), false).
@@ -85,9 +87,10 @@ func (a *App) newSessionMenu(m *ui.Menu) {
 }
 
 func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
+	palette := colors(c)
 	switch {
 	case tab.hardwareWaiting && tab.status == "connecting":
-		ui.Text(c, a.tr("请触碰安全密钥", "Touch security key")).FontSize(12).TextColor(colWarn).SingleLine()
+		ui.Text(c, a.tr("请触碰安全密钥", "Touch security key")).FontSize(12).TextColor(palette.Warn).SingleLine()
 		subtleButton(c, a.tr("取消硬件签名", "Cancel Signing"), 4, 8).OnClick(func() {
 			a.cancelConnectingTab(tab)
 			tab.statusText = a.tr("硬件签名已取消", "Hardware signing canceled")
@@ -107,9 +110,6 @@ func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
 	}
 	if a.canToggleSyncInput() {
 		a.renderSyncControl(c, tab)
-		if a.isActivePaneZoomed() {
-			iconToolButton(c, iconRestorePaneSVG, a.tr("还原分屏", "Restore Panes"), true).OnClick(a.toggleWorkspacePaneZoom)
-		}
 	}
 	if live := recordingSession(tab); live != nil && live.RecordingPaused() {
 		subtleButton(c, a.tr("录制已暂停", "Paused"), 4, 8).Tooltip(a.tr("恢复录制", "Resume Recording")).OnClick(a.toggleActiveRecording)
@@ -118,27 +118,15 @@ func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
 		if n := tab.conn.liveSession().ActiveForwardCount(); n > 0 {
 			label := a.trf("端口转发 (%d)", "Forwards (%d)", n)
 			ui.ButtonBase(c.Key("active-forwards")).Label(label).Tooltip(label).Padding(4, 6).Radius(6).
-				Cursor(ui.CursorPointer).Background(colSurfaceBtn).OnClick(func() { a.openForwardPanel(tab) }).Children(func() {
+				Cursor(ui.CursorPointer).Background(palette.SurfaceBtn).OnClick(func() { a.openForwardPanel(tab) }).Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconForwardSVG).Size(16, 16).TextColor(colAccentText)
-					ui.Text(c, strconv.Itoa(n)).FontSize(12).TextColor(colTextPrimary)
+					ui.Icon(c, iconForwardSVG).Size(16, 16).TextColor(palette.AccentText)
+					ui.Text(c, strconv.Itoa(n)).FontSize(12).TextColor(palette.TextPrimary)
 				})
 			})
 		}
 	}
 	a.renderSplitMenu(c, tab)
-	if canMonitor(tab) {
-		iconToolButton(c.Key("server-monitor"), iconMonitorSVG, a.monitorLabel(), a.monitor != nil).
-			OnClick(func() { a.toggleMonitor(tab) })
-	}
-	if tab.supportsSSHChannels() && (tab.status == "connected" || tab.remoteFiles != nil) {
-		label := a.tr("远程文件", "Remote Files")
-		if tab.remoteFiles != nil && a.monitor == nil {
-			label = a.tr("关闭文件面板", "Close SFTP")
-		}
-		iconToolButton(c.Key("session-files"), iconFolderSVG, label, tab.remoteFiles != nil && a.monitor == nil).
-			OnClick(func() { a.toggleRemoteFiles(tab) })
-	}
 }
 
 func (a *App) renderSyncControl(c *ui.Context, tab *SessionTab) {
@@ -154,7 +142,7 @@ func (a *App) renderSyncControl(c *ui.Context, tab *SessionTab) {
 		names = append(names, a.paneLabel(target.pane))
 	}
 	label := a.trf("同步输入 %d", "Sync %d", len(targets))
-	subtleButton(c, label, 4, 8).Background(colWarnBg).Border(1, colWarnBorder).
+	subtleButton(c, label, 4, 8).Background(colors(c).WarnBg).Border(1, colors(c).WarnBorder).
 		Tooltip(strings.Join(names, "\n")).PopoverMenuButton(func(m *ui.Menu) {
 		if m.Item(a.tr("关闭同步输入", "Stop Sync Input")).Chosen() {
 			a.toggleWorkspaceSyncInput()

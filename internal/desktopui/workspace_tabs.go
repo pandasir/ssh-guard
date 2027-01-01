@@ -222,14 +222,15 @@ func (a *App) hostEnvSeverity(tab *SessionTab) envSeverity {
 	return best
 }
 
-func envAccentColor(sev envSeverity) ui.Color {
+func envAccentColor(c *ui.Context, sev envSeverity) ui.Color {
+	palette := colors(c)
 	switch sev {
 	case envProd:
-		return colDangerDot
+		return palette.DangerDot
 	case envStaging:
-		return colWarn
+		return palette.Warn
 	default:
-		return colDivider
+		return palette.Divider
 	}
 }
 
@@ -415,6 +416,7 @@ func (a *App) renderSplitMenu(c *ui.Context, pane *SessionTab) {
 }
 
 func (a *App) renderSplitPickerModal(c *ui.Context) {
+	palette := colors(c)
 	if !a.splitPicker.open {
 		return
 	}
@@ -425,23 +427,23 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 	}
 
 	m := ui.DialogBase(c, &a.splitPicker.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 420)
+		styleModalPanel(c, backdrop, panel, 420)
 
 		// Header: Title + Direction segmented toggle
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.tr("分屏连接", "Split Pane")).FontSize(15).Bold().TextColor(colTextPrimary)
-			ui.Row(c).Padding(2).Gap(2).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
+			ui.Text(c, a.tr("分屏连接", "Split Pane")).FontSize(15).Bold().TextColor(palette.TextPrimary)
+			ui.Row(c).Padding(2).Gap(2).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 				dirBtn := func(key, label string, vertical bool, icon *ui.SVG) {
 					selected := a.splitPicker.vertical == vertical
 					btn := ui.ButtonBase(c.Key(key)).Padding(4, 9).Radius(5).Cursor(ui.CursorPointer)
 					if selected {
-						btn.Background(colAccent)
+						btn.Background(palette.Accent)
 					} else if btn.Hovered() {
-						btn.Background(colSurfaceBtnHover)
+						btn.Background(palette.SurfaceBtnHover)
 					}
 					btn.Children(func() {
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							col := colTextSecondary
+							col := palette.TextSecondary
 							if selected {
 								col = ui.Hex("#ffffff")
 							}
@@ -461,7 +463,7 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 		// Search input
 		ui.SearchField(c.Key("split-picker-search"), &a.splitPicker.query).
 			Placeholder(a.tr("搜索主机名称 / IP / 用户名", "Search name, IP, or user")).
-			Background(colInputBg).Border(1, colBorder).Radius(7)
+			Background(palette.InputBg).Border(1, palette.Border).Radius(7)
 
 		q := strings.ToLower(strings.TrimSpace(a.splitPicker.query))
 		matchHost := func(name, addr, user string) bool {
@@ -479,21 +481,21 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 				renderRow := func(key, title, subtitle, badge string, onPick func()) {
 					btn := ui.ButtonBase(c.Key(key)).Label(title).FillWidth().Padding(8, 10).Radius(7).Cursor(ui.CursorPointer)
 					if btn.Hovered() {
-						btn.Background(colCardBgHover).Border(1, colBorderStrong)
+						btn.Background(palette.CardBgHover).Border(1, palette.BorderStrong)
 					} else {
-						btn.Background(colCardBg).Border(1, colBorder)
+						btn.Background(palette.CardBg).Border(1, palette.Border)
 					}
 					btn.Children(func() {
 						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Column(c).Gap(2).Shrink(1).Children(func() {
-								ui.Text(c, title).FontSize(12).Bold().TextColor(colTextPrimary).SingleLine()
+								ui.Text(c, title).FontSize(12).Bold().TextColor(palette.TextPrimary).SingleLine()
 								if subtitle != "" {
-									ui.Text(c, subtitle).FontSize(11).TextColor(colTextMuted).SingleLine()
+									ui.Text(c, subtitle).FontSize(11).TextColor(palette.TextMuted).SingleLine()
 								}
 							})
 							if badge != "" {
 								ui.Box(c).Padding(2, 6).Radius(4).Background(ui.RGBA(59, 130, 246, 0.14)).Children(func() {
-									ui.Text(c, badge).FontSize(10).TextColor(colAccentText).SingleLine()
+									ui.Text(c, badge).FontSize(10).TextColor(palette.AccentText).SingleLine()
 								})
 							}
 						})
@@ -530,7 +532,7 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 				}
 				if shown == 0 {
 					ui.Box(c).Padding(20, 0).Center().Children(func() {
-						ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(colTextDim)
+						ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(palette.TextDim)
 					})
 				}
 			})
@@ -543,69 +545,114 @@ func (a *App) renderSplitPickerModal(c *ui.Context) {
 }
 
 func (a *App) renderTerminalLayout(c *ui.Context, active *SessionTab) {
-	if active.workspace == nil || active.workspace.root.pane != nil {
-		a.renderTerminalPaneWithSafeguard(c, active)
-		return
+	var left float32
+	if a.sidebarDocked {
+		left = 5
 	}
-	if active.workspace.zoomed != nil {
-		if active.workspace.root.count() < 2 || active.workspace.root.forPane(active.workspace.zoomed) == nil {
-			active.workspace.zoomed = nil
-		} else {
-			a.renderTerminalPaneWithSafeguard(c, active.workspace.zoomed)
+	ui.Column(c.Key("terminal-layout")).Fill().Grow(1).MinHeight(0).Padding(0, 6, 6, left).Children(func() {
+		group := active.workspace
+		if group == nil || group.root.count() < 2 {
+			a.renderTerminalFrame(c, active, false)
 			return
 		}
-	}
-	a.renderTerminalSplit(c, active.workspace.root)
+		if group.zoomed != nil {
+			if group.root.forPane(group.zoomed) != nil {
+				a.renderTerminalFrame(c, group.zoomed, true)
+				return
+			}
+			group.zoomed = nil
+		}
+		a.renderTerminalSplit(c, group.root)
+	})
 }
 
-func (a *App) renderTerminalPaneWithSafeguard(c *ui.Context, pane *SessionTab) {
-	sev := a.hostEnvSeverity(pane)
-	if sev == envNone {
-		a.renderTerminalPane(c, pane)
-		return
+func (a *App) renderTerminalFrame(c *ui.Context, pane *SessionTab, split bool) {
+	palette := colors(c)
+	border := palette.Divider
+	if split && pane == a.activeSessionTab() {
+		border = palette.SuccessBorder
 	}
-	ui.Column(c).Grow(1).Fill().Children(func() {
-		ui.Box(c).FillWidth().Height(2).Background(envAccentColor(sev))
+	ui.Column(c.Key(pane.id)).Fill().Grow(1).MinHeight(0).Clip().Radius(9).Border(1, border).
+		Background(palette.TopBarBg).Children(func() {
+		if sev := a.hostEnvSeverity(pane); sev != envNone {
+			ui.Box(c).FillWidth().Height(2).Background(envAccentColor(c, sev))
+		}
+		if split {
+			a.renderPaneHeader(c, pane)
+		}
 		a.renderTerminalPane(c, pane)
 	})
 }
 
-func (a *App) renderPaneActions(c *ui.Context, pane *SessionTab) {
-	// Keep the hit area at the top right, clear of the terminal's input line.
-	bar := ui.Row(c.Key("pane-actions")).Absolute().Top(3).Right(4).Height(26).Width(104).
-		Radius(6).AlignItems(ui.Center).Justify(ui.End).ZIndex(1)
-	if !bar.Hovered() && !bar.FocusWithin() {
-		return
+func (a *App) renderPaneHeader(c *ui.Context, pane *SessionTab) {
+	palette := colors(c)
+	active := a.activeSessionTab()
+	blocked := a.hasOtherBlockingModal(active)
+	caption := a.panePosition(pane.workspace.root, pane)
+	if !sameSessionTarget(pane, active) {
+		caption = a.sessionName(pane)
 	}
-	bar.Background(colModalBg).Children(func() {
-		split := func(icon *ui.SVG, name string, vertical bool) {
-			iconToolButton(c, icon, name, false, pane.workspace.root.count() >= maxWorkspacePanes).OnClick(func() {
-				a.focusTerminalPane(pane)
-				a.splitTerminalPane(pane, pane.host.ID, vertical)
-			})
+	var directory string
+	if pane.conn != nil {
+		if live := pane.conn.liveSession(); live != nil {
+			directory = live.WorkingDirectory().Path
 		}
-		split(iconSplitRightSVG, a.tr("向右分屏", "Split Right"), false)
-		split(iconSplitDownSVG, a.tr("向下分屏", "Split Down"), true)
-		iconToolButton(c, iconExpandPaneSVG, a.tr("放大窗格", "Zoom Pane"), false).OnClick(func() {
+	}
+	zoom, zoomIcon := a.tr("放大窗格", "Zoom Pane"), iconExpandPaneSVG
+	if pane.workspace.zoomed != nil {
+		zoom, zoomIcon = a.tr("还原分屏", "Restore Panes"), iconRestorePaneSVG
+	}
+	toggleZoom := func() {
+		if !pane.closing && !a.hasOtherBlockingModal(a.activeSessionTab()) {
 			a.focusTerminalPane(pane)
 			a.toggleWorkspacePaneZoom()
+		}
+	}
+	ui.Row(c.Key("pane-header")).Height(33).FillWidth().AlignItems(ui.Center).Padding(0, 5, 0, 11).Gap(3).
+		BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider).Children(func() {
+		label := a.trf("切换窗格 %d %s", "Focus pane %d %s", pane.id, pane.displayName())
+		title := ui.ButtonBase(c.Key("focus")).Label(label).Tooltip(a.paneLabel(pane)).AccessSelected(pane == active).
+			Height(32).Grow(1).Basis(0).MinWidth(0).Cursor(ui.CursorPointer).Disabled(blocked)
+		title.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).FillWidth().Gap(8).Children(func() {
+				tint := palette.TextMuted
+				if pane == active {
+					tint = palette.Success
+				}
+				if pane.status != "connected" {
+					tint = statusDotColor(c, pane.status)
+				}
+				ui.Icon(c, iconTerminalSVG).Size(14, 14).TextColor(tint)
+				ui.Text(c, caption).SingleLine().TruncateMiddle().Shrink(1).FontSize(12).FontWeight(500).TextColor(palette.TextSecondary)
+				if directory != "" {
+					ui.Text(c, directory).SingleLine().TruncateMiddle().Shrink(1).FontSize(12).TextColor(palette.TextMuted)
+				}
+			})
 		})
-		iconToolButton(c, iconCloseSVG, a.tr("关闭窗格", "Close Pane"), false, !a.canCloseSessions()).
-			OnClick(func() { a.closeTabByID(pane.id) })
+		if title.DoubleClicked() {
+			toggleZoom()
+		} else if title.Clicked() {
+			a.touchActivity()
+			a.focusTerminalPane(pane)
+		}
+		if !a.showingSessionTree() && pane.workspace.zoomed == nil {
+			a.renderPaneSignals(c, []*SessionTab{pane})
+		}
+		iconToolButton(c.Key("zoom"), zoomIcon, zoom, false, blocked).Size(23, 23).OnClick(toggleZoom)
+		closeLabel := a.trf("关闭窗格 %d", "Close pane %d", pane.id)
+		iconToolButtonWithTip(c.Key("close"), iconCloseSVG, closeLabel, a.tr("关闭窗格", "Close Pane"), false, !a.canCloseSessions()).
+			Size(23, 23).OnClick(func() {
+			if a.canCloseSessions() && !pane.closing {
+				a.closeTabByID(pane.id)
+			}
+		})
 	})
 }
 
 func (a *App) renderTerminalSplit(c *ui.Context, node *terminalPaneLayout) {
 	if pane := node.pane; pane != nil {
-		ui.Column(c.Key(pane.id)).Fill().Children(func() {
-			ui.Box(c).Height(2).FillWidth().Background(envAccentColor(a.hostEnvSeverity(pane)))
-			a.renderTerminalPane(c, pane)
-			if pane == a.activeSessionTab() && a.terminalShouldAutoFocus(pane) {
-				ui.Box(c).Absolute().Top(3).Left(0).Width(2).Height(24).Background(colAccent).PassThrough()
-			}
-			if !a.hasBlockingModal(a.activeSessionTab()) {
-				a.renderPaneActions(c, pane)
-			}
+		ui.Box(c.Key(pane.id)).Fill().Padding(3).Children(func() {
+			a.renderTerminalFrame(c, pane, true)
 		})
 		return
 	}

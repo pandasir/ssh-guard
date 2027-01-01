@@ -106,6 +106,7 @@ func TestSessionNavigationEditedHostReconnect(t *testing.T) {
 	group.root = &terminalPaneLayout{first: group.root, second: &terminalPaneLayout{pane: peer}}
 	app.tabs = append(app.tabs, peer)
 	app.focusTerminalPane(peer)
+	app.toggleSidebar()
 	view := ui.NewTester(app.View, 1280, 820)
 	clickNavigation(t, view, "折叠 api #2")
 	if !group.collapsed || app.selectorLabel(peer) != "右" || !slices.Contains(view.Texts(), "api #2") {
@@ -153,6 +154,7 @@ func TestSessionNavigationWeakSelection(t *testing.T) {
 	app := newUnlockedTestApp(t)
 	pane := &SessionTab{id: 1, host: store.Host{ID: 1, Name: "api"}}
 	app.addWorkspaceTab(pane)
+	app.toggleSidebar()
 	view := ui.NewTester(app.View, 1280, 820)
 	row, ok := view.Find("切换会话 api")
 	if !ok {
@@ -187,6 +189,7 @@ func TestSessionNavigationFocusAndVisibility(t *testing.T) {
 	app.tabs = append(app.tabs, second)
 	local := &SessionTab{id: 3, kind: tabKindLocal, title: "本地终端 #1"}
 	app.addWorkspaceTab(local)
+	app.toggleSidebar()
 	view := ui.NewTester(app.View, 960, 640)
 	view.Frame()
 	clickNavigation(t, view, "切换窗格 2 prod-api")
@@ -271,9 +274,14 @@ func TestSessionNavigationBackgroundSignals(t *testing.T) {
 		}
 	}
 	peer.authPrompt = nil
-	first.hardwareWaiting = false
 	first.guardPrompt = nil
-	app.focusTerminalPane(first)
+	group.active = peer
+	view.Frame()
+	clickNavigation(t, view, "等待硬件签名")
+	if app.activeSessionTab() != first {
+		t.Fatal("group signal did not reveal the pane waiting for a signature")
+	}
+	first.hardwareWaiting = false
 	if peer.notifyState != "err" {
 		t.Fatal("sibling selection cleared completion")
 	}
@@ -372,12 +380,12 @@ func TestSidebarNavigationConnectAndSplit(t *testing.T) {
 		waitCond(t, 3*time.Second, func() bool {
 			app.uiMu.Lock()
 			defer app.uiMu.Unlock()
-			return len(app.tabs) == count && app.activeSessionTab().status == "connected" && app.sidebar.page == sessionsPage
+			return len(app.tabs) == count && app.activeSessionTab().status == "connected"
 		}, "sidebar activated a live pane")
 		view.Frame()
 	}
 	wait(1)
-	clickNavigation(t, view, "主机")
+	clickNavigation(t, view, "显示侧边栏")
 	if err := view.RightClick("选择主机 staging"); err != nil {
 		t.Fatal(err)
 	}
@@ -385,6 +393,10 @@ func TestSidebarNavigationConnectAndSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(2)
+	if !app.hostSearchVisible() {
+		t.Fatal("creating a split replaced the pinned inventory")
+	}
+	clickNavigation(t, view, "会话")
 	if !view.HasText("切换窗格 2 staging") || !view.HasText("右") {
 		t.Fatalf("new pane missing from tree: %v", view.Texts())
 	}

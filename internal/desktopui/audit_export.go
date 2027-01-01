@@ -109,10 +109,11 @@ func (a *App) renderAuditExport(c *ui.Context) {
 	if d == nil {
 		return
 	}
+	palette := colors(c)
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 540)
+		styleModalPanel(c, backdrop, panel, 540)
 		modalHeader(c, "导出审计记录", a.closeAuditExport)
-		ui.Text(c, "导出包含当前筛选条件下的全部记录和远端路径，凭据与历史详情不会导出。").TextColor(colTextMuted)
+		ui.Text(c, "导出包含当前筛选条件下的全部记录和远端路径，凭据与历史详情不会导出。").TextColor(palette.TextMuted)
 		old := d.format
 		ui.RadioGroup(c, func() { ui.Radio(c, &d.format, "csv", "CSV"); ui.Radio(c, &d.format, "ndjson", "NDJSON") }).Row().Gap(12)
 		if old != d.format {
@@ -123,10 +124,10 @@ func (a *App) renderAuditExport(c *ui.Context) {
 			a.chooseAuditExport(d)
 		}
 		if d.path != "" {
-			ui.Text(c, d.path).TextColor(colTextPrimary)
+			ui.Text(c, d.path).TextColor(palette.TextPrimary)
 		}
 		if d.overwrite {
-			ui.Text(c, "确认后将替换已有文件。").TextColor(colWarn)
+			ui.Text(c, "确认后将替换已有文件。").TextColor(palette.Warn)
 		}
 		errorBanner(c, d.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {

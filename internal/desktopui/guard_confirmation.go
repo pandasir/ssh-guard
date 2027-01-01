@@ -82,24 +82,25 @@ func (a *App) renderGuardConfirmation(c *ui.Context) {
 	if remaining < 0 {
 		remaining = 0
 	}
+	palette := colors(c)
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 600)
+		styleModalPanel(c, backdrop, panel, 600)
 		if remaining > 0 {
 			c.After(500 * time.Millisecond)
 		}
 		modalHeader(c, a.tr("确认执行命令", "Confirm Command"), func() { a.resolveGuardPrompt(tab, d, false) }, d.busy)
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+d.request.RuleName).TextColor(colWarn).SingleLine().Shrink(1)
-			ui.Box(c).Padding(2, 8).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-				ui.Text(c, a.trf("剩余 %ds", "%ds left", remaining)).FontSize(11).Bold().TextColor(colWarn).SingleLine()
+			ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+d.request.RuleName).TextColor(palette.Warn).SingleLine().Shrink(1)
+			ui.Box(c).Padding(2, 8).Radius(999).Background(palette.WarnBg).Border(1, palette.WarnBorder).Children(func() {
+				ui.Text(c, a.trf("剩余 %ds", "%ds left", remaining)).FontSize(11).Bold().TextColor(palette.Warn).SingleLine()
 			})
 		})
-		ui.Box(c).FillWidth().Padding(10).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+		ui.Box(c).FillWidth().Padding(10).Radius(8).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 			ui.Scroll(c.Key("guard-command")).MaxHeight(180).Children(func() {
-				ui.Text(c, d.request.Command).FontSize(12).TextColor(colTextPrimary)
+				ui.Text(c, d.request.Command).FontSize(12).TextColor(palette.TextPrimary)
 			})
 		})
-		ui.Text(c, a.tr("确认仅允许本次提交，超时或取消将丢弃命令。", "Approval applies to this submission only. Timeout or cancel discards it.")).FontSize(12).TextColor(colTextMuted)
+		ui.Text(c, a.tr("确认仅允许本次提交，超时或取消将丢弃命令。", "Approval applies to this submission only. Timeout or cancel discards it.")).FontSize(12).TextColor(palette.TextMuted)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if applyDisabledButton(subtleButton(c, a.tr("取消", "Cancel"), 6, 12), d.busy).Clicked() {
 				a.resolveGuardPrompt(tab, d, false)

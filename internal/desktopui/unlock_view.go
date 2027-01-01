@@ -91,14 +91,15 @@ func (a *App) renderUnlockView(c *ui.Context) {
 		btnLabel = a.tr("创建保险库", "Create Vault")
 	}
 
-	ui.Column(c).Fill().Center().Background(colCanvasBg).Children(func() {
+	palette := colors(c)
+	ui.Column(c).Fill().Center().Background(palette.CanvasBg).Children(func() {
 		ui.Column(c).Width(410).Padding(24).Gap(14).Radius(12).
-			Background(colModalBg).Border(1, colBorderStrong).
+			Background(palette.ModalBg).Border(1, palette.BorderStrong).
 			Children(func() {
 				ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconLockSVG).Size(18, 18).TextColor(colTextSecondary)
-						ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(colTextPrimary)
+						ui.Icon(c, iconLockSVG).Size(18, 18).TextColor(palette.TextSecondary)
+						ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(palette.TextPrimary)
 					})
 					toggleLabel := "EN"
 					nextLang := LangEn
@@ -114,11 +115,11 @@ func (a *App) renderUnlockView(c *ui.Context) {
 				})
 
 				if a.unlockInfo != "" {
-					bg, border, fg := colWarnBg, colWarnBorder, colWarn
+					bg, border, fg := palette.WarnBg, palette.WarnBorder, palette.Warn
 					if strings.HasPrefix(a.unlockInfo, "已") || strings.HasPrefix(a.unlockInfo, "Restored") || strings.HasPrefix(a.unlockInfo, "Vault") {
-						bg = colSelection
-						border = colBorderStrong
-						fg = colAccentText
+						bg = palette.Selection
+						border = palette.BorderStrong
+						fg = palette.AccentText
 					}
 					ui.Box(c).Padding(8, 10).Radius(6).
 						Background(bg).Border(1, border).

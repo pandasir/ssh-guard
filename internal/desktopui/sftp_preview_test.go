@@ -34,7 +34,7 @@ func TestSFTPPreviewKeyboardAndLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, tab := newEditorTestApp(t, dir)
-	for _, width := range []int{1280, 960} {
+	for _, width := range []int{1280, 1220, 1219, 960} {
 		view := ui.NewTester(app.View, width, 640)
 		view.Frame()
 		key := func(k ui.Key) {
@@ -50,7 +50,7 @@ func TestSFTPPreviewKeyboardAndLayout(t *testing.T) {
 			t.Fatal("opening path should only select the row")
 		}
 		otherWidth := 960
-		if width == 960 {
+		if width < 1220 {
 			otherWidth = 1280
 		}
 		view.SetSize(otherWidth, 640)
@@ -73,7 +73,7 @@ func TestSFTPPreviewKeyboardAndLayout(t *testing.T) {
 		if !preview.view.ReadOnly || preview.content == nil || preview.content.Len() != len("preview fixture") {
 			t.Fatalf("missing read-only buffer: %s", preview.message)
 		}
-		if _, visible := view.Find("文件列表"); visible != (width >= 1172) {
+		if _, visible := view.Find("文件列表"); visible != (width >= 1220) {
 			t.Fatalf("width %d, directory visible %v", width, visible)
 		}
 		after, ok := view.Find("Terminal")

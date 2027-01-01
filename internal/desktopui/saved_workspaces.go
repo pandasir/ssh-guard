@@ -240,7 +240,7 @@ func (a *App) renderWorkspaceDialog(c *ui.Context) {
 	}
 	closeDialog := func() { a.workspaceDialog = nil }
 	dialog := ui.DialogBase(c.Key(d), &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 500)
+		styleModalPanel(c, backdrop, panel, 500)
 		a.modalHeader(c, a.tr("工作区", "Workspaces"), closeDialog)
 		errorBanner(c, d.err)
 		if len(a.tabs) > 0 {
@@ -259,10 +259,10 @@ func (a *App) renderWorkspaceDialog(c *ui.Context) {
 				}
 			})
 			if slices.ContainsFunc(a.tabs, func(tab *SessionTab) bool { return tab.ephemeral && tab.savedAsID == 0 }) {
-				ui.Text(c, a.tr("临时连接将跳过，可先另存为主机。", "Temporary connections will be skipped. Save them as hosts to include them.")).FontSize(12).TextColor(colWarn)
+				ui.Text(c, a.tr("临时连接将跳过，可先另存为主机。", "Temporary connections will be skipped. Save them as hosts to include them.")).FontSize(12).TextColor(colors(c).Warn)
 			}
 		} else if len(a.workspaces) == 0 {
-			ui.Text(c, a.tr("请先打开已保存的主机或本地终端。", "Open a saved host or local terminal first.")).TextColor(colTextSecondary)
+			ui.Text(c, a.tr("请先打开已保存的主机或本地终端。", "Open a saved host or local terminal first.")).TextColor(colors(c).TextSecondary)
 		}
 		ui.Scroll(c.Key("workspaces")).MaxHeight(320).Gap(4).Children(func() {
 			for _, saved := range a.workspaces {

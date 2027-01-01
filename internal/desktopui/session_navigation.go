@@ -198,7 +198,10 @@ func (a *App) revealActiveSession() {
 		a.sidebar.sessionScroll = ui.ScrollState{}
 		return
 	}
-	a.sidebar.page = sessionsPage
+	// Keep a pinned inventory available while switching horizontal tabs.
+	if !a.sidebarVisible() {
+		a.sidebar.page = sessionsPage
+	}
 	if pane.workspace != nil {
 		pane.workspace.collapsed = false
 	}
@@ -226,25 +229,118 @@ func (a *App) selectorLabel(pane *SessionTab) string {
 	return ""
 }
 
-func (a *App) renderSessionSelector(c *ui.Context, active *SessionTab) {
-	if active == nil {
-		return
+func (a *App) showingSessionTree() bool {
+	return a.sidebarVisible() && a.sidebar.page == sessionsPage
+}
+
+// Return whether the active tab is fully visible so the selector can supply
+// its identity when a horizontal scroll pushes it offscreen.
+func (a *App) renderSessionTabs(c *ui.Context, active *SessionTab) bool {
+	var activeVisible bool
+	ui.ScrollHorizontal(c.Key("session-tabs")).Height(40).MinWidth(0).Shrink(1).Gap(4).
+		AlignItems(ui.Center).Scrollbars(false).Children(func() {
+		for _, pane := range a.workspaceTabs() {
+			row := a.renderSessionTab(c, pane, pane == active)
+			if pane == active {
+				activeVisible = row.InViewAmount(1)
+			}
+		}
+	})
+	return activeVisible
+}
+
+func (a *App) renderSessionTab(c *ui.Context, pane *SessionTab, selected bool) ui.Element {
+	palette := colors(c)
+	id := pane.id
+	icon := iconTerminalSVG
+	var storage [maxWorkspacePanes]*SessionTab
+	members := append(storage[:0], pane)
+	if group := pane.workspace; group != nil {
+		id = group.id
+		if group.root.count() > 1 {
+			members = group.root.orderedPanes(storage[:0])
+			icon = iconSplitRightSVG
+			if group.root.vertical {
+				icon = iconSplitDownSVG
+			}
+		}
 	}
-	label := a.selectorLabel(active)
+	name := a.sessionName(pane)
+	caption := name
+	if selected && a.hostSearchVisible() && a.sidebar.visibleHostPane == pane.id && name == pane.host.Name && pane.host.Username != "" {
+		caption = formatHostEndpoint(pane.host)
+	}
+	row := ui.Row(c.Key(id)).Height(32).MaxWidth(212).Shrink(0).AlignItems(ui.Center).Gap(3).Padding(0, 5, 0, 10).Radius(8)
+	text, glyph := palette.TextMuted, palette.TextMuted
+	if selected {
+		row.Background(palette.SurfaceBtn)
+		text, glyph = palette.TextPrimary, palette.Success
+		if a.sidebar.reveal {
+			row.ScrollIntoView()
+			a.sidebar.reveal = false
+		}
+	} else if row.Hovered() {
+		row.Background(palette.CardBgHover)
+		text = palette.TextPrimary
+	}
+	if pane.status != "connected" {
+		glyph = statusDotColor(c, pane.status)
+	}
+	row.Children(func() {
+		switcher := ui.ButtonBase(c.Key("select")).Label(a.tr("切换会话 ", "Switch to ") + name).
+			AccessSelected(selected).Height(30).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer).
+			Tooltip(strings.TrimSpace(a.paneLabel(pane) + "\n" + pane.statusText))
+		switcher.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(7).Shrink(1).MinWidth(0).Children(func() {
+				ui.Icon(c, icon).Size(15, 15).TextColor(glyph).Shrink(0)
+				ui.Text(c, caption).FontSize(13).FontWeight(500).SingleLine().TruncateMiddle().TextColor(text).Shrink(1)
+			})
+		})
+		switcher.OnClick(func() {
+			if !pane.closing && !a.hasOtherBlockingModal(a.activeSessionTab()) {
+				a.touchActivity()
+				a.focusTerminalPane(pane)
+			}
+		})
+		if !selected || len(members) == 1 || pane.workspace.zoomed != nil {
+			a.renderPaneSignals(c, members)
+		}
+		if selected || row.Hovered() || row.FocusWithin() {
+			label := a.trf("关闭会话 %d", "Close session %d", id)
+			tip := a.tr("关闭会话", "Close Session")
+			if len(members) > 1 {
+				tip = a.trf("关闭整组（%d 个窗格）", "Close group (%d panes)", len(members))
+			}
+			iconToolButtonWithTip(c.Key("close"), iconCloseSVG, label, tip, false, !a.canCloseSessions()).Size(20, 20).
+				OnClick(func() {
+					if a.canCloseSessions() && !pane.closing {
+						a.touchActivity()
+						a.closeWorkspaceTab(pane)
+					}
+				})
+		} else {
+			ui.Box(c).Size(20, 20)
+		}
+	})
+	return row
+}
+
+func (a *App) renderSessionSelector(c *ui.Context, active *SessionTab, label string) {
+	palette := colors(c)
 	btn := ui.ButtonBase(c.Key("session-selector")).Label(a.tr("会话选择器", "Session Switcher")).
 		Tooltip(a.paneLabel(active)).Height(28).MaxWidth(250).Shrink(1).Padding(0, 6).Radius(6).Cursor(ui.CursorPointer)
 	if btn.Hovered() {
-		btn.Background(colSurfaceBtnHover)
+		btn.Background(palette.SurfaceBtnHover)
 	}
 	btn.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(1).Children(func() {
 			if label != "" {
 				if env := a.hostEnvSeverity(active); env != envNone {
-					ui.Box(c).Size(2, 14).Background(envAccentColor(env))
+					ui.Box(c).Size(2, 14).Background(envAccentColor(c, env))
 				}
-				ui.Text(c, label).SingleLine().TruncateMiddle().FontSize(13).TextColor(colTextPrimary).Shrink(1)
+				ui.Text(c, label).SingleLine().TruncateMiddle().FontSize(13).TextColor(palette.TextPrimary).Shrink(1)
 			}
-			ui.Icon(c, iconChevronDownSVG).Size(14, 14).TextColor(colTextSecondary).Shrink(0)
+			ui.Icon(c, iconChevronDownSVG).Size(14, 14).TextColor(palette.TextSecondary).Shrink(0)
 		})
 	})
 	btn.Menu(func(m *ui.Menu) {
@@ -292,6 +388,7 @@ func (a *App) renderSessionTree(c *ui.Context) {
 }
 
 func (a *App) renderSessionRow(c *ui.Context, pane *SessionTab, members []*SessionTab, mixed bool, active *SessionTab) {
+	palette := colors(c)
 	group := pane.workspace
 	parent := len(members) > 0
 	child := !parent && group != nil && group.root.count() > 1
@@ -322,12 +419,12 @@ func (a *App) renderSessionRow(c *ui.Context, pane *SessionTab, members []*Sessi
 	}
 	if selected && (!parent || group.collapsed) {
 		if c.WindowActive() && (row.FocusWithin() || a.terminalShouldAutoFocus(pane)) {
-			row.Background(colSelection)
+			row.Background(palette.Selection)
 		} else {
-			row.Background(colSurfaceBtn)
+			row.Background(palette.SurfaceBtn)
 		}
 	} else if row.Hovered() {
-		row.Background(colCardBgHover)
+		row.Background(palette.CardBgHover)
 	}
 	if selected {
 		visible := row.InViewAmount(1)
@@ -362,16 +459,16 @@ func (a *App) renderSessionRow(c *ui.Context, pane *SessionTab, members []*Sessi
 					if group.root.vertical {
 						icon = iconSplitDownSVG
 					}
-					ui.Icon(c, icon).Size(16, 16).TextColor(colTextSecondary)
+					ui.Icon(c, icon).Size(16, 16).TextColor(palette.TextSecondary)
 				} else if !parent || group.collapsed {
 					if env := a.hostEnvSeverity(pane); env != envNone {
-						ui.Box(c).Size(2, 14).Background(envAccentColor(env)).Shrink(0)
+						ui.Box(c).Size(2, 14).Background(envAccentColor(c, env)).Shrink(0)
 					}
-					ui.Box(c).Size(6, 6).Radius(3).Background(statusDotColor(pane.status)).Shrink(0)
+					ui.Box(c).Size(6, 6).Radius(3).Background(statusDotColor(c, pane.status)).Shrink(0)
 				}
-				color := colTextSecondary
+				color := palette.TextSecondary
 				if selected {
-					color = colTextPrimary
+					color = palette.TextPrimary
 				}
 				ui.Text(c, label).FontSize(13).TextColor(color).SingleLine().TruncateMiddle().Shrink(1)
 			})
@@ -410,36 +507,48 @@ func (a *App) renderSessionRow(c *ui.Context, pane *SessionTab, members []*Sessi
 }
 
 func (a *App) renderPaneSignals(c *ui.Context, panes []*SessionTab) {
-	var auth, guard, signing bool
-	state := ""
+	palette := colors(c)
+	var auth, guard, signing, notification *SessionTab
 	for _, p := range panes {
-		auth = auth || p.authPrompt != nil
-		guard = guard || p.guardPrompt != nil
-		signing = signing || p.hardwareWaiting
-		if p.notifyState == "err" || state == "" {
-			state = p.notifyState
+		if p.authPrompt != nil && auth == nil {
+			auth = p
+		}
+		if p.guardPrompt != nil && guard == nil {
+			guard = p
+		}
+		if p.hardwareWaiting && signing == nil {
+			signing = p
+		}
+		if p.notifyState == "err" || (p.notifyState != "" && notification == nil) {
+			notification = p
 		}
 	}
-	if auth {
-		tip := a.tr("待认证", "Authentication required")
-		ui.Icon(c, iconKeySVG).Size(14, 14).TextColor(colWarn).Label(tip).Tooltip(tip)
+	// A collapsed group may be showing a different host from the source of
+	// a pending prompt. Its action must focus that exact pane.
+	signal := func(source *SessionTab, icon *ui.SVG, label string) {
+		if source == nil {
+			return
+		}
+		button := ui.ButtonBase(c.Key(label)).Size(18, 20).Center().Label(label).
+			Tooltip(label + " · " + a.paneLabel(source)).Cursor(ui.CursorPointer)
+		button.OnClick(func() {
+			if !source.closing && !a.hasOtherBlockingModal(a.activeSessionTab()) {
+				a.touchActivity()
+				a.focusTerminalPane(source)
+			}
+		}).Children(func() { ui.Icon(c, icon).Size(14, 14).TextColor(palette.Warn) })
 	}
-	if signing {
-		tip := a.tr("等待硬件签名", "Waiting for hardware signature")
-		ui.Icon(c, iconFingerprintSVG).Size(14, 14).TextColor(colWarn).Label(tip).Tooltip(tip)
-	}
-	if guard {
-		tip := a.tr("待确认", "Confirmation required")
-		ui.Icon(c, iconShieldLockSVG).Size(14, 14).TextColor(colWarn).Label(tip).Tooltip(tip)
-	}
-	if state != "" {
-		color, tip := colAccentLight, a.tr("后台有新提醒", "New background notification")
-		switch state {
+	signal(auth, iconKeySVG, a.tr("待认证", "Authentication required"))
+	signal(signing, iconFingerprintSVG, a.tr("等待硬件签名", "Waiting for hardware signature"))
+	signal(guard, iconShieldLockSVG, a.tr("待确认", "Confirmation required"))
+	if notification != nil {
+		color, tip := palette.AccentText, a.tr("后台有新提醒", "New background notification")
+		switch notification.notifyState {
 		case "ok":
-			color, tip = colSuccess, a.tr("后台长任务已完成", "Background command completed")
+			color, tip = palette.Success, a.tr("后台长任务已完成", "Background command completed")
 		case "err":
-			color, tip = colDangerDot, a.tr("后台长任务以非零状态退出", "Background command exited non-zero")
+			color, tip = palette.DangerDot, a.tr("后台长任务以非零状态退出", "Background command exited non-zero")
 		}
-		ui.Box(c).Size(6, 6).Radius(3).Background(color).Label(tip).Tooltip(tip)
+		ui.Box(c).Size(6, 6).Radius(3).Background(color).Label(tip).Tooltip(tip + " · " + a.paneLabel(notification))
 	}
 }

@@ -100,7 +100,7 @@ func TestLocalizedDesktopControls(t *testing.T) {
 		t.Run(tc.platform, func(t *testing.T) {
 			app := &App{lang: tc.lang, platform: tc.platform}
 			view := ui.NewTester(func(c *ui.Context) {
-				c.SetTheme(newDesktopTheme())
+				c.SetTheme(newDesktopTheme(false))
 				ui.Column(c).Fill().Center().Children(func() {
 					label := app.tr("锁定", "Lock")
 					tip := label + " (" + app.paletteShortcut("⌘⇧L", "Ctrl+Shift+L") + ")"

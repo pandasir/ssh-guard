@@ -62,6 +62,7 @@ func (a *App) dismissDrawer(tab *SessionTab, panel *remoteFilePanel) {
 	tab.remoteFiles = nil
 	if tab == a.activeSessionTab() {
 		a.fileFocus = false
+		a.fileWorkspace = false
 		a.terminalFocus = tab.term
 	}
 }
@@ -156,7 +157,7 @@ func (a *App) renderDrawerCloseActions(c *ui.Context, tab *SessionTab, panel *re
 		title = a.tr("取消检查并关闭文件栏？", "Cancel check and close files?")
 		keep = a.tr("继续检查", "Continue Check")
 	}
-	ui.Text(c, title).FontSize(15).Bold().TextColor(colTextPrimary)
+	ui.Text(c, title).FontSize(15).Bold().TextColor(colors(c).TextPrimary)
 	ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
 		if subtleButton(c, keep, 5, 10).AutoFocus().Clicked() {
 			a.answerDrawerClose(tab, panel, task, false)
@@ -174,7 +175,7 @@ func (a *App) renderDrawerCloseDialog(c *ui.Context, tab *SessionTab, panel *rem
 	task := panel.task
 	open := true
 	dialog := ui.DialogBase(c.Key(task), &open, func(background, body ui.Element) {
-		styleModalPanel(background, body, 420)
+		styleModalPanel(c, background, body, 420)
 		a.renderDrawerCloseActions(c, tab, panel, task)
 	})
 	if dialog.Dismissed() {

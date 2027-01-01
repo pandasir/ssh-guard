@@ -1777,6 +1777,13 @@ func TestAppMenuStateSync(t *testing.T) {
 	assertEnabled("min-font", menuIDZoomOut, false)
 	assertEnabled("min-font", menuIDZoomReset, true)
 
+	if app.appMenu.ItemByID(menuIDToggleSidebar).IsChecked() {
+		t.Fatal("opening the first tab should collapse the unpinned inventory")
+	}
+	app.toggleSidebar()
+	if !app.syncAppMenu() || !app.appMenu.ItemByID(menuIDToggleSidebar).IsChecked() {
+		t.Fatal("expected the sidebar menu item checked after expanding the inventory")
+	}
 	app.toggleSidebar()
 	if !app.syncAppMenu() {
 		t.Fatal("expected syncAppMenu to update after hiding sidebar")
@@ -1826,9 +1833,9 @@ func TestUIPrefsPersistenceAndFallback(t *testing.T) {
 	app.submitUnlock()
 	app.zoomTerminalFont(4) // 18pt
 	tester := ui.NewTester(app.View, 1280, 820)
-	tester.Press(212, 300)
-	tester.Move(256, 300)
-	tester.Release(256, 300)
+	tester.Press(workspaceRailWidth+212, 300)
+	tester.Move(workspaceRailWidth+256, 300)
+	tester.Release(workspaceRailWidth+256, 300)
 	tester.Frame()
 	if app.sidebarWidth != 256 {
 		t.Fatalf("drag did not resize the sidebar: %v", app.sidebarWidth)

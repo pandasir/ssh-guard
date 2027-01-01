@@ -87,9 +87,10 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 		prevTipSuffix = " (⌘⇧G)"
 	}
 
+	palette := colors(c)
 	bar := ui.Row(c.Key("terminal-find")).Absolute().ZIndex(1).Top(8).Right(12).MaxWidth(440).
 		Height(38).Padding(4, 8).Gap(4).AlignItems(ui.Center).
-		Background(colModalBg).Border(1, colBorderStrong).Radius(8).
+		Background(palette.ModalBg).Border(1, palette.BorderStrong).Radius(8).
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.45)).
 		OnShortcut(0, ui.KeyEscape, a.dismissTerminalFind)
 	bar.Children(func() {
@@ -104,7 +105,7 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 			active := f.mode == targetMode
 			btn := subtleButton(c.Key(key), text, 3, 6).Label(label).Tooltip(tip)
 			if active {
-				btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
+				btn.Background(palette.Selection).Border(1, palette.Accent.Alpha(0.55))
 			}
 			if btn.Clicked() {
 				if active {
@@ -129,18 +130,18 @@ func (a *App) renderTerminalFind(c *ui.Context, f *terminalFind) {
 
 		status := f.term.SearchStatus()
 		result := ""
-		resultColor := colTextSecondary
+		resultColor := palette.TextSecondary
 		switch {
 		case f.err != "":
 			result = f.err
-			resultColor = colDanger
+			resultColor = palette.Danger
 		case f.query == "":
 		case status.Searching:
 			result = a.tr("搜索中…", "Searching...")
 			c.After(20 * time.Millisecond)
 		case status.Total == 0:
 			result = a.tr("无匹配", "No matches")
-			resultColor = colTextMuted
+			resultColor = palette.TextMuted
 		default:
 			result = fmt.Sprintf("%d / %d", status.Selected, status.Total)
 		}

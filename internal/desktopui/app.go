@@ -153,14 +153,17 @@ type App struct {
 	snippets      *snippetPanel
 	sidebar         sidebarState
 	sidebarHidden   bool
+	autoHideSidebar bool
 	sidebarWidth    float32
 	sidebarOverlay  bool
 	sidebarDocked   bool
 	overlayReturn   *remoteFilePanel
 	sidebarResizing bool
 	workspaceWidth  float32
-	fileWidth       float32
-	fileFocus       bool
+	fileWidth           float32
+	fileFocus           bool
+	fileWorkspace       bool
+	fileWorkspaceHeight float32
 	forwardPanel   *forwardPanel
 	splitPicker    splitPickerState
 	commandPalette *commandPaletteState
@@ -266,7 +269,6 @@ func NewApp(opts Options) (*App, error) {
 		relaunchFn:      opts.RelaunchFn,
 		updateBackend:   opts.UpdateBackend,
 		skipLoadVT:      opts.SkipLoadVT,
-		theme:           newDesktopTheme(),
 		initialized:     initialized,
 		termFontSize:    DefaultTerminalFontSize,
 		termPrefs:       defaultTerminalPreferences(),
@@ -328,7 +330,7 @@ func (a *App) ensureTerminalRuntime() error {
 
 // Run opens the native MyGo window and blocks until quit; libghostty-vt loads lazily on first terminal use.
 func (a *App) Run() error {
-	mygo.Theme.SetSource(mygo.ThemeDark)
+	mygo.Theme.SetSource(a.nativeAppearance())
 	mygo.App.WhenReady(func() {
 		a.appMenu = a.buildAppMenu(goruntime.GOOS)
 		a.syncAppMenu()
@@ -341,7 +343,7 @@ func (a *App) Run() error {
 			MinWidth:        960,
 			MinHeight:       640,
 			StateKey:        "ssh-guard-main",
-			BackgroundColor: "#17181B",
+			BackgroundColor: a.windowBackground(),
 			Content:         ui.View(a.View),
 		})
 		a.win.OnClosed(func() {
@@ -552,26 +554,31 @@ func (a *App) shutdown(uiLocked bool) {
 	})
 }
 
-func newDesktopTheme() *ui.Theme {
-	t := *ui.DarkTheme().WithAccent(colAccent)
-	t.Background = colCanvasBg
-	t.Surface = colInputBg
-	t.SurfaceHover = colSurfaceBtnHover
-	t.SurfacePressed = colSurfaceBtnPress
-	t.Border = colBorderStrong
-	t.Text = colTextPrimary
-	t.TextMuted = colTextMuted
-	t.AccentHover = colAccentLight
-	t.AccentPressed = colAccentDark
-	t.AccentText = ui.Hex("#ffffff")
-	t.Danger = colDanger
-	t.Warning = colWarn
-	t.Success = colSuccess
-	t.Inverse = colSurfaceBtn
-	t.InverseText = colTextPrimary
-	t.Radius = 6
-	t.FontSize = 13
-	return &t
+func (a *App) lightAppearance() bool {
+	return a.theme != nil && !a.theme.Dark
+}
+
+func (a *App) nativeAppearance() mygo.ThemeSource {
+	if a.lightAppearance() {
+		return mygo.ThemeLight
+	}
+	return mygo.ThemeDark
+}
+
+func (a *App) windowBackground() string {
+	bg := a.theme.Background
+	return fmt.Sprintf("#%02x%02x%02x", bg.R, bg.G, bg.B)
+}
+
+func (a *App) setAppearance(light bool) {
+	if a.theme != nil && a.lightAppearance() == light {
+		return
+	}
+	a.theme = newDesktopTheme(light)
+	if a.win != nil {
+		mygo.Theme.SetSource(a.nativeAppearance())
+		_ = a.win.SetBackgroundColor(a.windowBackground())
+	}
 }
 
 // View is the top-level MyGo native UI frame builder.
@@ -586,7 +593,7 @@ func (a *App) View(c *ui.Context) {
 	}
 	defer a.syncAppMenu()
 	if a.theme == nil {
-		a.theme = newDesktopTheme()
+		a.theme = newDesktopTheme(false)
 	}
 	c.SetTheme(a.theme)
 	a.drainRecordingMaintenance()
@@ -684,9 +691,10 @@ func (a *App) closeSiblingModals() {
 }
 
 type uiPrefs struct {
+	LightAppearance        bool    `json:"light_appearance,omitempty"`
 	Language               string  `json:"language,omitempty"`
 	TermFontSize           float32 `json:"term_font_size"`
-	SidebarHidden          bool    `json:"sidebar_hidden"`
+	SidebarHidden          *bool   `json:"sidebar_hidden,omitempty"`
 	SidebarWidth           float32 `json:"sidebar_width,omitempty"`
 	TermCopyOnSelect       bool    `json:"term_copy_on_select,omitempty"`
 	TermRightClick         string  `json:"term_right_click,omitempty"`
@@ -712,9 +720,12 @@ func (a *App) uiPrefsPath() string {
 }
 
 func (a *App) loadUIPrefs() {
+	var prefs uiPrefs
+	defer func() { a.setAppearance(prefs.LightAppearance) }()
 	a.lang = LangZhCN
 	a.termFontSize = DefaultTerminalFontSize
 	a.sidebarHidden = false
+	a.autoHideSidebar = true
 	a.sidebarWidth = defaultSidebarWidth
 	a.termPrefs = defaultTerminalPreferences()
 	f, err := privatefile.OpenRegular(a.uiPrefsPath())
@@ -726,14 +737,17 @@ func (a *App) loadUIPrefs() {
 	if err != nil {
 		return
 	}
-	var prefs uiPrefs
 	if err := json.Unmarshal(data, &prefs); err != nil {
+		prefs = uiPrefs{}
 		return
 	}
 	if prefs.Language != "" {
 		a.lang = normalizeLanguage(prefs.Language)
 	}
-	a.sidebarHidden = prefs.SidebarHidden
+	if prefs.SidebarHidden != nil {
+		a.sidebarHidden = *prefs.SidebarHidden
+		a.autoHideSidebar = false
+	}
 	if prefs.SidebarWidth >= minSidebarWidth && prefs.SidebarWidth <= maxSidebarWidth {
 		a.sidebarWidth = prefs.SidebarWidth
 	}
@@ -786,10 +800,15 @@ func (a *App) saveUIPrefs() {
 	notifyLong := tp.NotifyLongCmd
 	autoReconnect := tp.AutoReconnect
 	fontLigatures := tp.FontLigatures
+	var sidebarHidden *bool
+	if !a.autoHideSidebar {
+		sidebarHidden = &a.sidebarHidden
+	}
 	payload, err := json.Marshal(uiPrefs{
+		LightAppearance:        a.lightAppearance(),
 		Language:               a.language(),
 		TermFontSize:           a.terminalFontSize(),
-		SidebarHidden:          a.sidebarHidden,
+		SidebarHidden:          sidebarHidden,
 		SidebarWidth:           a.sidebarWidth,
 		TermCopyOnSelect:       tp.CopyOnSelect,
 		TermRightClick:         tp.RightClick,

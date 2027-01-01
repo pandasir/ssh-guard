@@ -157,8 +157,9 @@ func (a *App) renderPastePreviewModal(c *ui.Context) {
 		a.clearPastePreview()
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 520)
+		styleModalPanel(c, backdrop, panel, 520)
 		title := a.trf("确认粘贴多行文本（共 %d 行）", "Confirm multi-line paste (%d lines)", d.lineCount)
 		if d.broadcast {
 			title = a.trf(
@@ -169,13 +170,13 @@ func (a *App) renderPastePreviewModal(c *ui.Context) {
 		}
 		a.modalHeader(c, title, a.cancelPastePreview)
 		for _, target := range d.recipients {
-			ui.Text(c, a.paneLabel(target.pane)).FontSize(12).TextColor(colWarn).SingleLine().TruncateMiddle()
+			ui.Text(c, a.paneLabel(target.pane)).FontSize(12).TextColor(palette.Warn).SingleLine().TruncateMiddle()
 		}
 
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(6).
-			Background(colInputBg).Border(1, colBorderStrong).
+			Background(palette.InputBg).Border(1, palette.BorderStrong).
 			Children(func() {
-				ui.Text(c, d.preview).Font("monospace").FontSize(12).TextColor(colTextSecondary)
+				ui.Text(c, d.preview).Font("monospace").FontSize(12).TextColor(palette.TextSecondary)
 			})
 
 		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
@@ -278,14 +279,15 @@ func (a *App) renderOpenURLModal(c *ui.Context) {
 	if d == nil {
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 480)
+		styleModalPanel(c, backdrop, panel, 480)
 		a.modalHeader(c, a.tr("打开外部链接？", "Open External Link?"), a.cancelOpenURLModal)
 
 		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).
-			Background(colInputBg).Border(1, colBorderStrong).
+			Background(palette.InputBg).Border(1, palette.BorderStrong).
 			Children(func() {
-				ui.Text(c, d.url).Font("monospace").FontSize(12).TextColor(colTextSecondary)
+				ui.Text(c, d.url).Font("monospace").FontSize(12).TextColor(palette.TextSecondary)
 			})
 
 		ui.Row(c).Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {

@@ -574,15 +574,16 @@ func (a *App) renderCommandPalette(c *ui.Context) {
 		a.commandPalette = nil
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 560)
+		styleModalPanel(c, backdrop, panel, 560)
 		panel.Padding(12).Gap(8)
 		// SearchField consumes Escape to clear the query. The palette closes
 		// in one step, so let the dialog handle Escape for a regular input.
 		hint := a.tr("搜索主机、会话或操作…", "Search hosts, sessions, or actions...")
 		input := ui.TextInput(c.Key("command-palette-input"), &p.query).
 			Label(hint).Placeholder(hint).FillWidth().Height(36).
-			Background(colInputBg).Border(1, colBorderStrong).Radius(6)
+			Background(palette.InputBg).Border(1, palette.BorderStrong).Radius(6)
 		if p.focusInput {
 			input.Focus()
 			p.focusInput = false
@@ -618,7 +619,7 @@ func (a *App) renderCommandPalette(c *ui.Context) {
 		ui.Scroll(c.Key("command-palette-list")).MaxHeight(340).Gap(2).Children(func() {
 			if len(filtered) == 0 {
 				ui.Box(c).Padding(24, 0).Center().Children(func() {
-					ui.Text(c, a.tr("未找到匹配项", "No matching commands or hosts")).FontSize(13).TextColor(colTextMuted)
+					ui.Text(c, a.tr("未找到匹配项", "No matching commands or hosts")).FontSize(13).TextColor(palette.TextMuted)
 				})
 				return
 			}
@@ -627,22 +628,22 @@ func (a *App) renderCommandPalette(c *ui.Context) {
 					FillWidth().Height(34).Padding(0, 10).Radius(6).Cursor(ui.CursorPointer).
 					Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10)
 				if i == selected {
-					row.Background(colSelection)
+					row.Background(palette.Selection)
 					if selected != previous || input.Changed() {
 						row.ScrollIntoView()
 					}
 				} else if row.Hovered() {
-					row.Background(colCardBgHover)
+					row.Background(palette.CardBgHover)
 				}
 				if item.subtitle != "" {
 					row.Tooltip(item.subtitle)
 				}
 				row.Children(func() {
-					ui.Text(c, item.title).FontSize(13).TextColor(colTextPrimary).SingleLine().TruncateMiddle().Shrink(1)
+					ui.Text(c, item.title).FontSize(13).TextColor(palette.TextPrimary).SingleLine().TruncateMiddle().Shrink(1)
 					if item.shortcut != "" {
-						ui.Text(c, item.shortcut).FontSize(12).TextColor(colTextMuted).SingleLine()
+						ui.Text(c, item.shortcut).FontSize(12).TextColor(palette.TextMuted).SingleLine()
 					} else if item.pane != nil || item.hostID != 0 {
-						ui.Text(c, item.category).FontSize(12).TextColor(colTextSecondary).SingleLine()
+						ui.Text(c, item.category).FontSize(12).TextColor(palette.TextSecondary).SingleLine()
 					}
 				})
 				if row.Clicked() {

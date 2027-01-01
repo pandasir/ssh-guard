@@ -227,9 +227,10 @@ func batchResultSummary(entries []sshproxy.SFTPBatchResult) string {
 }
 
 func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, canBrowse bool) {
+	palette := colors(c)
 	b := panel.batch
 	if b != nil && b.running {
-		ui.Column(c).Padding(6, 10).Gap(5).Background(colCardBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+		ui.Column(c).Padding(6, 10).Gap(5).Background(palette.CardBg).BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider).Children(func() {
 			a.renderBatchProgress(c, panel, a.tr("批量传输", "Batch Transfer"))
 		})
 		return
@@ -237,7 +238,7 @@ func (a *App) renderSFTPBatchBar(c *ui.Context, tab *SessionTab, panel *remoteFi
 	if !panel.batchMode && (b == nil || b.results == nil) {
 		return
 	}
-	ui.Row(c).Padding(5, 10).Gap(6).AlignItems(ui.Center).Background(colCardBg).BorderWidth(0, 0, 1, 0).BorderColor(colDivider).Children(func() {
+	ui.Row(c).Padding(5, 10).Gap(6).AlignItems(ui.Center).Background(palette.CardBg).BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider).Children(func() {
 		if panel.batchMode {
 			if applyDisabledButton(subtleButton(c, "批量上传", 4, 9), !canBrowse).Clicked() {
 				a.openSFTPBatch(tab, panel, true)
@@ -284,7 +285,7 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 		return
 	}
 	dialog := ui.DialogBase(c, &b.open, func(backdrop, body ui.Element) {
-		styleModalPanel(backdrop, body, 660)
+		styleModalPanel(c, backdrop, body, 660)
 		body.MaxHeight(650)
 		if panel.confirmingClose() {
 			a.renderDrawerCloseActions(c, tab, panel, panel.task)
@@ -295,7 +296,7 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 			title = "批量上传"
 		}
 		modalHeader(c, title, func() { b.open = false })
-		ui.Text(c, b.dir).TextColor(colTextMuted)
+		ui.Text(c, b.dir).TextColor(colors(c).TextMuted)
 		switch {
 		case b.results != nil:
 			renderSFTPBatchResults(c, b)
@@ -349,6 +350,7 @@ func (a *App) renderSFTPBatchDialog(c *ui.Context, tab *SessionTab, panel *remot
 }
 
 func (a *App) renderSFTPBatchUploadSelection(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, b *sftpBatchDialog) {
+	palette := colors(c)
 	ui.Row(c).Gap(7).Children(func() {
 		if subtleButton(c, "添加文件", 5, 10).Clicked() {
 			a.pickBatchPaths(tab, panel, b, false, nil)
@@ -358,8 +360,8 @@ func (a *App) renderSFTPBatchUploadSelection(c *ui.Context, tab *SessionTab, pan
 		}
 	})
 	if len(b.locals) == 0 {
-		ui.Box(c).Padding(12, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
-			ui.Text(c, "尚未选择本地文件或文件夹，请点击上方按钮添加。").FontSize(12).TextColor(colTextDim)
+		ui.Box(c).Padding(12, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+			ui.Text(c, "尚未选择本地文件或文件夹，请点击上方按钮添加。").FontSize(12).TextColor(palette.TextDim)
 		})
 		return
 	}
@@ -379,14 +381,15 @@ func (a *App) renderSFTPBatchUploadSelection(c *ui.Context, tab *SessionTab, pan
 }
 
 func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remoteFilePanel, b *sftpBatchDialog) {
+	palette := colors(c)
 	hasConflict := slices.ContainsFunc(b.plan.Items, func(item sshproxy.SFTPBatchItem) bool { return item.Conflict })
 	if len(b.inspect) > 0 {
 		ui.Text(c, fmt.Sprintf("共 %d 项，其中 %d 项需确认或告警。勾选允许覆盖的目标。", len(b.plan.Items), len(b.inspect)))
 	} else {
-		ui.Text(c, fmt.Sprintf("共 %d 项待传输，无覆盖冲突。", len(b.plan.Items))).TextColor(colSuccess)
+		ui.Text(c, fmt.Sprintf("共 %d 项待传输，无覆盖冲突。", len(b.plan.Items))).TextColor(palette.Success)
 	}
 	if b.plan.Notice != "" {
-		ui.Text(c, b.plan.Notice).TextColor(colWarn)
+		ui.Text(c, b.plan.Notice).TextColor(palette.Warn)
 	}
 	if hasConflict {
 		allApproved := true
@@ -398,7 +401,7 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 			}
 		}
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "覆盖使用暂存文件的权限、所有者和 ACL。").FontSize(11.5).TextColor(colWarn).Shrink(1)
+			ui.Text(c, "覆盖使用暂存文件的权限、所有者和 ACL。").FontSize(11.5).TextColor(palette.Warn).Shrink(1)
 			if ui.Checkbox(c.Key("batch-approve-all"), &allApproved, "全部允许覆盖").Changed() {
 				if b.approved == nil {
 					b.approved = make(map[string]bool)
@@ -426,7 +429,7 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 						b.approved[entry.Target] = allowed
 					}
 				} else {
-					ui.Text(row.Context, entry.Relative+" · "+entry.Issue).TextColor(colWarn).SingleLine()
+					ui.Text(row.Context, entry.Relative+" · "+entry.Issue).TextColor(palette.Warn).SingleLine()
 				}
 			})
 		})
@@ -438,27 +441,28 @@ func (a *App) renderSFTPBatchReview(c *ui.Context, tab *SessionTab, panel *remot
 				kind = "目录"
 			}
 			ui.Row(row.Context).Height(32).Gap(8).AlignItems(ui.Center).Tooltip(entry.Target).Children(func() {
-				ui.Text(row.Context, kind).FontSize(11).TextColor(colTextDim).SingleLine()
-				ui.Text(row.Context, entry.Relative).FontSize(12).TextColor(colTextPrimary).Grow(1).SingleLine()
+				ui.Text(row.Context, kind).FontSize(11).TextColor(palette.TextDim).SingleLine()
+				ui.Text(row.Context, entry.Relative).FontSize(12).TextColor(palette.TextPrimary).Grow(1).SingleLine()
 			})
 		})
 	}
 }
 
-func batchStateLabelAndColor(state sshproxy.BatchItemState) (string, ui.Color) {
+func batchStateLabelAndColor(c *ui.Context, state sshproxy.BatchItemState) (string, ui.Color) {
+	palette := colors(c)
 	switch state {
 	case sshproxy.BatchComplete:
-		return "成功", colSuccess
+		return "成功", palette.Success
 	case sshproxy.BatchFailed:
-		return "失败", colDanger
+		return "失败", palette.Danger
 	case sshproxy.BatchSkipped:
-		return "跳过", colWarn
+		return "跳过", palette.Warn
 	case sshproxy.BatchCanceled:
-		return "已取消", colTextMuted
+		return "已取消", palette.TextMuted
 	case sshproxy.BatchUnknown:
-		return "状态未知", colWarn
+		return "状态未知", palette.Warn
 	default:
-		return string(state), colTextSecondary
+		return string(state), palette.TextSecondary
 	}
 }
 
@@ -469,14 +473,14 @@ func renderSFTPBatchResults(c *ui.Context, b *sftpBatchDialog) {
 	}
 	ui.List(c.Key("batch-results"), &b.listState, len(b.results)).Height(290).Rows(func(row ui.ListRow) {
 		result := b.results[row.Index]
-		stateLabel, stateColor := batchStateLabelAndColor(result.State)
+		stateLabel, stateColor := batchStateLabelAndColor(row.Context, result.State)
 		ui.Column(row.Context).Height(47).Tooltip(result.Detail).Children(func() {
 			ui.Row(row.Context).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(row.Context, stateLabel).FontSize(12).Bold().TextColor(stateColor).SingleLine()
-				ui.Text(row.Context, result.Item.Relative).FontSize(12).TextColor(colTextPrimary).Grow(1).SingleLine()
+				ui.Text(row.Context, result.Item.Relative).FontSize(12).TextColor(colors(row.Context).TextPrimary).Grow(1).SingleLine()
 			})
 			if result.Detail != "" {
-				ui.Text(row.Context, result.Detail).TextColor(colTextMuted).FontSize(11).SingleLine()
+				ui.Text(row.Context, result.Detail).TextColor(colors(row.Context).TextMuted).FontSize(11).SingleLine()
 			}
 		})
 	})

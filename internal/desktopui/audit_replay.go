@@ -322,8 +322,9 @@ func (a *App) renderAuditModal(c *ui.Context) {
 		{Title: a.tr("详情", "Detail")},
 	}
 
+	palette := colors(c)
 	m := ui.DialogBase(c, &a.auditOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 920)
+		styleModalPanel(c, backdrop, panel, 920)
 		panel.Height(560)
 
 		a.modalHeader(c, a.trf("安全审计日志 (%d 条)", "Audit Logs (%d)", len(a.auditLogs)), func() {
@@ -378,7 +379,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 
 		if len(a.auditLogs) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, a.tr("暂无审计日志", "No audit logs")).FontSize(13).TextColor(colTextMuted)
+				ui.Text(c, a.tr("暂无审计日志", "No audit logs")).FontSize(13).TextColor(palette.TextMuted)
 			})
 		} else {
 			a.auditState.RowHeight = 34
@@ -388,19 +389,19 @@ func (a *App) renderAuditModal(c *ui.Context) {
 				case 0:
 					ui.Text(c, l.CreatedAt.Local().Format("2006-01-02 15:04:05")).FontSize(12).SingleLine()
 				case 1:
-					colColor := colAccentText
+					severityColor := palette.AccentText
 					if l.Severity == "WARN" {
-						colColor = colWarn
+						severityColor = palette.Warn
 					} else if l.Severity == "CRITICAL" {
-						colColor = colDanger
+						severityColor = palette.Danger
 					}
-					ui.Text(c, l.Severity).FontSize(12).Bold().TextColor(colColor).SingleLine()
+					ui.Text(c, l.Severity).FontSize(12).Bold().TextColor(severityColor).SingleLine()
 				case 2:
 					ui.Text(c, l.EventType).FontSize(12).SingleLine()
 				case 3:
 					ui.Text(c, l.HostName).FontSize(12).SingleLine()
 				case 4:
-					ui.Text(c, l.ClientIP).FontSize(12).TextColor(colTextMuted).SingleLine()
+					ui.Text(c, l.ClientIP).FontSize(12).TextColor(palette.TextMuted).SingleLine()
 				case 5:
 					detail := l.Detail
 					if l.RemotePath != "" {
@@ -420,7 +421,7 @@ func (a *App) renderAuditModal(c *ui.Context) {
 			}).Grow(1)
 		}
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.trf("第 %d 页", "Page %d", len(a.auditSearch.previous)+1)).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, a.trf("第 %d 页", "Page %d", len(a.auditSearch.previous)+1)).FontSize(12).TextColor(palette.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
 				if applyDisabledButton(subtleButton(c, a.tr("上一页", "Previous"), 4, 10), len(a.auditSearch.previous) == 0).Clicked() {
 					a.previousAuditPage()
@@ -455,11 +456,11 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 892)
+		styleModalPanel(c, backdrop, panel, 892)
 		panel.Height(520)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.trf("终端会话录像 (%d 条)", "Session Recordings (%d)", len(a.recordings))).FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.trf("终端会话录像 (%d 条)", "Session Recordings (%d)", len(a.recordings))).FontSize(16).Bold().TextColor(colors(c).TextPrimary)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if subtleButton(c, a.tr("保留策略", "Retention"), 4, 10).Clicked() {
 					a.openRecordingRetention()
@@ -475,7 +476,7 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 
 		if len(a.recordings) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, a.tr("暂无会话录像", "No recordings")).FontSize(13).TextColor(colTextMuted)
+				ui.Text(c, a.tr("暂无会话录像", "No recordings")).FontSize(13).TextColor(colors(c).TextMuted)
 			})
 		} else {
 			a.recState.RowHeight = 34
@@ -539,7 +540,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 	paused, speedStr, progress, finished, replayErr := rc.snapshot()
 
 	m := ui.DialogBase(c, &a.replayOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 940)
+		styleModalPanel(c, backdrop, panel, 940)
 		panel.Height(600)
 		panel.OnShortcut(0, ui.KeySpace, func() {
 			if !finished && replayErr == nil {
@@ -574,7 +575,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 			if finished {
 				progText += a.tr(" · 已播完", " · Finished")
 			}
-			ui.Text(c, progText).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, progText).FontSize(12).TextColor(colors(c).TextMuted)
 		})
 		if replayErr != nil {
 			errorBanner(c, a.trf("录像回放失败：%v", "Replay failed: %v", replayErr))
@@ -582,7 +583,7 @@ func (a *App) renderReplayModal(c *ui.Context) {
 
 		current := a.replay
 		if current != nil && current.term != nil {
-			ui.Box(c).Grow(1).FillWidth().Border(1, colBorder).Children(func() {
+			ui.Box(c).Grow(1).FillWidth().Border(1, colors(c).Border).Children(func() {
 				terminal.View(c.Key(current), current.term).Fill()
 			})
 		}

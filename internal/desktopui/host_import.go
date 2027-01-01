@@ -280,13 +280,14 @@ func (a *App) renderHostImport(c *ui.Context) {
 	if state == nil {
 		return
 	}
+	palette := colors(c)
 	m := ui.DialogBase(c, &state.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 620)
+		styleModalPanel(c, backdrop, panel, 620)
 		panel.MaxHeight(680)
 		modalHeader(c, "导入 OpenSSH 配置", a.closeHostImport)
 		switch {
 		case state.busy:
-			ui.Text(c, "正在处理配置…").TextColor(colTextMuted)
+			ui.Text(c, "正在处理配置…").TextColor(palette.TextMuted)
 		case state.err != "":
 			errorBanner(c, state.err)
 		}
@@ -304,9 +305,9 @@ func (a *App) renderHostImport(c *ui.Context) {
 					}
 				}
 			}
-			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(6, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
+			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(6, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 				ui.Text(c, fmt.Sprintf("可导入 %d 台 · 跳过 %d 台 · 已选 %d 台", importable, skipped, selectedCount)).
-					FontSize(12).TextColor(colTextMuted)
+					FontSize(12).TextColor(palette.TextMuted)
 				ui.Row(c).Gap(6).Children(func() {
 					if applyDisabledButton(subtleButton(c, "全选可导入", 3, 8), importable == 0 || selectedCount == importable).Clicked() {
 						for i := range state.rows {
@@ -333,7 +334,7 @@ func (a *App) renderHostImport(c *ui.Context) {
 				}
 			})
 		} else if !state.busy && state.err == "" {
-			ui.Text(c, "所选文件没有可导入的具体 Host 别名。").TextColor(colTextMuted)
+			ui.Text(c, "所选文件没有可导入的具体 Host 别名。").TextColor(palette.TextMuted)
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if subtleButton(c, "取消", 6, 12).Clicked() {
@@ -351,7 +352,8 @@ func (a *App) renderHostImport(c *ui.Context) {
 
 func renderHostImportRow(c *ui.Context, row *hostImportRow) {
 	p := row.profile
-	ui.Column(c).Gap(4).Padding(9).Background(colInputBg).Children(func() {
+	palette := colors(c)
+	ui.Column(c).Gap(4).Padding(9).Background(palette.InputBg).Children(func() {
 		v := store.Host{Address: p.Address, Port: p.Port, Username: p.Username}
 		if ui.Checkbox(c.Key("selected"), &row.selected, p.Name+"  ·  "+formatHostEndpoint(v)).
 			Disabled(p.Invalid || p.Conflict != "").Changed() {
@@ -359,10 +361,10 @@ func renderHostImportRow(c *ui.Context, row *hostImportRow) {
 			row.phraseGen++
 		}
 		if p.Conflict != "" {
-			ui.Text(c, "已跳过：与 "+p.Conflict+" 冲突。").TextColor(colWarn)
+			ui.Text(c, "已跳过：与 "+p.Conflict+" 冲突。").TextColor(palette.Warn)
 		}
 		for _, issue := range p.Issues {
-			ui.Text(c, issue).FontSize(11).TextColor(colWarn)
+			ui.Text(c, issue).FontSize(11).TextColor(palette.Warn)
 		}
 		if len(p.Jumps) > 0 {
 			var labels []string
@@ -373,7 +375,7 @@ func renderHostImportRow(c *ui.Context, row *hostImportRow) {
 				}
 				labels = append(labels, label)
 			}
-			ui.Text(c, "跳板："+strings.Join(labels, " → ")).FontSize(11).TextColor(colTextMuted)
+			ui.Text(c, "跳板："+strings.Join(labels, " → ")).FontSize(11).TextColor(palette.TextMuted)
 		}
 		if !row.selected {
 			row.phrase = ""
@@ -384,7 +386,7 @@ func renderHostImportRow(c *ui.Context, row *hostImportRow) {
 			if identity.Issue == "" {
 				options = append(options, identity.Path)
 			} else {
-				ui.Text(c, identity.Path+" · "+identity.Issue).FontSize(11).TextColor(colWarn)
+				ui.Text(c, identity.Path+" · "+identity.Issue).FontSize(11).TextColor(palette.Warn)
 			}
 		}
 		if len(options) > 1 {

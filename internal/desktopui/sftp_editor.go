@@ -212,23 +212,24 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 		a.closeRemoteTextEditor(panel)
 		return
 	}
+	palette := colors(c)
 	saveMod := ui.Ctrl
 	if a.isDarwin() {
 		saveMod = ui.Super
 	}
 	discardRequested := false
 	dialog := ui.DialogBase(c.Key(editor), &editor.open, func(backdrop, body ui.Element) {
-		styleModalPanel(backdrop, body, 790)
+		styleModalPanel(c, backdrop, body, 790)
 		body.MaxHeight(660)
 		body.OnShortcut(saveMod, ui.KeyS, func() {
 			a.saveRemoteTextEditor(tab, panel, editor)
 		})
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).Children(func() {
-				ui.Text(c, a.tr("编辑远程文本", "Edit Remote Text")).FontSize(16).Bold().TextColor(colTextPrimary)
+				ui.Text(c, a.tr("编辑远程文本", "Edit Remote Text")).FontSize(16).Bold().TextColor(palette.TextPrimary)
 				if editor.dirty() {
-					ui.Box(c).Padding(2, 7).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-						ui.Text(c, a.tr("● 未保存", "● Unsaved")).FontSize(11).TextColor(colWarn).SingleLine()
+					ui.Box(c).Padding(2, 7).Radius(999).Background(palette.WarnBg).Border(1, palette.WarnBorder).Children(func() {
+						ui.Text(c, a.tr("● 未保存", "● Unsaved")).FontSize(11).TextColor(palette.Warn).SingleLine()
 					})
 				}
 			})
@@ -236,9 +237,9 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 				discardRequested = true
 			}
 		})
-		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+editor.path).FontSize(12).TextColor(colTextSecondary)
+		ui.Text(c, tab.promptTarget(tab.host.Name)+" · "+editor.path).FontSize(12).TextColor(palette.TextSecondary)
 		if editor.loading {
-			ui.Text(c, a.tr("正在读取文件…", "Loading file…")).TextColor(colTextMuted)
+			ui.Text(c, a.tr("正在读取文件…", "Loading file…")).TextColor(palette.TextMuted)
 		}
 		errorBanner(c, editor.message)
 		if editor.revision != nil {
@@ -252,16 +253,16 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 					}
 				})
 			curSize := editor.size()
-			sizeCol := colTextSecondary
+			sizeCol := palette.TextSecondary
 			if curSize > sshproxy.MaxRemoteTextBytes {
-				sizeCol = colDanger
+				sizeCol = palette.Danger
 			}
 			ui.Text(c, formatByteSize(int64(curSize))+" / "+formatByteSize(sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(sizeCol)
 		}
 		if editor.confirmDiscard && editor.dirty() {
-			ui.Row(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).
+			ui.Row(c).Padding(8, 10).Radius(7).Background(palette.WarnBg).Border(1, palette.WarnBorder).
 				Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("有未保存修改，确认放弃吗？", "Discard unsaved changes?")).FontSize(12).TextColor(colWarn)
+				ui.Text(c, a.tr("有未保存修改，确认放弃吗？", "Discard unsaved changes?")).FontSize(12).TextColor(palette.Warn)
 				ui.Row(c).Gap(6).Children(func() {
 					if subtleButton(c, a.tr("继续编辑", "Keep Editing"), 4, 9).Clicked() {
 						editor.confirmDiscard = false

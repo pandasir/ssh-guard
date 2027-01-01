@@ -80,13 +80,14 @@ func (a *App) renderGuardRules(c *ui.Context) {
 	if d == nil {
 		return
 	}
+	palette := colors(c)
 	modal := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 760)
+		styleModalPanel(c, backdrop, panel, 760)
 		panel.MaxHeight(620)
 		modalHeader(c, a.tr("命令守卫规则", "Command Guard Rules"), a.closeGuardRules)
-		ui.Text(c, a.tr("策略修改在下次连接生效。硬阻断优先于确认放行。", "Changes apply to new connections. Hard blocks take precedence over confirmation.")).FontSize(12).TextColor(colTextMuted)
+		ui.Text(c, a.tr("策略修改在下次连接生效。硬阻断优先于确认放行。", "Changes apply to new connections. Hard blocks take precedence over confirmation.")).FontSize(12).TextColor(palette.TextMuted)
 		ui.Scroll(c.Key("guard-rules-scroll")).MaxHeight(410).Gap(7).Children(func() {
-			ui.Text(c, a.tr("内置规则", "Built-in Rules")).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("内置规则", "Built-in Rules")).Bold().TextColor(palette.TextPrimary)
 			for _, rule := range sshproxy.BuiltinGuardRules {
 				selected := d.actions[rule.ID] == "confirm"
 				if ui.Checkbox(c.Key("builtin-"+rule.ID), &selected, rule.Name+a.tr(" · 允许确认放行", " · Allow confirmation")).Changed() {
@@ -101,7 +102,7 @@ func (a *App) renderGuardRules(c *ui.Context) {
 					}
 				}
 			}
-			ui.Text(c, a.tr("自定义规则", "Custom Rules")).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("自定义规则", "Custom Rules")).Bold().TextColor(palette.TextPrimary)
 			for _, rule := range d.rules {
 				rule := rule
 				ui.Row(c.Key(fmt.Sprintf("custom-%d", rule.ID))).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -129,7 +130,7 @@ func (a *App) renderGuardRules(c *ui.Context) {
 					d.editingID, d.name, d.pattern, d.confirm = 0, "", "", false
 				}
 			})
-			ui.Text(c, a.tr("按主机豁免规则", "Host Exceptions")).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("按主机豁免规则", "Host Exceptions")).Bold().TextColor(palette.TextPrimary)
 			hosts := make([]store.HostLabel, 0, len(a.hosts))
 			for _, host := range a.hosts {
 				hosts = append(hosts, store.HostLabel{ID: host.ID, Name: host.Name})

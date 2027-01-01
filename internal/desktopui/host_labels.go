@@ -117,12 +117,13 @@ func (a *App) inventoryFilterMenu(m *ui.Menu) {
 }
 
 func (a *App) renderHostFormLabels(c *ui.Context, form *hostFormState) {
+	palette := colors(c)
 	if len(a.hostGroups) > 0 {
 		ui.Field(c, a.tr("分组", "Group"), func() {
 			labelPicker(c.Key("host-group"), &form.groupID, []store.HostLabel{{Name: a.tr("未分组", "Ungrouped")}}, a.hostGroups)
 		})
 	} else {
-		ui.Text(c, a.tr("暂无分组，可在侧边栏筛选栏中管理分组和标签。", "No groups yet. Manage groups & tags from the sidebar.")).FontSize(12).TextColor(colTextDim)
+		ui.Text(c, a.tr("暂无分组，可在侧边栏筛选栏中管理分组和标签。", "No groups yet. Manage groups & tags from the sidebar.")).FontSize(12).TextColor(palette.TextDim)
 	}
 	if len(a.hostTags) > 0 {
 		ui.Field(c, a.tr("标签", "Tags"), func() {
@@ -130,14 +131,14 @@ func (a *App) renderHostFormLabels(c *ui.Context, form *hostFormState) {
 				for _, tag := range a.hostTags {
 					selected := slices.Contains(form.tagIDs, tag.ID)
 					chip := ui.ButtonBase(c.Key(fmt.Sprintf("host-tag-%d", tag.ID))).Padding(4, 10).Radius(999).Cursor(ui.CursorPointer)
-					bg, border, fg := colInputBg, colBorder, colTextSecondary
+					bg, border, fg := palette.InputBg, palette.Border, palette.TextSecondary
 					if selected {
-						bg = ui.RGBA(59, 130, 246, 0.20)
-						border = ui.RGBA(96, 165, 250, 0.55)
-						fg = colAccentText
+						bg = palette.Selection
+						border = palette.Accent.Alpha(0.55)
+						fg = palette.AccentText
 					} else if chip.Hovered() {
-						bg = colSurfaceBtnHover
-						border = colBorderStrong
+						bg = palette.SurfaceBtnHover
+						border = palette.BorderStrong
 					}
 					chip.Background(bg).Border(1, border).Children(func() {
 						prefix := ""
@@ -196,8 +197,9 @@ func (a *App) renderHostLabels(c *ui.Context) {
 	if !d.open {
 		return
 	}
+	palette := colors(c)
 	ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 440)
+		styleModalPanel(c, backdrop, panel, 440)
 		panel.MaxHeight(560)
 		modalHeader(c, a.tr("分组和标签", "Groups & Tags"), func() { d.open = false })
 		previous := d.kind
@@ -216,21 +218,21 @@ func (a *App) renderHostLabels(c *ui.Context) {
 		}
 		ui.Scroll(c.Key("labels-list")).MaxHeight(240).Gap(5).Children(func() {
 			if len(labels) == 0 {
-				ui.Box(c).Padding(12, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, emptyMsg).FontSize(12).TextColor(colTextDim)
+				ui.Box(c).Padding(12, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+					ui.Text(c, emptyMsg).FontSize(12).TextColor(palette.TextDim)
 				})
 				return
 			}
 			for _, label := range labels {
 				activeLabel := label.ID == d.editing
-				rowBg := colInputBg
-				rowBorder := colBorder
+				rowBg := palette.InputBg
+				rowBorder := palette.Border
 				if activeLabel {
-					rowBg = ui.RGBA(59, 130, 246, 0.14)
-					rowBorder = ui.RGBA(96, 165, 250, 0.45)
+					rowBg = palette.Selection
+					rowBorder = palette.Accent.Alpha(0.45)
 				}
 				ui.Row(c.Key(label.ID)).AlignItems(ui.Center).Gap(8).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).Children(func() {
-					ui.Text(c, label.Name).Grow(1).SingleLine().TextColor(colTextPrimary)
+					ui.Text(c, label.Name).Grow(1).SingleLine().TextColor(palette.TextPrimary)
 					if subtleButton(c, a.tr("重命名", "Rename"), 3, 9).Clicked() {
 						d.selectLabel(label.ID, label.Name)
 					}
@@ -241,7 +243,7 @@ func (a *App) renderHostLabels(c *ui.Context) {
 			}
 		})
 		if d.deleting.ID != 0 {
-			ui.Text(c, a.trf("删除 %q？主机和凭据会保留。", "Delete %q? Hosts and credentials are kept.", d.deleting.Name)).TextColor(colWarn)
+			ui.Text(c, a.trf("删除 %q？主机和凭据会保留。", "Delete %q? Hosts and credentials are kept.", d.deleting.Name)).TextColor(palette.Warn)
 			ui.Row(c).Gap(5).Children(func() {
 				if subtleButton(c, a.tr("取消删除", "Cancel"), 4, 10).Clicked() {
 					d.deleting = store.HostLabel{}

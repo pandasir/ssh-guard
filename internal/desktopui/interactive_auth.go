@@ -150,13 +150,14 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 		return
 	}
 	challenge := d.challenge
+	palette := colors(c)
 	modal := ui.DialogBase(c.Key(d), &d.open, func(backdrop, panel ui.Element) {
 		if len(d.accounts) > 0 {
-			styleModalPanel(backdrop, panel, 400)
+			styleModalPanel(c, backdrop, panel, 400)
 			_, height := c.Size()
 			panel.MaxHeight(min(480, height-32))
 			modalHeader(c, a.tr("选择资产账号", "Select Asset Account"), func() { a.finishSSHAuthPrompt(tab, d, false) })
-			ui.Text(c, tab.promptTarget(tab.host.Name)).TextColor(colTextSecondary).SingleLine().TruncateMiddle()
+			ui.Text(c, tab.promptTarget(tab.host.Name)).TextColor(palette.TextSecondary).SingleLine().TruncateMiddle()
 			ui.Scroll(c.Key("jump-accounts")).Shrink(1).Gap(4).Children(func() {
 				for i, account := range d.accounts {
 					if subtleButton(c.Key(i), sshPromptText(account), 7, 12).FillWidth().Clicked() {
@@ -170,18 +171,18 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 			}
 			return
 		}
-		styleModalPanel(backdrop, panel, 520)
+		styleModalPanel(c, backdrop, panel, 520)
 		panel.MaxHeight(620)
 		modalHeader(c, a.tr("SSH 交互认证", "SSH Interactive Auth"), func() { a.finishSSHAuthPrompt(tab, d, false) })
 		endpoint := challenge.Endpoint
 		if challenge.User != "" {
 			endpoint = challenge.User + "@" + endpoint
 		}
-		ui.Text(c, tab.promptTarget(challenge.HostName+" · "+endpoint)).TextColor(colTextMuted).SingleLine().TruncateMiddle()
+		ui.Text(c, tab.promptTarget(challenge.HostName+" · "+endpoint)).TextColor(palette.TextMuted).SingleLine().TruncateMiddle()
 		ui.Scroll(c.Key("ssh-auth-fields")).MaxHeight(410).Gap(8).Children(func() {
 			if challenge.Instruction != "" {
-				ui.Box(c).Padding(8, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, sshPromptText(challenge.Instruction)).FontSize(12).TextColor(colTextSecondary)
+				ui.Box(c).Padding(8, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+					ui.Text(c, sshPromptText(challenge.Instruction)).FontSize(12).TextColor(palette.TextSecondary)
 				})
 			}
 			lastIdx := len(challenge.Questions) - 1

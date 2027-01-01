@@ -104,8 +104,8 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 		}
 	}
 	check(1280, true, 320)
-	check(1172, true, 320)
-	check(1171, false, 320)
+	check(1220, true, 320)
+	check(1219, false, 320)
 	check(960, false, 320)
 	if app.sidebarHidden {
 		t.Fatal("automatic layout changed saved visibility")
@@ -125,8 +125,8 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 	if err := view.ChooseMenuItem("文件专注"); err != nil {
 		t.Fatal(err)
 	}
-	check(1280, false, 640)
-	check(1920, false, 960)
+	check(1280, false, (1280-workspaceRailWidth)/2)
+	check(1920, false, (1920-workspaceRailWidth)/2)
 	app.toggleFileFocus()
 	check(1280, true, 356)
 	view.Advance(time.Second)
@@ -135,7 +135,7 @@ func TestSFTPPanelRendersWithTerminalTabs(t *testing.T) {
 	check(1280, true, 320)
 	app.sidebarWidth = 282
 	check(1220, false, 320)
-	check(1242, true, 320)
+	check(1290, true, 320)
 	check(960, false, 320)
 	app.toggleSidebar()
 	app.toggleSidebar()

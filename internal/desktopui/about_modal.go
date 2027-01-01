@@ -29,24 +29,25 @@ func (a *App) renderAboutModal(c *ui.Context) {
 		return
 	}
 
+	palette := colors(c)
 	m := ui.DialogBase(c, &a.aboutOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 460)
+		styleModalPanel(c, backdrop, panel, 460)
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.tr("关于 SSH-Guard", "About SSH-Guard")).FontSize(16).Bold().TextColor(colTextPrimary)
+			ui.Text(c, a.tr("关于 SSH-Guard", "About SSH-Guard")).FontSize(16).Bold().TextColor(palette.TextPrimary)
 			ui.Box(c).Padding(2, 8).Radius(999).
-				Background(ui.RGBA(59, 130, 246, 0.14)).Border(1, ui.RGBA(96, 165, 250, 0.34)).
+				Background(palette.Selection).Border(1, palette.Accent.Alpha(0.34)).
 				Children(func() {
-					ui.Text(c, "v"+appDisplayVersion()).FontSize(11).Bold().TextColor(colAccentText)
+					ui.Text(c, "v"+appDisplayVersion()).FontSize(11).Bold().TextColor(palette.AccentText)
 				})
 		})
 
-		ui.Text(c, a.tr("零信任离线 SSH 原生桌面客户端", "Local-first zero-trust SSH desktop client")).FontSize(12).TextColor(colTextMuted)
+		ui.Text(c, a.tr("零信任离线 SSH 原生桌面客户端", "Local-first zero-trust SSH desktop client")).FontSize(12).TextColor(palette.TextMuted)
 
 		ui.Column(c).Padding(10, 12).Gap(5).Radius(8).
-			Background(colInputBg).Border(1, colBorder).Children(func() {
-			ui.Text(c, a.trf("环境: %s · %s", "Runtime: %s · %s", renderBackendLabel(), a.platform)).FontSize(12).TextColor(colTextSecondary)
-			ui.Text(c, a.trf("数据目录: %s", "Data Dir: %s", a.dataDir)).FontSize(12).TextColor(colTextMuted)
+			Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+			ui.Text(c, a.trf("环境: %s · %s", "Runtime: %s · %s", renderBackendLabel(), a.platform)).FontSize(12).TextColor(palette.TextSecondary)
+			ui.Text(c, a.trf("数据目录: %s", "Data Dir: %s", a.dataDir)).FontSize(12).TextColor(palette.TextMuted)
 		})
 
 		a.renderAboutUpdatePanel(c)
@@ -59,20 +60,21 @@ func (a *App) renderAboutModal(c *ui.Context) {
 }
 
 func (a *App) renderAboutUpdatePanel(c *ui.Context) {
+	palette := colors(c)
 	switch a.update.phase {
 	case updateChecking:
 		ui.Row(c).Padding(10, 12).Gap(8).AlignItems(ui.Center).Radius(8).
-			Background(colInputBg).Border(1, colBorder).Children(func() {
+			Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 			ui.Spinner(c).Label(a.tr("正在检查更新", "Checking for updates"))
-			ui.Text(c, a.tr("正在检查最新版本...", "Checking for updates...")).FontSize(12).TextColor(colTextSecondary)
+			ui.Text(c, a.tr("正在检查最新版本...", "Checking for updates...")).FontSize(12).TextColor(palette.TextSecondary)
 		})
 
 	case updateUpToDate:
 		ui.Box(c).Padding(10, 12).Radius(8).
-			Background(colSuccessBg).Border(1, colSuccessBorder).
+			Background(palette.SuccessBg).Border(1, palette.SuccessBorder).
 			Children(func() {
 				ui.Text(c, a.trf("当前已是最新版本 (v%s)", "You're up to date (v%s)", appDisplayVersion())).
-					FontSize(12).TextColor(colSuccess)
+					FontSize(12).TextColor(palette.Success)
 			})
 
 	case updateAvailable:
@@ -81,24 +83,24 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 			return
 		}
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
-			Background(colInputBg).Border(1, colBorder).Children(func() {
+			Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.tr("发现新版本 v", "Update available: v")+offer.Version).FontSize(13).Bold().TextColor(colAccentText)
+				ui.Text(c, a.tr("发现新版本 v", "Update available: v")+offer.Version).FontSize(13).Bold().TextColor(palette.AccentText)
 				if !offer.Date.IsZero() {
-					ui.Text(c, offer.Date.Format("2006-01-02")).FontSize(11).TextColor(colTextMuted)
+					ui.Text(c, offer.Date.Format("2006-01-02")).FontSize(11).TextColor(palette.TextMuted)
 				}
 			})
 			if offer.Notes != "" {
 				ui.Scroll(c).MaxHeight(120).Padding(8, 10).Radius(6).
-					Background(colCardBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, offer.Notes).FontSize(12).TextColor(colTextSecondary)
+					Background(palette.CardBg).Border(1, palette.Border).Children(func() {
+					ui.Text(c, offer.Notes).FontSize(12).TextColor(palette.TextSecondary)
 				})
 			}
 			if !offer.CanInstall && offer.FallbackReason != "" {
 				ui.Box(c).Padding(8, 10).Radius(6).
-					Background(colWarnBg).Border(1, colWarnBorder).
+					Background(palette.WarnBg).Border(1, palette.WarnBorder).
 					Children(func() {
-						ui.Text(c, offer.FallbackReason).FontSize(11).TextColor(colWarn)
+						ui.Text(c, offer.FallbackReason).FontSize(11).TextColor(palette.Warn)
 					})
 			}
 		})
@@ -125,10 +127,10 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 		}
 
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
-			Background(colInputBg).Border(1, colBorder).Children(func() {
+			Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.tr("正在下载并校验 v", "Downloading & verifying v")+ver).FontSize(12).Bold().TextColor(colTextPrimary)
-				ui.Text(c, progressText).FontSize(11).TextColor(colTextMuted)
+				ui.Text(c, a.tr("正在下载并校验 v", "Downloading & verifying v")+ver).FontSize(12).Bold().TextColor(palette.TextPrimary)
+				ui.Text(c, progressText).FontSize(11).TextColor(palette.TextMuted)
 			})
 			ui.Progress(c, progressVal).Label(a.tr("更新下载进度", "Update download progress"))
 		})
@@ -139,25 +141,25 @@ func (a *App) renderAboutUpdatePanel(c *ui.Context) {
 			ver = a.update.offer.Version
 		}
 		ui.Column(c).Padding(10, 12).Gap(8).Radius(8).
-			Background(colSuccessBg).Border(1, colSuccessBorder).
+			Background(palette.SuccessBg).Border(1, palette.SuccessBorder).
 			Children(func() {
 				ui.Text(c, a.trf("新版本 v%s 已下载并通过签名校验，重启即可完成更新。", "Version v%s verified. Restart to install.", ver)).
-					FontSize(12).Bold().TextColor(colSuccess)
+					FontSize(12).Bold().TextColor(palette.Success)
 				if active := a.activeSessionCount(); active > 0 {
 					ui.Box(c).Padding(8, 10).Radius(6).
-						Background(colWarnBg).Border(1, colWarnBorder).
+						Background(palette.WarnBg).Border(1, palette.WarnBorder).
 						Children(func() {
 							ui.Text(c, a.trf("注意：当前有 %d 个活跃终端会话，重启将断开这些会话并锁定凭证库。", "%d active sessions will be disconnected and the vault locked on restart.", active)).
-								FontSize(11).TextColor(colWarn)
+								FontSize(11).TextColor(palette.Warn)
 						})
 				}
 			})
 
 	case updateError:
 		ui.Box(c).Padding(10, 12).Radius(8).
-			Background(colDangerBg).Border(1, colDangerBorder).
+			Background(palette.DangerBg).Border(1, palette.DangerBorder).
 			Children(func() {
-				ui.Text(c, a.update.errMsg).FontSize(12).TextColor(colDanger)
+				ui.Text(c, a.update.errMsg).FontSize(12).TextColor(palette.Danger)
 			})
 	}
 }

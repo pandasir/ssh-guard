@@ -19,7 +19,7 @@ func (p *remoteFilePanel) closePreview() {
 }
 
 func (a *App) compactFilePreview() bool {
-	return a.workspaceWidth < defaultSidebarWidth+minTerminalWidth+defaultFileWidth
+	return !a.fileWorkspace && a.workspaceWidth < workspaceRailWidth+defaultSidebarWidth+minTerminalWidth+defaultFileWidth
 }
 
 func (p *remoteFilePanel) selectEntry(name string) {
@@ -47,14 +47,22 @@ func (a *App) toggleFilePreview(tab *SessionTab, p *remoteFilePanel, entry fs.Fi
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	p.revealSelected = true
 	p.preview = &remoteTextEditor{path: target, loading: true, ctx: ctx, cancel: cancel}
 	a.readRemoteText(tab, p, p.preview)
 }
 
 func (a *App) renderFilePreview(c *ui.Context, tab *SessionTab, p *remoteFilePanel, focus bool) {
+	palette := colors(c)
 	preview := p.preview
-	box := ui.Column(c.Key(preview)).Grow(2).Basis(0).FillWidth().Background(colInputBg).
-		BorderWidth(1, 0, 0, 0).BorderColor(colBorderStrong)
+	box := ui.Column(c.Key(preview)).Basis(0).Background(palette.InputBg).BorderColor(palette.BorderStrong)
+	if a.fileWorkspace {
+		box.Grow(9).FillHeight().MinWidth(0).BorderWidth(0, 0, 0, 1)
+		preview.view.LineNumbers = codeeditor.LineNumbersOn
+	} else {
+		box.Grow(2).FillWidth().BorderWidth(1, 0, 0, 0)
+		preview.view.LineNumbers = codeeditor.LineNumbersOff
+	}
 	if focus {
 		box.Focus()
 	}
@@ -64,9 +72,15 @@ func (a *App) renderFilePreview(c *ui.Context, tab *SessionTab, p *remoteFilePan
 		return
 	}
 	box.Children(func() {
-		ui.Row(c).FillWidth().Padding(5, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			if a.compactFilePreview() {
-				ui.Text(c, path.Base(preview.path)).SingleLine().FontSize(12).TextColor(colTextPrimary).Grow(1).Shrink(1)
+		header := ui.Row(c).FillWidth().Padding(5, 8).Gap(6).AlignItems(ui.Center)
+		if a.fileWorkspace {
+			header.Height(32).Padding(0, 8).Background(palette.TopBarBg).BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider)
+		}
+		header.Children(func() {
+			if a.fileWorkspace {
+				ui.Text(c, a.tr("预览", "Preview")).FontSize(12).TextColor(palette.TextSecondary).Grow(1)
+			} else if a.compactFilePreview() {
+				ui.Text(c, path.Base(preview.path)).SingleLine().FontSize(12).TextColor(palette.TextPrimary).Grow(1).Shrink(1)
 			} else {
 				ui.Box(c).Grow(1)
 			}
@@ -83,7 +97,7 @@ func (a *App) renderFilePreview(c *ui.Context, tab *SessionTab, p *remoteFilePan
 		}
 		switch {
 		case preview.loading:
-			ui.Text(c, a.tr("正在读取文件…", "Loading file…")).Padding(10).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, a.tr("正在读取文件…", "Loading file…")).Padding(10).FontSize(12).TextColor(palette.TextMuted)
 		case preview.message != "":
 			ui.Column(c).Padding(10).Gap(8).Children(func() {
 				errorBanner(c, preview.message)

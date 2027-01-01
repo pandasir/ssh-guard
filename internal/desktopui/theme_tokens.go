@@ -4,49 +4,123 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Native desktop surfaces. Terminal ANSI colors come from the selected scheme.
-var (
-	colCanvasBg        = ui.Hex("#17181B")
-	colTerminalBg      = ui.Hex("#121316")
-	colSidebarBg       = ui.Hex("#202124")
-	colTopBarBg        = ui.Hex("#1C1D20")
-	colCardBg          = colSidebarBg
-	colCardBgHover     = ui.Hex("#303135")
-	colModalBg         = ui.Hex("#27282C")
-	colInputBg         = ui.Hex("#1A1B1E")
-	colSurfaceBtn      = ui.Hex("#36373C")
-	colSurfaceBtnHover = ui.Hex("#404147")
-	colSurfaceBtnPress = ui.Hex("#292A2E")
+// Select the palette from the view's theme. Independent windows and headless
+// views can draw different appearances without changing shared color state.
+type desktopColors struct {
+	CanvasBg, SidebarBg, TopBarBg, CardBg, CardBgHover             ui.Color
+	ModalBg, InputBg, SurfaceBtn, SurfaceBtnHover, SurfaceBtnPress ui.Color
+	Divider, Border, BorderStrong                                  ui.Color
+	TextPrimary, TextSecondary, TextMuted, TextDim                 ui.Color
+	Accent, AccentLight, AccentDark, AccentText, Selection         ui.Color
+	Success, SuccessBg, SuccessBorder                              ui.Color
+	Warn, WarnBg, WarnBorder                                       ui.Color
+	Danger, DangerDot, DangerBg, DangerBgHov, DangerBorder         ui.Color
+}
 
-	colDivider      = ui.Hex("#34353A")
-	colBorder       = colDivider
-	colBorderStrong = ui.Hex("#47484F")
+var darkColors = desktopColors{
+	CanvasBg:        ui.Hex("#15191F"),
+	SidebarBg:       ui.Hex("#1C2129"),
+	TopBarBg:        ui.Hex("#1D232B"),
+	CardBg:          ui.Hex("#202630"),
+	CardBgHover:     ui.Hex("#272E38"),
+	ModalBg:         ui.Hex("#222832"),
+	InputBg:         ui.Hex("#161A21"),
+	SurfaceBtn:      ui.Hex("#2D343E"),
+	SurfaceBtnHover: ui.Hex("#38424F"),
+	SurfaceBtnPress: ui.Hex("#262D37"),
+	Divider:         ui.Hex("#2B323C"),
+	Border:          ui.Hex("#343D48"),
+	BorderStrong:    ui.Hex("#465261"),
+	TextPrimary:     ui.Hex("#EAF0F7"),
+	TextSecondary:   ui.Hex("#C3CDDA"),
+	TextMuted:       ui.Hex("#A3B0C1"),
+	TextDim:         ui.Hex("#8796AA"),
+	Accent:          ui.Hex("#087A69"),
+	AccentLight:     ui.Hex("#0C8A77"),
+	AccentDark:      ui.Hex("#056255"),
+	AccentText:      ui.Hex("#84BDFF"),
+	Selection:       ui.RGBA(76, 157, 255, 0.20),
+	Success:         ui.Hex("#67DEC0"),
+	SuccessBg:       ui.RGBA(91, 210, 182, 0.12),
+	SuccessBorder:   ui.RGBA(91, 210, 182, 0.55),
+	Warn:            ui.Hex("#FFC16D"),
+	WarnBg:          ui.RGBA(255, 165, 56, 0.13),
+	WarnBorder:      ui.RGBA(255, 165, 56, 0.45),
+	Danger:          ui.Hex("#FF9393"),
+	DangerDot:       ui.Hex("#FF706D"),
+	DangerBg:        ui.RGBA(255, 92, 90, 0.12),
+	DangerBgHov:     ui.RGBA(255, 92, 90, 0.21),
+	DangerBorder:    ui.RGBA(255, 92, 90, 0.42),
+}
 
-	colTextPrimary   = ui.Hex("#E8E9EC")
-	colTextSecondary = ui.Hex("#C6C8CE")
-	colTextMuted     = ui.Hex("#989CA5")
-	colTextDim       = ui.Hex("#838791")
+var lightColors = desktopColors{
+	CanvasBg:        ui.Hex("#EDF1F6"),
+	SidebarBg:       ui.Hex("#E8EDF4"),
+	TopBarBg:        ui.Hex("#F7F9FC"),
+	CardBg:          ui.Hex("#F6F8FB"),
+	CardBgHover:     ui.Hex("#DCE4EF"),
+	ModalBg:         ui.Hex("#F9FAFC"),
+	InputBg:         ui.Hex("#FFFFFF"),
+	SurfaceBtn:      ui.Hex("#FFFFFF"),
+	SurfaceBtnHover: ui.Hex("#DEE6F0"),
+	SurfaceBtnPress: ui.Hex("#CED9E9"),
+	Divider:         ui.Hex("#D4DBE5"),
+	Border:          ui.Hex("#CCD4DE"),
+	BorderStrong:    ui.Hex("#BEC9D6"),
+	TextPrimary:     ui.Hex("#1C2738"),
+	TextSecondary:   ui.Hex("#364359"),
+	TextMuted:       ui.Hex("#55637A"),
+	TextDim:         ui.Hex("#627086"),
+	Accent:          ui.Hex("#0966D6"),
+	AccentLight:     ui.Hex("#1274E1"),
+	AccentDark:      ui.Hex("#0754B3"),
+	AccentText:      ui.Hex("#045ABA"),
+	Selection:       ui.RGBA(41, 128, 255, 0.15),
+	Success:         ui.Hex("#057663"),
+	SuccessBg:       ui.RGBA(0, 139, 114, 0.1),
+	SuccessBorder:   ui.RGBA(0, 139, 114, 0.52),
+	Warn:            ui.Hex("#995203"),
+	WarnBg:          ui.RGBA(227, 128, 6, 0.1),
+	WarnBorder:      ui.RGBA(200, 113, 8, 0.48),
+	Danger:          ui.Hex("#AC252C"),
+	DangerDot:       ui.Hex("#DE3C40"),
+	DangerBg:        ui.RGBA(215, 49, 54, 0.08),
+	DangerBgHov:     ui.RGBA(215, 49, 54, 0.14),
+	DangerBorder:    ui.RGBA(215, 49, 54, 0.4),
+}
 
-	colAccent      = ui.Hex("#0A84FF")
-	colAccentLight = ui.Hex("#3097FF")
-	colAccentDark  = ui.Hex("#0066CC")
-	colAccentText  = ui.Hex("#72B7FF")
-	colSelection   = ui.RGBA(10, 132, 255, 0.23)
+func colors(c *ui.Context) *desktopColors {
+	if c.Theme().Dark {
+		return &darkColors
+	}
+	return &lightColors
+}
 
-	colSuccess       = ui.Hex("#30D158")
-	colSuccessBg     = ui.RGBA(48, 209, 88, 0.13)
-	colSuccessBorder = ui.RGBA(48, 209, 88, 0.36)
-
-	colWarn       = ui.Hex("#FF9F0A")
-	colWarnBg     = ui.RGBA(255, 159, 10, 0.12)
-	colWarnBorder = ui.RGBA(255, 159, 10, 0.36)
-
-	colDanger       = ui.Hex("#FF827C")
-	colDangerDot    = ui.Hex("#FF453A")
-	colDangerBg     = ui.RGBA(255, 69, 58, 0.12)
-	colDangerBgHov  = ui.RGBA(255, 69, 58, 0.21)
-	colDangerBorder = ui.RGBA(255, 69, 58, 0.38)
-)
+func newDesktopTheme(light bool) *ui.Theme {
+	base, palette := ui.DarkTheme(), &darkColors
+	if light {
+		base, palette = ui.LightTheme(), &lightColors
+	}
+	t := base.WithAccent(palette.Accent)
+	t.Background = palette.CanvasBg
+	t.Surface = palette.InputBg
+	t.SurfaceHover = palette.SurfaceBtnHover
+	t.SurfacePressed = palette.SurfaceBtnPress
+	t.Border = palette.BorderStrong
+	t.Text = palette.TextPrimary
+	t.TextMuted = palette.TextMuted
+	t.AccentHover = palette.AccentLight
+	t.AccentPressed = palette.AccentDark
+	t.AccentText = ui.Hex("#ffffff")
+	t.Danger = palette.Danger
+	t.Warning = palette.Warn
+	t.Success = palette.Success
+	t.Inverse = palette.TextPrimary
+	t.InverseText = palette.CanvasBg
+	t.Radius = 6
+	t.FontSize = 13
+	return t
+}
 
 // Static vector icons parsed once at package initialization (zero per-frame allocation).
 var (
@@ -103,12 +177,13 @@ var (
 
 // Primary actions share a solid accent across dialogs and the workspace.
 func glowPrimaryButton(c *ui.Context, label string, padV, padH float32) ui.Element {
+	palette := colors(c)
 	btn := ui.ButtonBase(c).Label(label).Padding(padV, padH).Radius(6).Cursor(ui.CursorPointer)
-	bg := colAccent
+	bg := palette.Accent
 	if btn.Pressed() {
-		bg = colAccentDark
+		bg = palette.AccentDark
 	} else if btn.Hovered() {
-		bg = colAccentLight
+		bg = palette.AccentLight
 	}
 	btn.Background(bg).Children(func() {
 		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(ui.Hex("#ffffff")).SingleLine()
@@ -117,31 +192,32 @@ func glowPrimaryButton(c *ui.Context, label string, padV, padH float32) ui.Eleme
 }
 
 func subtleButton(c *ui.Context, label string, padV, padH float32) ui.Element {
+	palette := colors(c)
 	btn := ui.ButtonBase(c).Label(label).Padding(padV, padH).Radius(6).Cursor(ui.CursorPointer)
-	bg := colSurfaceBtn
+	bg := palette.SurfaceBtn
 	if btn.Pressed() {
-		bg = colSurfaceBtnPress
+		bg = palette.SurfaceBtnPress
 	} else if btn.Hovered() {
-		bg = colSurfaceBtnHover
+		bg = palette.SurfaceBtnHover
 	}
 	btn.Background(bg).Children(func() {
-		ui.Text(c, label).FontSize(13).TextColor(colTextPrimary).SingleLine()
+		ui.Text(c, label).FontSize(13).TextColor(palette.TextPrimary).SingleLine()
 	})
 	return btn
 }
 
 // dangerActionButton renders a subtle crimson-tinted destructive button.
 func dangerActionButton(c *ui.Context, label string, padV, padH float32) ui.Element {
+	palette := colors(c)
 	btn := ui.ButtonBase(c).Label(label).Padding(padV, padH).Radius(6).Cursor(ui.CursorPointer)
-	bg := colDangerBg
-	border := colDangerBorder
-	txt := colDanger
+	bg := palette.DangerBg
+	border := palette.DangerBorder
+	txt := palette.Danger
 	if btn.Pressed() {
 		bg = ui.RGBA(255, 69, 58, 0.28)
 	} else if btn.Hovered() {
-		bg = colDangerBgHov
+		bg = palette.DangerBgHov
 		border = ui.RGBA(255, 69, 58, 0.55)
-		txt = ui.Hex("#fca5a5")
 	}
 	btn.Background(bg).Border(1, border).Children(func() {
 		ui.Text(c, label).FontSize(13).TextColor(txt).SingleLine()
@@ -157,11 +233,11 @@ func applyDisabledButton(btn ui.Element, disabled bool) ui.Element {
 	return btn
 }
 
-// styleModalPanel applies the unified dark elevated dialog panel styling.
-func styleModalPanel(backdrop, panel ui.Element, w float32) {
+// styleModalPanel applies the same elevated surface to native dialogs.
+func styleModalPanel(c *ui.Context, backdrop, panel ui.Element, w float32) {
 	backdrop.Background(ui.RGBA(0, 0, 0, 0.48))
 	panel.Width(w).Padding(22).Gap(12).Radius(12).
-		Background(colModalBg).Border(1, colBorderStrong).
+		Background(colors(c).ModalBg).Border(1, colors(c).BorderStrong).
 		Shadow(0, 14, 40, 0, ui.RGBA(0, 0, 0, 0.42))
 }
 
@@ -177,7 +253,7 @@ func (a *App) modalHeader(c *ui.Context, title string, onClose func()) {
 func dialogTitle(c *ui.Context, title, closeLabel string, onClose func(), closeDisabled ...bool) {
 	disabled := len(closeDisabled) > 0 && closeDisabled[0]
 	ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(16).Bold().TextColor(colTextPrimary).SingleLine().Shrink(1)
+		ui.Text(c, title).FontSize(16).Bold().TextColor(colors(c).TextPrimary).SingleLine().Shrink(1)
 		if onClose != nil {
 			if applyDisabledButton(subtleButton(c, "×", 2, 8).Label(closeLabel).Tooltip(closeLabel), disabled).Clicked() {
 				onClose()
@@ -188,13 +264,14 @@ func dialogTitle(c *ui.Context, title, closeLabel string, onClose func(), closeD
 
 // errorBanner renders a consistent styled inline danger message box.
 func errorBanner(c *ui.Context, msg string) {
+	palette := colors(c)
 	if msg == "" {
 		return
 	}
 	ui.Box(c).Padding(8, 10).Radius(6).
-		Background(colDangerBg).Border(1, colDangerBorder).
+		Background(palette.DangerBg).Border(1, palette.DangerBorder).
 		Children(func() {
-			ui.Text(c, msg).FontSize(12).TextColor(colDanger)
+			ui.Text(c, msg).FontSize(12).TextColor(palette.Danger)
 		})
 }
 
@@ -206,23 +283,24 @@ func iconToolButton(c *ui.Context, icon *ui.SVG, label string, active bool, disa
 // MyGo draws a new overlay on each Tooltip call. Attach only one tip even
 // when the tooltip includes a shortcut or extra details for the action.
 func iconToolButtonWithTip(c *ui.Context, icon *ui.SVG, label, tip string, active bool, disabled ...bool) ui.Element {
+	palette := colors(c)
 	isDisabled := len(disabled) > 0 && disabled[0]
 	btn := ui.ButtonBase(c).Label(label).Tooltip(tip).Size(26, 26).Center().Radius(6)
-	fg := colTextSecondary
+	fg := palette.TextSecondary
 	if isDisabled {
 		applyDisabledButton(btn, true)
 	} else {
 		btn.Cursor(ui.CursorPointer)
 		switch {
 		case active:
-			btn.Background(colSelection)
-			fg = colAccentText
+			btn.Background(palette.Selection)
+			fg = palette.AccentText
 		case btn.Pressed():
-			btn.Background(colSurfaceBtnPress)
-			fg = colTextPrimary
+			btn.Background(palette.SurfaceBtnPress)
+			fg = palette.TextPrimary
 		case btn.Hovered():
-			btn.Background(colSurfaceBtnHover)
-			fg = colTextPrimary
+			btn.Background(palette.SurfaceBtnHover)
+			fg = palette.TextPrimary
 		}
 	}
 	btn.Children(func() {

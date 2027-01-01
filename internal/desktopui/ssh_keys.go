@@ -214,27 +214,28 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 	if e == nil {
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &e.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 515)
+		styleModalPanel(c, backdrop, panel, 515)
 		panel.MaxHeight(640)
 		modalHeader(c, a.tr("SSH 密钥库", "SSH Key Library"), a.closeSSHKeyEditor)
 		ui.Scroll(c.Key("key-list")).MaxHeight(130).Gap(4).Children(func() {
 			if len(a.sshKeys) == 0 {
-				ui.Box(c).Padding(12, 10).Radius(7).Background(colInputBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, a.tr("暂无共享密钥，可在下方添加。", "No shared keys yet. Add one below.")).FontSize(12).TextColor(colTextDim)
+				ui.Box(c).Padding(12, 10).Radius(7).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+					ui.Text(c, a.tr("暂无共享密钥，可在下方添加。", "No shared keys yet. Add one below.")).FontSize(12).TextColor(palette.TextDim)
 				})
 				return
 			}
 			for _, key := range a.sshKeys {
 				activeKey := key.ID == e.key.ID
-				rowBg := colInputBg
-				rowBorder := colBorder
+				rowBg := palette.InputBg
+				rowBorder := palette.Border
 				if activeKey {
-					rowBg = ui.RGBA(59, 130, 246, 0.14)
-					rowBorder = ui.RGBA(96, 165, 250, 0.45)
+					rowBg = palette.Selection
+					rowBorder = palette.Accent.Alpha(0.45)
 				}
 				ui.Row(c.Key(key.ID)).Gap(6).Padding(5, 8).Radius(7).Background(rowBg).Border(1, rowBorder).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, key.Name).Grow(1).SingleLine().TextColor(colTextPrimary)
+					ui.Text(c, key.Name).Grow(1).SingleLine().TextColor(palette.TextPrimary)
 					if subtleButton(c, a.tr("管理", "Edit"), 4, 8).Clicked() {
 						a.selectEditorSSHKey(e, key)
 					}
@@ -249,8 +250,8 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 				}
 			}
 			if len(names) != 0 {
-				ui.Text(c, a.tr("引用主机：", "Used by: ")+strings.Join(names, ", ")).TextColor(colTextMuted)
-				ui.Text(c, a.tr("替换后，这些主机的下一次连接会使用新密钥。", "Replacing this key affects the next connection for these hosts.")).TextColor(colWarn)
+				ui.Text(c, a.tr("引用主机：", "Used by: ")+strings.Join(names, ", ")).TextColor(palette.TextMuted)
+				ui.Text(c, a.tr("替换后，这些主机的下一次连接会使用新密钥。", "Replacing this key affects the next connection for these hosts.")).TextColor(palette.Warn)
 			}
 		}
 		ui.Field(c, a.tr("密钥名称", "Key Name"), func() {
@@ -281,9 +282,9 @@ func (a *App) renderSSHKeyEditor(c *ui.Context) {
 		if strings.TrimSpace(e.certificate) != "" {
 			cert, _, err := sshcert.Parse(e.certificate)
 			if err != nil {
-				ui.Text(c, err.Error()).TextColor(colDanger)
+				ui.Text(c, err.Error()).TextColor(palette.Danger)
 			} else {
-				ui.Text(c, sshcert.Status(cert, time.Now())).TextColor(colTextMuted)
+				ui.Text(c, sshcert.Status(cert, time.Now())).TextColor(palette.TextMuted)
 			}
 		}
 		errorBanner(c, e.err)

@@ -118,21 +118,29 @@ func TestSplitPaneWorkspace(t *testing.T) {
 	if !ok {
 		t.Fatal("left terminal not visible")
 	}
-	if tester.HasText("放大窗格") {
-		t.Fatal("pane actions visible away from the top edge")
+	header, ok := tester.Find("切换窗格 1 pane-a")
+	if !ok || header.Y+header.H > leftTerminal.Y {
+		t.Fatal("missing pane header or header overlaps terminal input")
 	}
-	tester.Move(leftTerminal.X+leftTerminal.W-43, leftTerminal.Y+12)
 	if err := tester.Click("放大窗格"); err != nil || root.first.pane != app.activeSessionTab() || !app.isActivePaneZoomed() {
-		t.Fatalf("hover zoom failed: %v, %v", err, tester.Texts())
+		t.Fatalf("pane zoom failed: %v, %v", err, tester.Texts())
 	}
 	if err := tester.Click("还原分屏"); err != nil || app.isActivePaneZoomed() {
 		t.Fatalf("restore split: %v", err)
 	}
+	for range 2 {
+		tester.ClickAt(header.X+12, header.Y+header.H/2)
+	}
+	if !app.isActivePaneZoomed() || app.activeSessionTab() != first {
+		t.Fatal("double-clicking a pane title did not zoom its terminal")
+	}
+	clickNavigation(t, tester, "还原分屏")
 	tester.Move(12, 12)
 	if err := tester.Click("切换窗格 2 pane-a"); err != nil {
 		t.Fatal(err)
 	}
-	x := leftTerminal.X + leftTerminal.W + 0.5
+	// The 1 pt border and 3 pt gutter separate the terminal from the divider.
+	x := leftTerminal.X + leftTerminal.W + 4.5
 	y := leftTerminal.Y + leftTerminal.H/2
 	tester.Move(x, y)
 	tester.Press(x, y)

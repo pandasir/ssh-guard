@@ -857,6 +857,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 	tab.statusText = a.trf("正在重连 %s", "Reconnecting to %s", formatHostEndpoint(tab.host))
 	tab.conn.WriteLocal("\r\n")
 	if a.activeSessionTab() == tab {
+		a.fileWorkspace = false
 		a.terminalFocus = tab.term
 	}
 	a.startTabDial(tab)
@@ -1124,6 +1125,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				}
 				if a.activeSessionTab() == cur {
 					a.fileFocus = false
+					a.fileWorkspace = false
 				}
 			}
 			cur.hardwareWaiting = false
@@ -1161,6 +1163,8 @@ func (a *App) activeSessionTab() *SessionTab {
 
 func (a *App) selectSessionTab(index int) {
 	if a.activeTab != index {
+		a.sidebar.selectedHost = 0
+		a.sidebar.selectedAsset = jumpAssetKey{}
 		a.stopMonitor()
 		a.history.clear()
 		a.fileFocus = false
@@ -1294,6 +1298,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.focusTerminalPane(a.tabs[min(index, len(a.tabs)-1)])
 	default:
 		a.fileFocus = false
+		a.fileWorkspace = false
 		a.revealActiveSession()
 	}
 	if a.openLocalTabCount() == 0 {

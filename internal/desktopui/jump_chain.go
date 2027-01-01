@@ -173,8 +173,9 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 		return
 	}
 	st := a.routeDiag
+	palette := colors(c)
 	m := ui.DialogBase(c, &st.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 560)
+		styleModalPanel(c, backdrop, panel, 560)
 		panel.MaxHeight(560)
 
 		a.modalHeader(c, a.tr("逐跳链路诊断", "Route Diagnostics"), a.cancelRouteDiagnostics)
@@ -189,32 +190,32 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 				summary = fmt.Sprintf("Route verified (%d hops)", len(st.result.Hops))
 			}
 		}
-		ui.Text(c, summary).FontSize(12).TextColor(colTextSecondary)
+		ui.Text(c, summary).FontSize(12).TextColor(palette.TextSecondary)
 
 		ui.Scroll(c.Key("route-diag-scroll")).Shrink(1).Gap(8).Children(func() {
 			for _, hop := range st.result.Hops {
-				border := colBorder
+				border := palette.Border
 				if hop.Error != "" {
-					border = colDangerBorder
+					border = palette.DangerBorder
 				}
-				ui.Column(c.Key(hop.HopIndex)).Padding(10).Radius(8).Background(colCardBg).Border(1, border).Gap(4).Children(func() {
+				ui.Column(c.Key(hop.HopIndex)).Padding(10).Radius(8).Background(palette.CardBg).Border(1, border).Gap(4).Children(func() {
 					ui.Text(c, a.trf("第 %d 跳 · %s (%s)", "Hop %d · %s (%s)", hop.HopIndex+1, hop.HostName, hop.Endpoint)).
-						FontSize(12).Bold().TextColor(colTextPrimary)
+						FontSize(12).Bold().TextColor(palette.TextPrimary)
 					ui.Text(c, a.trf("DNS: %s  |  TCP: %s  |  握手: %s  |  TOFU: %s  |  转发: %s", "DNS: %s  |  TCP: %s  |  SSH: %s  |  TOFU: %s  |  Forwarding: %s",
 						hop.DNSStatus, hop.TCPStatus, hop.HandshakeStatus, hop.TOFUStatus, hop.ForwardStatus)).
-						FontSize(11).TextColor(colTextMuted)
+						FontSize(11).TextColor(palette.TextMuted)
 					if hop.Error != "" {
-						ui.Text(c, hop.Error).FontSize(11).TextColor(colDanger)
+						ui.Text(c, hop.Error).FontSize(11).TextColor(palette.Danger)
 					}
 				})
 			}
 		})
 
 		if st.result.TCPForwardingDenied && !a.hostModal.isJumpServer && a.hostModal.routeMode != store.RoutePTYJump {
-			ui.Box(c).Padding(10).Radius(8).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+			ui.Box(c).Padding(10).Radius(8).Background(palette.WarnBg).Border(1, palette.WarnBorder).Children(func() {
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, a.trf("检测到跳板机「%s」禁用了 TCP 转发（administratively prohibited）。", "Jump host %s disabled TCP forwarding (administratively prohibited).", st.result.DeniedHopName)).
-						FontSize(12).TextColor(colWarn)
+						FontSize(12).TextColor(palette.Warn)
 					if glowPrimaryButton(c.Key("btn-switch-pty-jump"), a.tr("一键切换至交互式 PTY 跳板模式", "Switch to Interactive PTY Jump"), 5, 12).Clicked() {
 						a.hostModal.routeMode = store.RoutePTYJump
 						if strings.TrimSpace(a.hostModal.ptyStepsJSON) == "" {

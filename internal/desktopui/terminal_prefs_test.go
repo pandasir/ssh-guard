@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"ssh-guard/internal/store"
+
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -111,10 +113,65 @@ func TestTerminalThemePresets(t *testing.T) {
 		t.Fatal("light theme was altered")
 	}
 	want := *terminal.DarkTheme()
-	want.Background = ui.Hex("#121316")
+	want.Background = ui.Hex("#101319")
 	for _, preset := range []string{"default", "", "nonexistent-scheme"} {
 		if *resolveTerminalTheme(preset) != want {
 			t.Fatalf("expected graphite background and original ANSI palette for %q", preset)
+		}
+	}
+}
+
+func TestTerminalAppearancePreferences(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	if err := terminal.Load(); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := app.newSSHPane(store.Host{Name: "prod-api-01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.addWorkspaceTab(pane)
+	view := ui.NewTester(app.View, 1280, 820)
+	pane.term.Feed([]byte("deploy $ pwd\r\n/srv/api\r\ndeploy $ "))
+	for _, change := range []struct {
+		from, to string
+		light    bool
+		scheme   string
+	}{
+		{"深色", "浅色", true, "default"},
+		{"跟随界面（默认）", "Tokyo Night", true, "tokyo-night"},
+		{"浅色", "深色", false, "tokyo-night"},
+		{"Tokyo Night", "跟随界面（默认）", false, "default"},
+	} {
+		clickNavigation(t, view, "更多")
+		if err := view.ChooseMenuItem("终端偏好设置…"); err != nil {
+			t.Fatal(err)
+		}
+		if app.lightAppearance() && app.termPrefs.ColorScheme == "default" {
+			saveWorkspaceFrame(t, view, "preferences-light.png")
+		}
+		clickNavigation(t, view, change.from)
+		clickNavigation(t, view, change.to)
+		clickNavigation(t, view, "保存")
+		view.Frame()
+		reloaded := &App{dataDir: app.dataDir}
+		reloaded.loadUIPrefs()
+		want := resolveTerminalTheme(change.scheme)
+		if change.light && change.scheme == "default" {
+			want = terminal.LightTheme()
+		}
+		for _, state := range []*App{app, reloaded} {
+			if state.lightAppearance() != change.light || state.termPrefs.ColorScheme != change.scheme || *state.terminalTheme() != *want {
+				t.Fatalf("after saving %q: light=%v, scheme=%q", change.to, state.lightAppearance(), state.termPrefs.ColorScheme)
+			}
+		}
+		bounds, ok := view.Find("Terminal")
+		if !ok || app.termPrefsModal != nil {
+			t.Fatal("saving preferences did not return to the active terminal")
+		}
+		pixel := view.Image().RGBAAt(int(bounds.X+bounds.W/2), int(bounds.Y+bounds.H/2))
+		if got := ui.RGB(pixel.R, pixel.G, pixel.B); got != want.Background {
+			t.Fatalf("active terminal after %q: background %v, want %v", change.to, got, want.Background)
 		}
 	}
 }

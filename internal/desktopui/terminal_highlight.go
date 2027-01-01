@@ -546,7 +546,7 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 		return
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 680)
+		styleModalPanel(c, backdrop, panel, 680)
 		a.modalHeader(c, a.tr("终端语法高亮规则", "Syntax Highlighting Rules"), a.closeHighlightRulesModal)
 
 		// Compact tab switcher: Custom Rules | Tag Bindings
@@ -554,7 +554,7 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 			for idx, label := range []string{a.tr("自定义规则", "Custom Rules"), a.tr("标签方案绑定", "Tag Bindings")} {
 				btn := subtleButton(c.Key(fmt.Sprintf("hl-tab-%d", idx)), label, 4, 10)
 				if d.activeTab == idx {
-					btn.Background(colSelection)
+					btn.Background(colors(c).Selection)
 				}
 				if btn.Clicked() {
 					d.activeTab = idx
@@ -571,7 +571,7 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 
 		errorBanner(c, d.err)
 		if d.info != "" {
-			ui.Text(c, d.info).FontSize(11.5).TextColor(colAccent)
+			ui.Text(c, d.info).FontSize(11.5).TextColor(colors(c).Accent)
 		}
 
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
@@ -596,24 +596,25 @@ func (a *App) renderHighlightRulesModal(c *ui.Context) {
 }
 
 func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDialog) {
+	palette := colors(c)
 	// Rule list
 	ui.Scroll(c.Key("hl-rules-scroll")).MaxHeight(200).Gap(4).Padding(6).Radius(8).
-		Background(colInputBg).Border(1, colBorder).Children(func() {
+		Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 		if len(a.highlightRules) == 0 {
-			ui.Text(c, a.tr("暂无自定义规则，可在下方新增关键词或正则高亮规则。", "No custom rules")).FontSize(11.5).TextColor(colTextMuted)
+			ui.Text(c, a.tr("暂无自定义规则，可在下方新增关键词或正则高亮规则。", "No custom rules")).FontSize(11.5).TextColor(palette.TextMuted)
 			return
 		}
 		for _, r := range a.highlightRules {
 			rule := r
 			ui.Row(c.Key(fmt.Sprintf("hl-rule-%d", rule.ID))).Padding(5, 8).Radius(6).
-				Background(colCardBg).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+				Background(palette.CardBg).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
 					en := rule.Enabled
 					if ui.Checkbox(c.Key(fmt.Sprintf("hl-en-%d", rule.ID)), &en, "").Changed() {
 						a.toggleHighlightRuleEnabled(rule)
 					}
-					ui.Text(c, rule.Name).FontSize(12).FontWeight(500).TextColor(colTextPrimary).SingleLine()
-					ui.Text(c, rule.Pattern).FontSize(11).TextColor(colTextMuted).SingleLine()
+					ui.Text(c, rule.Name).FontSize(12).FontWeight(500).TextColor(palette.TextPrimary).SingleLine()
+					ui.Text(c, rule.Pattern).FontSize(11).TextColor(palette.TextMuted).SingleLine()
 				})
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					if subtleButton(c.Key(fmt.Sprintf("hl-up-%d", rule.ID)), "↑", 2, 6).Tooltip(a.tr("提高优先级", "Raise Priority")).Clicked() {
@@ -634,7 +635,7 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 	})
 
 	// Rule editor
-	ui.Column(c).Gap(8).Padding(10).Radius(8).Background(colCardBg).Border(1, colBorder).Children(func() {
+	ui.Column(c).Gap(8).Padding(10).Radius(8).Background(palette.CardBg).Border(1, palette.Border).Children(func() {
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Box(c).Grow(1).Shrink(1).Children(func() {
 				ui.Field(c, a.tr("规则名称", "Rule Name"), func() {
@@ -744,10 +745,11 @@ func (a *App) renderHighlightCustomRulesTab(c *ui.Context, d *highlightRulesDial
 
 func (a *App) renderHighlightTagBindingsTab(c *ui.Context, d *highlightRulesDialog) {
 	opts := a.highlightOptions(true)
+	palette := colors(c)
 	ui.Scroll(c.Key("hl-tags-scroll")).MaxHeight(320).Gap(6).Padding(8).Radius(8).
-		Background(colInputBg).Border(1, colBorder).Children(func() {
+		Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 		if len(a.hostTags) == 0 {
-			ui.Text(c, a.tr("暂无主机标签。可在主机分组/标签管理中创建标签后再绑定默认高亮方案。", "No host tags")).FontSize(11.5).TextColor(colTextMuted)
+			ui.Text(c, a.tr("暂无主机标签。可在主机分组/标签管理中创建标签后再绑定默认高亮方案。", "No host tags")).FontSize(11.5).TextColor(palette.TextMuted)
 			return
 		}
 		for _, tag := range a.hostTags {
@@ -755,7 +757,7 @@ func (a *App) renderHighlightTagBindingsTab(c *ui.Context, d *highlightRulesDial
 			curID := a.tagHighlightMap[strings.ToLower(strings.TrimSpace(tg.Name))]
 			curLabel := a.hostHighlightLabel(curID)
 			ui.Row(c.Key(fmt.Sprintf("hl-tag-%d", tg.ID))).Padding(4, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-				ui.Text(c, "#"+tg.Name).FontSize(12).FontWeight(500).TextColor(colTextPrimary)
+				ui.Text(c, "#"+tg.Name).FontSize(12).FontWeight(500).TextColor(palette.TextPrimary)
 				ui.Box(c).Width(200).Children(func() {
 					if ui.Select(c.Key(fmt.Sprintf("hl-tag-sel-%d", tg.ID)), &curLabel, opts).Changed() {
 						nextID := a.hostHighlightIDByLabel(curLabel)

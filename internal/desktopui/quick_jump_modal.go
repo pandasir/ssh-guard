@@ -247,7 +247,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 	}
 
 	m := ui.DialogBase(c, &q.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 500)
+		styleModalPanel(c, backdrop, panel, 500)
 
 		modalHeader(c, a.tr("快速连接", "Quick Connect"), a.closeQuickJumpModal)
 		if len(bastions) > 0 || !q.direct {
@@ -262,7 +262,7 @@ func (a *App) renderQuickJumpModal(c *ui.Context) {
 			ui.Field(c, a.tr("跳板机 *", "Bastion *"), func() {
 				if len(bastions) == 0 {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.tr("暂无可用跳板机", "No available bastions")).FontSize(12).TextColor(colWarn).Grow(1)
+						ui.Text(c, a.tr("暂无可用跳板机", "No available bastions")).FontSize(12).TextColor(colors(c).Warn).Grow(1)
 						if subtleButton(c, a.tr("去添加跳板机", "Add Bastion"), 3, 9).Clicked() {
 							a.openAddHostModal()
 							a.hostModal.isBastion = true

@@ -588,8 +588,9 @@ func (a *App) renderHostModal(c *ui.Context) {
 		}
 	}
 
+	palette := colors(c)
 	m := ui.DialogBase(c, &a.hostOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 560)
+		styleModalPanel(c, backdrop, panel, 560)
 		_, height := c.Size()
 		panel.MaxHeight(min(660, height-32))
 
@@ -603,18 +604,18 @@ func (a *App) renderHostModal(c *ui.Context) {
 			{1, a.tr("路由与网络", "Routing & Network")},
 			{2, a.tr("分组与备注", "Group & Notes")},
 		}
-		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(colInputBg).Children(func() {
+		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(palette.InputBg).Children(func() {
 			for _, item := range tabItems {
 				selected := f.activeTab == item.idx
 				tabBtn := ui.ButtonBase(c.Key(fmt.Sprintf("host-tab-%d", item.idx))).Grow(1).Padding(6, 10).Radius(6).Cursor(ui.CursorPointer)
 				if selected {
-					tabBtn.Background(colSelection)
+					tabBtn.Background(palette.Selection)
 				} else if tabBtn.Hovered() {
-					tabBtn.Background(colSurfaceBtnHover)
+					tabBtn.Background(palette.SurfaceBtnHover)
 				}
-				fg := colTextMuted
+				fg := palette.TextMuted
 				if selected {
-					fg = colTextPrimary
+					fg = palette.TextPrimary
 				}
 				tabBtn.Center().Children(func() {
 					ui.Text(c, item.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
@@ -707,7 +708,8 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 		})
 	})
 
-	ui.Divider(c).Background(colDivider)
+	palette := colors(c)
+	ui.Divider(c).Background(palette.Divider)
 	ui.Column(c).Padding(6, 2).Gap(9).Children(func() {
 		authChoices := []struct {
 			kind  store.AuthType
@@ -718,20 +720,20 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			{store.AuthAgent, "Agent"},
 			{store.AuthInteractive, a.tr("交互认证", "Interactive")},
 		}
-		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+		ui.Row(c).Gap(3).Padding(3).Radius(8).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 			for _, opt := range authChoices {
 				selected := f.authType == opt.kind
 				btn := ui.ButtonBase(c.Key(fmt.Sprintf("auth-opt-%s", opt.kind))).Grow(1).Padding(6, 6).Radius(6).Cursor(ui.CursorPointer)
 				if opt.kind == store.AuthInteractive {
 					btn.Tooltip(a.tr("连接时按服务端提示输入口令或一次性验证码", "Enter credentials or one-time codes when prompted by the server"))
 				}
-				fg := colTextMuted
+				fg := palette.TextMuted
 				if selected {
-					btn.Background(colSelection)
-					fg = colTextPrimary
+					btn.Background(palette.Selection)
+					fg = palette.TextPrimary
 				} else if btn.Hovered() {
-					btn.Background(colSurfaceBtnHover)
-					fg = colTextSecondary
+					btn.Background(palette.SurfaceBtnHover)
+					fg = palette.TextSecondary
 				}
 				btn.Center().Children(func() {
 					ui.Text(c, opt.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
@@ -769,7 +771,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 			if f.sshKeyID == 0 {
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.tr("私钥内容", "Private Key")+secretHint).FontSize(12).TextColor(colTextMuted)
+						ui.Text(c, a.tr("私钥内容", "Private Key")+secretHint).FontSize(12).TextColor(palette.TextMuted)
 						ui.Row(c).Gap(6).Children(func() {
 							if applyDisabledButton(subtleButton(c, a.tr("从文件导入", "Import File"), 3, 9), f.pickingKey).Clicked() {
 								a.triggerPickPrivateKey()
@@ -793,7 +795,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 	})
 
 	// Compact single-row security, OTP and recording toggles
-	ui.Row(c).Padding(10, 2, 4, 2).BorderWidth(1, 0, 0, 0).BorderColor(colDivider).
+	ui.Row(c).Padding(10, 2, 4, 2).BorderWidth(1, 0, 0, 0).BorderColor(palette.Divider).
 		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
 		ui.Checkbox(c.Key("host-guard"), &f.guardEnabled, a.tr("高危命令守卫", "Command Guard")).
 			Tooltip(a.tr("客户端辅助拦截 rm -rf /、mkfs、dd 等高危命令，非服务端安全边界", "Client-side guard against destructive commands like rm -rf /, mkfs, and dd"))
@@ -810,6 +812,7 @@ func (a *App) renderHostModalConnectionTab(c *ui.Context, f *hostFormState, secr
 }
 
 func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
+	palette := colors(c)
 	ui.Column(c).Padding(6, 2).Gap(10).Children(func() {
 		ui.Field(c, a.tr("路由模式", "Route Mode"), func() {
 			modes := []struct {
@@ -820,20 +823,20 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 				{store.RoutePTYJump, a.tr("交互式 PTY 跳板", "Interactive PTY Jump")},
 				{store.RouteProxyCommand, a.tr("ProxyCommand 网关", "ProxyCommand")},
 			}
-			ui.Row(c).Gap(4).Padding(3).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+			ui.Row(c).Gap(4).Padding(3).Radius(8).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 				for _, item := range modes {
 					if f.isJumpServer && item.mode == store.RoutePTYJump {
 						continue
 					}
 					selected := f.routeMode == item.mode || (f.routeMode == "" && item.mode == store.RouteTCPJump)
 					btn := ui.ButtonBase(c.Key("route-mode-"+string(item.mode))).Grow(1).Padding(5, 6).Radius(6).Cursor(ui.CursorPointer)
-					fg := colTextMuted
+					fg := palette.TextMuted
 					if selected {
-						btn.Background(colSelection)
-						fg = colTextPrimary
+						btn.Background(palette.Selection)
+						fg = palette.TextPrimary
 					} else if btn.Hovered() {
-						btn.Background(colSurfaceBtnHover)
-						fg = colTextSecondary
+						btn.Background(palette.SurfaceBtnHover)
+						fg = palette.TextSecondary
 					}
 					btn.Center().Children(func() {
 						ui.Text(c, item.label).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
@@ -853,9 +856,9 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 			ui.Checkbox(c.Key("host-forward-agent"), &f.forwardAgent, a.tr("允许 SSH Agent Forwarding", "Enable Agent Forwarding"))
 		})
 		if f.forwardAgent {
-			ui.Box(c).Padding(8, 10).Radius(7).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
+			ui.Box(c).Padding(8, 10).Radius(7).Background(palette.WarnBg).Border(1, palette.WarnBorder).Children(func() {
 				ui.Text(c, a.tr("安全风险提示：开启 Agent Forwarding 后，远端主机在会话期间可借用本机 SSH Agent 进行签名。仅在目标通过 TOFU/MITM 校验后挂载，并写入安全审计日志。", "Warning: Agent Forwarding lets the remote host sign using your local SSH Agent during the session. Audited after host key verification.")).
-					FontSize(11).TextColor(colWarn)
+					FontSize(11).TextColor(palette.Warn)
 			})
 		}
 
@@ -889,7 +892,7 @@ func (a *App) renderHostModalRouteTab(c *ui.Context, f *hostFormState) {
 					for _, tmpl := range templates {
 						btn := subtleButton(c.Key("pty-tmpl-"+tmpl.id), tmpl.label, 4, 9)
 						if f.ptyTemplate == tmpl.id {
-							btn.Background(colSelection)
+							btn.Background(palette.Selection)
 						}
 						if btn.Clicked() {
 							f.applyPTYTemplate(tmpl.id)
@@ -983,7 +986,7 @@ func (a *App) renderHostModalMetaTab(c *ui.Context, f *hostFormState) {
 
 func (a *App) renderAgentFields(c *ui.Context, f *hostFormState) {
 	if !strings.HasPrefix(a.platform, "windows/") {
-		ui.Text(c, a.tr("使用 SSH_AUTH_SOCK 指向的本机 Agent。", "Use the local agent from SSH_AUTH_SOCK.")).TextColor(colTextMuted)
+		ui.Text(c, a.tr("使用 SSH_AUTH_SOCK 指向的本机 Agent。", "Use the local agent from SSH_AUTH_SOCK.")).TextColor(colors(c).TextMuted)
 		return
 	}
 	ui.Field(c, "Windows SSH Agent", func() {

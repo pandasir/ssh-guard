@@ -223,19 +223,20 @@ func (a *App) renderTofuModal(c *ui.Context) {
 		trustLabel = a.tr("我已核实风险，覆盖信任新指纹", "Override & Trust New Key")
 	}
 
+	palette := colors(c)
 	m := ui.DialogBase(c, &a.tofuOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 540)
+		styleModalPanel(c, backdrop, panel, 540)
 
-		titleColor := colTextPrimary
+		titleColor := palette.TextPrimary
 		if item.isMismatch {
-			titleColor = colDanger
+			titleColor = palette.Danger
 		}
 		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, title).FontSize(16).Bold().TextColor(titleColor).SingleLine().Shrink(1)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				if len(a.tofuQueue) > 0 {
-					ui.Box(c).Padding(2, 8).Radius(999).Background(colWarnBg).Border(1, colWarnBorder).Children(func() {
-						ui.Text(c, a.trf("另有 %d 项待验证", "%d more pending", len(a.tofuQueue))).FontSize(11).TextColor(colWarn).SingleLine()
+					ui.Box(c).Padding(2, 8).Radius(999).Background(palette.WarnBg).Border(1, palette.WarnBorder).Children(func() {
+						ui.Text(c, a.trf("另有 %d 项待验证", "%d more pending", len(a.tofuQueue))).FontSize(11).TextColor(palette.Warn).SingleLine()
 					})
 				}
 				if subtleButton(c, "×", 2, 8).Label(a.tr("关闭", "Close")).Tooltip(a.tr("关闭", "Close")).Clicked() {
@@ -243,11 +244,11 @@ func (a *App) renderTofuModal(c *ui.Context) {
 				}
 			})
 		})
-		ui.Text(c, item.message).FontSize(13).LineHeight(1.5).TextColor(colTextSecondary)
+		ui.Text(c, item.message).FontSize(13).LineHeight(1.5).TextColor(palette.TextSecondary)
 
-		cardBg, cardBorder := colInputBg, colBorder
+		cardBg, cardBorder := palette.InputBg, palette.Border
 		if item.isMismatch {
-			cardBg, cardBorder = colDangerBg, colDangerBorder
+			cardBg, cardBorder = palette.DangerBg, palette.DangerBorder
 		}
 		ui.Column(c).Padding(12).Gap(6).Radius(8).
 			Background(cardBg).Border(1, cardBorder).Children(func() {
@@ -260,13 +261,13 @@ func (a *App) renderTofuModal(c *ui.Context) {
 				}
 				label = tab.promptTarget(label)
 			}
-			ui.Text(c, label+" · "+item.endpoint.Name+" ("+item.endpoint.String()+")").FontSize(12).TextColor(colTextMuted)
-			ui.Text(c, a.tr("密钥类型: ", "Key type: ")+item.keyType).FontSize(12).TextColor(colTextSecondary)
+			ui.Text(c, label+" · "+item.endpoint.Name+" ("+item.endpoint.String()+")").FontSize(12).TextColor(palette.TextMuted)
+			ui.Text(c, a.tr("密钥类型: ", "Key type: ")+item.keyType).FontSize(12).TextColor(palette.TextSecondary)
 			if item.isMismatch {
-				ui.Text(c, a.tr("历史已信任指纹: ", "Previously trusted: ")+item.expectedFP).FontSize(12).TextColor(colWarn)
+				ui.Text(c, a.tr("历史已信任指纹: ", "Previously trusted: ")+item.expectedFP).FontSize(12).TextColor(palette.Warn)
 			}
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.tr("当前收到指纹: ", "Received fingerprint: ")+item.fingerprint).FontSize(12).TextColor(colAccentText).Grow(1).Shrink(1)
+				ui.Text(c, a.tr("当前收到指纹: ", "Received fingerprint: ")+item.fingerprint).FontSize(12).TextColor(palette.AccentText).Grow(1).Shrink(1)
 				if iconToolButton(c.Key("copy-tofu-fp"), iconCopySVG, a.tr("复制指纹", "Copy fingerprint"), false).Clicked() {
 					c.Services().WriteClipboard(item.fingerprint)
 					a.pushToast(a.tr("已复制公钥指纹", "Fingerprint copied"), item.fingerprint, "info")
@@ -275,7 +276,7 @@ func (a *App) renderTofuModal(c *ui.Context) {
 		})
 
 		ui.Text(c, a.trf("可在目标服务器执行 %s 核对指纹是否一致。", "Verify on the server with: %s", tofuVerifyCommand(item.keyType))).
-			FontSize(11).TextColor(colTextDim)
+			FontSize(11).TextColor(palette.TextDim)
 
 		errorBanner(c, a.tofuErr)
 

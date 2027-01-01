@@ -49,7 +49,7 @@ type termSchemeOption struct {
 }
 
 var terminalColorSchemes = []termSchemeOption{
-	{id: "default", label: "石墨黑（默认）", labelEn: "Graphite (Default)"},
+	{id: "default", label: "跟随界面（默认）", labelEn: "Match Appearance (Default)"},
 	{id: "light", label: "经典亮色", labelEn: "Classic Light"},
 	{id: "high-contrast", label: "高对比度暗色", labelEn: "High Contrast Dark", ghosttyName: "GitHub Dark High Contrast"},
 	{id: "solarized-dark", label: "Solarized Dark", labelEn: "Solarized Dark", ghosttyName: "iTerm2 Solarized Dark"},
@@ -187,7 +187,7 @@ func resolveTerminalTheme(schemeID string) *terminal.Theme {
 		}
 	}
 	th := terminal.DarkTheme()
-	th.Background = colTerminalBg
+	th.Background = ui.Hex("#101319")
 	return th
 }
 
@@ -221,7 +221,15 @@ func (a *App) terminalCursorStyle() terminal.CursorStyle {
 }
 
 func (a *App) terminalTheme() *terminal.Theme {
+	if a.lightTerminal() {
+		return terminal.LightTheme()
+	}
 	return resolveTerminalTheme(a.termPrefs.ColorScheme)
+}
+
+func (a *App) lightTerminal() bool {
+	scheme := a.termPrefs.ColorScheme
+	return scheme == "light" || ((scheme == "" || scheme == defaultTermColorScheme) && a.lightAppearance())
 }
 
 func (a *App) terminalFont() terminal.Font {
@@ -273,6 +281,7 @@ func (a *App) applyTerminalPreferences() {
 
 type terminalPrefsDialog struct {
 	open               bool
+	lightAppearance    bool
 	copyOnSelect       bool
 	rightClick         string
 	colorScheme        string
@@ -300,6 +309,7 @@ func (a *App) openTerminalPrefsModal() {
 	tp := normalizeTerminalPreferences(a.termPrefs)
 	a.termPrefsModal = &terminalPrefsDialog{
 		open:               true,
+		lightAppearance:    a.lightAppearance(),
 		copyOnSelect:       tp.CopyOnSelect,
 		rightClick:         tp.RightClick,
 		colorScheme:        tp.ColorScheme,
@@ -350,6 +360,7 @@ func (a *App) saveTerminalPrefsModal(d *terminalPrefsDialog) {
 		HighlightScheme:    d.highlightScheme,
 		HighlightAltScreen: d.highlightAltScreen,
 	})
+	a.setAppearance(d.lightAppearance)
 	a.applyTerminalPreferences()
 	a.applyHistoryPreference()
 	a.saveUIPrefs()
@@ -444,7 +455,7 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 		return
 	}
 	dialog := ui.DialogBase(c, &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 540)
+		styleModalPanel(c, backdrop, panel, 540)
 		panel.MaxHeightPercent(94)
 		a.modalHeader(c, a.tr("终端偏好设置", "Terminal Preferences"), func() { a.termPrefsModal = nil })
 
@@ -469,6 +480,16 @@ func (a *App) renderTerminalPrefsModal(c *ui.Context) {
 }
 
 func (a *App) renderTerminalPrefsForm(c *ui.Context, d *terminalPrefsDialog) {
+	ui.Field(c, a.tr("界面外观", "Appearance"), func() {
+		choices := []string{a.tr("深色", "Dark"), a.tr("浅色", "Light")}
+		value := choices[0]
+		if d.lightAppearance {
+			value = choices[1]
+		}
+		if ui.Select(c.Key("desktop-appearance"), &value, choices).Changed() {
+			d.lightAppearance = value == choices[1]
+		}
+	})
 	langOptions := []string{"简体中文", "English"}
 	curLang := "简体中文"
 	if a.isEnglish() {

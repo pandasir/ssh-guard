@@ -152,11 +152,12 @@ func (a *App) renderCompletion(c *ui.Context, pane *SessionTab) {
 	}
 	h.suggestion = &completion{live: live, generation: generation, prefix: prefix, command: command}
 	label := string(command)
+	palette := colors(c)
 	button := ui.ButtonBase(c.Key("history-completion")).Absolute().ZIndex(1).Top(8).Right(10).
-		MaxWidth(280).Padding(5, 9).Radius(6).Border(1, colBorder).Background(colModalBg).Cursor(ui.CursorPointer).
+		MaxWidth(280).Padding(5, 9).Radius(6).Border(1, palette.Border).Background(palette.ModalBg).Cursor(ui.CursorPointer).
 		Label(a.tr("补全命令", "Complete Command")).Tooltip(label + "  (→)").KeepFocus()
 	button.Children(func() {
-		ui.Text(c, label).Font("monospace").FontSize(12).TextColor(colTextSecondary).SingleLine().TruncateMiddle().Shrink(1)
+		ui.Text(c, label).Font("monospace").FontSize(12).TextColor(palette.TextSecondary).SingleLine().TruncateMiddle().Shrink(1)
 	})
 	if button.Clicked() {
 		a.acceptCompletion(pane.id)
@@ -248,7 +249,7 @@ func (a *App) renderHistoryDialog(c *ui.Context) {
 		return
 	}
 	dialog := ui.DialogBase(c.Key(d), &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 640)
+		styleModalPanel(c, backdrop, panel, 640)
 		a.modalHeader(c, a.trf("命令历史 · %s", "Command History · %s", pane.host.Name), a.closeHistoryDialog)
 		errorBanner(c, d.err)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -276,7 +277,7 @@ func (a *App) renderHistoryDialog(c *ui.Context) {
 				}
 				count++
 				ui.Row(c.Key(entry.ID)).Gap(6).Height(36).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, entry.When.Format("01-02 15:04")).FontSize(11).TextColor(colTextMuted).SingleLine()
+					ui.Text(c, entry.When.Format("01-02 15:04")).FontSize(11).TextColor(colors(c).TextMuted).SingleLine()
 					ui.Text(c, line).Font("monospace").FontSize(12).Grow(1).SingleLine().TruncateMiddle().Tooltip(line)
 					if iconToolButton(c, iconCopySVG, a.tr("复制命令", "Copy Command"), false).Clicked() {
 						c.Services().WriteClipboard(line)
@@ -296,7 +297,7 @@ func (a *App) renderHistoryDialog(c *ui.Context) {
 				}
 			}
 			if count == 0 {
-				ui.Text(c, a.tr("暂无匹配命令", "No matching commands")).FontSize(12).TextColor(colTextMuted).Padding(10)
+				ui.Text(c, a.tr("暂无匹配命令", "No matching commands")).FontSize(12).TextColor(colors(c).TextMuted).Padding(10)
 			}
 		})
 	})

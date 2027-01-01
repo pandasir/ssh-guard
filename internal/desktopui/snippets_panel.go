@@ -151,13 +151,14 @@ func (a *App) renderSnippetDraft(c *ui.Context, pane *SessionTab) {
 	if pane.snippet == nil || a.terminalFind != nil || a.hasOtherBlockingModal(pane) {
 		return
 	}
+	palette := colors(c)
 	if text, ok := pane.snippet.live.SnippetDraft(); ok {
 		ui.Row(c.Key("snippet-command-draft")).Absolute().ZIndex(1).Bottom(8).Left(12).Right(12).
-			Padding(7, 10).Gap(10).AlignItems(ui.Center).Radius(6).Background(colTopBarBg).Border(1, colBorder).
+			Padding(7, 10).Gap(10).AlignItems(ui.Center).Radius(6).Background(palette.TopBarBg).Border(1, palette.Border).
 			Children(func() {
-				ui.Text(c, "命令草稿").TextColor(colTextSecondary).FontSize(12)
-				ui.Text(c, text).SingleLine().Grow(1).TextColor(colTextPrimary)
-				ui.Text(c, "Enter 提交 · Esc 取消").TextColor(colTextDim).FontSize(11)
+				ui.Text(c, "命令草稿").TextColor(palette.TextSecondary).FontSize(12)
+				ui.Text(c, text).SingleLine().Grow(1).TextColor(palette.TextPrimary)
+				ui.Text(c, "Enter 提交 · Esc 取消").TextColor(palette.TextDim).FontSize(11)
 			})
 		c.OnWindowShortcut(0, ui.KeyEscape, func() { a.cancelPaneSnippet(pane) })
 	}
@@ -224,8 +225,9 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 		a.closeSnippetPanel()
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c.Key(p), &p.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 680)
+		styleModalPanel(c, backdrop, panel, 680)
 		panel.MaxHeight(610)
 		modalHeader(c, a.tr("命令片段", "Snippets"), func() { p.open = false })
 		errorBanner(c, p.err)
@@ -236,15 +238,15 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 		ready := p.live != nil && p.live.SnippetReady()
 		if p.live != nil {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("目标：", "Target: ")+p.pane.promptTarget(p.pane.host.Name)).FontSize(12).TextColor(colTextSecondary).SingleLine().Shrink(1)
+				ui.Text(c, a.tr("目标：", "Target: ")+p.pane.promptTarget(p.pane.host.Name)).FontSize(12).TextColor(palette.TextSecondary).SingleLine().Shrink(1)
 				if !ready {
-					ui.Text(c, a.tr("Shell 尚未就绪", "Shell not ready")).FontSize(11.5).TextColor(colWarn).
+					ui.Text(c, a.tr("Shell 尚未就绪", "Shell not ready")).FontSize(11.5).TextColor(palette.Warn).
 						Tooltip(a.tr("请在远端 Bash 或 Zsh 启用 shell 集成，重连后回到空闲提示符即可插入或执行。", "Enable shell integration (OSC 133) in remote Bash/Zsh to insert or run snippets at an idle prompt."))
 					c.After(200 * time.Millisecond)
 				}
 			})
 		} else {
-			ui.Text(c, a.tr("当前无已连接的 SSH 窗格，仅支持管理片段。", "No connected SSH pane. Managing snippets only.")).FontSize(12).TextColor(colTextDim)
+			ui.Text(c, a.tr("当前无已连接的 SSH 窗格，仅支持管理片段。", "No connected SSH pane. Managing snippets only.")).FontSize(12).TextColor(palette.TextDim)
 		}
 
 		filtered := a.filteredSnippets(p)
@@ -319,7 +321,7 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 					emptyMsg = a.tr("暂无命令片段，点击右上角「新建片段」添加", "No snippets yet. Click \"New Snippet\" to add one.")
 				}
 				ui.Box(c).Padding(18, 12).Center().Children(func() {
-					ui.Text(c, emptyMsg).FontSize(12).TextColor(colTextMuted)
+					ui.Text(c, emptyMsg).FontSize(12).TextColor(palette.TextMuted)
 				})
 			}
 		})
@@ -331,10 +333,11 @@ func (a *App) renderSnippetPanel(c *ui.Context) {
 
 func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippet, scope string, canApply bool) {
 	selected := p.selectedID == item.ID
-	rowBg, rowBorder := colCardBg, colBorder
+	palette := colors(c)
+	rowBg, rowBorder := palette.CardBg, palette.Border
 	if selected {
-		rowBg = colCardBgHover
-		rowBorder = ui.RGBA(96, 165, 250, 0.45)
+		rowBg = palette.CardBgHover
+		rowBorder = palette.Accent.Alpha(0.45)
 	}
 	row := ui.Column(c).FillWidth().Padding(7, 9).Gap(4).Radius(6).Background(rowBg).Border(1, rowBorder)
 	row.Children(func() {
@@ -342,12 +345,12 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 			infoBtn := ui.ButtonBase(c.Key("select")).Grow(1).Shrink(1).Cursor(ui.CursorPointer)
 			infoBtn.Children(func() {
 				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					ui.Text(c, item.Title).FontSize(12.5).Bold().TextColor(colTextPrimary).SingleLine()
+					ui.Text(c, item.Title).FontSize(12.5).Bold().TextColor(palette.TextPrimary).SingleLine()
 					meta := scope
 					if len(item.Tags) > 0 {
 						meta += " · " + strings.Join(item.Tags, "、")
 					}
-					ui.Text(c, meta).FontSize(11).TextColor(colTextMuted).SingleLine()
+					ui.Text(c, meta).FontSize(11).TextColor(palette.TextMuted).SingleLine()
 				})
 			})
 			if infoBtn.Clicked() {
@@ -395,8 +398,8 @@ func (a *App) renderSnippetRow(c *ui.Context, p *snippetPanel, item store.Snippe
 			}
 		})
 		if p.previewID == item.ID && p.previewCmd != "" {
-			ui.Box(c).FillWidth().Padding(5, 8).Radius(5).Background(colInputBg).Border(1, colBorder).Children(func() {
-				ui.Text(c, p.previewCmd).FontSize(11.5).TextColor(colAccentText).SingleLine()
+			ui.Box(c).FillWidth().Padding(5, 8).Radius(5).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+				ui.Text(c, p.previewCmd).FontSize(11.5).TextColor(palette.AccentText).SingleLine()
 			})
 		}
 	})
@@ -412,7 +415,7 @@ func (a *App) renderSnippetForm(c *ui.Context, p *snippetPanel) {
 		p.closeForm()
 		p.err = ""
 	}).Children(func() {
-		ui.Text(c, heading).FontSize(13).Bold().TextColor(colTextSecondary)
+		ui.Text(c, heading).FontSize(13).Bold().TextColor(colors(c).TextSecondary)
 		ui.Field(c, a.tr("标题 *", "Title *"), func() {
 			if ui.TextInput(c.Key("snippet-title"), &form.item.Title).Label(a.tr("片段标题", "Title")).Placeholder(a.tr("例如：查看磁盘占用", "e.g. Check disk usage")).FillWidth().AutoFocus().Submitted() {
 				a.saveSnippetForm(p)

@@ -111,8 +111,9 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 		a.forwardPanel = nil
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 620)
+		styleModalPanel(c, backdrop, panel, 620)
 		panel.MaxHeight(640)
 		modalHeader(c, a.tr("端口转发 · ", "Port Forwarding · ")+p.tab.promptTarget(p.tab.host.Name), func() { p.open = false })
 		hasRemote := p.kind == store.ForwardRemote
@@ -130,38 +131,38 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 		errorBanner(c, p.err)
 		ui.Scroll(c.Key("forward-rules")).MaxHeight(280).Gap(8).Children(func() {
 			if len(p.rules) == 0 {
-				ui.Box(c).Padding(14, 12).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
-					ui.Text(c, a.tr("暂无转发规则，可在下方添加本地、远程或动态转发。", "No forwarding rules yet. Add a local, remote, or dynamic rule below.")).FontSize(12).TextColor(colTextDim)
+				ui.Box(c).Padding(14, 12).Radius(8).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
+					ui.Text(c, a.tr("暂无转发规则，可在下方添加本地、远程或动态转发。", "No forwarding rules yet. Add a local, remote, or dynamic rule below.")).FontSize(12).TextColor(palette.TextDim)
 				})
 				return
 			}
 			for _, rule := range p.rules {
 				address, active := p.live.ActiveForward(rule.ID)
 				busy := p.busy[rule.ID]
-				rowBg, rowBorder := colInputBg, colBorder
+				rowBg, rowBorder := palette.InputBg, palette.Border
 				if active {
-					rowBg = ui.RGBA(16, 185, 129, 0.08)
-					rowBorder = ui.RGBA(52, 211, 153, 0.35)
+					rowBg = palette.SuccessBg
+					rowBorder = palette.SuccessBorder
 				}
 				ui.Row(c.Key(rule.ID)).Gap(8).Padding(8, 10).Radius(8).Background(rowBg).Border(1, rowBorder).AlignItems(ui.Center).Children(func() {
-					dotColor := colTextDim
+					dotColor := palette.TextDim
 					if active {
-						dotColor = colSuccess
+						dotColor = palette.Success
 					}
 					ui.Box(c).Size(7, 7).Radius(999).Background(dotColor).Shrink(0)
 					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, describeForward(rule)).SingleLine().TextColor(colTextPrimary)
+						ui.Text(c, describeForward(rule)).SingleLine().TextColor(palette.TextPrimary)
 						status := a.tr("已停止", "Stopped")
-						statusColor := colTextMuted
+						statusColor := palette.TextMuted
 						switch {
 						case busy || (active && address == ""):
 							status = a.tr("正在处理…", "Working...")
 						case active:
 							status = a.trf("运行中 · %s", "Active · %s", address)
-							statusColor = colSuccess
+							statusColor = palette.Success
 						case rule.Kind == store.ForwardRemote && !p.remoteOK:
 							status = a.tr("已停止 · 请先勾选上方远端回环绑定确认", "Stopped · Confirm remote loopback binding above")
-							statusColor = colWarn
+							statusColor = palette.Warn
 						}
 						ui.Text(c, status).FontSize(11).TextColor(statusColor)
 					})
@@ -196,8 +197,8 @@ func (a *App) renderForwardPanel(c *ui.Context) {
 				})
 			}
 		})
-		ui.Divider(c).Background(colDivider)
-		ui.Text(c, a.tr("新建规则", "New Rule")).FontSize(12).Bold().TextColor(colTextSecondary)
+		ui.Divider(c).Background(palette.Divider)
+		ui.Text(c, a.tr("新建规则", "New Rule")).FontSize(12).Bold().TextColor(palette.TextSecondary)
 		ui.RadioGroup(c, func() {
 			ui.Radio(c, &p.kind, store.ForwardLocal, a.tr("本地 (-L)", "Local (-L)"))
 			ui.Radio(c, &p.kind, store.ForwardRemote, a.tr("远程 (-R)", "Remote (-R)"))

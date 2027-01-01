@@ -201,8 +201,10 @@ type sidebarState struct {
 	revealAsset                                 bool
 	hostScroll, sessionScroll                   ui.ScrollState
 	searchFocused, focusSearch, controlsFocused bool
+	togglePressed                               bool
 	reveal                                      bool
 	visiblePane                                 int
+	visibleHostPane                             int
 	nameVisible, positionVisible                bool
 }
 
@@ -231,6 +233,9 @@ func (a *App) sidebarControlsFocused() bool {
 
 func (a *App) requestHostSearchFocus() {
 	a.sidebar.focusSearch = a.hostSearchVisible()
+	if a.sidebar.focusSearch {
+		a.terminalFocus = nil
+	}
 }
 
 func (a *App) releaseHostSearchFocus() {
@@ -240,29 +245,43 @@ func (a *App) releaseHostSearchFocus() {
 }
 
 func (a *App) renderSidebar(c *ui.Context) {
-	column := ui.Column(c.Key("navigation")).Fill().Background(colSidebarBg)
+	palette := colors(c)
+	column := ui.Column(c.Key("navigation")).Fill().Background(palette.SidebarBg)
 	a.sidebar.controlsFocused = column.FocusWithin()
 	column.Children(func() {
 		if len(a.tabs) == 0 {
 			a.sidebar.page = hostsPage
 		}
-		ui.Row(c).Height(40).Padding(0, 8).AlignItems(ui.Center).Children(func() {
-			nav := ui.SegmentedBase(c.Key("navigation-pages"), &a.sidebar.page, 2)
-			nav.Track.Label(a.tr("侧边栏", "Sidebar")).Height(26).Padding(2).Gap(2).AlignItems(ui.Stretch).
-				Radius(7).Background(colInputBg).Children(func() {
-				for i, title := range []string{a.tr("会话", "Sessions"), a.tr("主机", "Hosts")} {
-					seg := nav.Segment(i).Label(title).Radius(5).Cursor(ui.CursorPointer)
-					color := colTextMuted
+		ui.Row(c).Height(44).Padding(0, 9).AlignItems(ui.Center).Children(func() {
+			pages := [...]struct {
+				id    int
+				title string
+				icon  *ui.SVG
+			}{
+				{hostsPage, a.tr("主机", "Hosts"), iconRailHostsSVG},
+				{sessionsPage, a.tr("会话", "Sessions"), iconRailTerminalSVG},
+			}
+			nav := ui.SegmentedBase(c.Key("navigation-pages"), &a.sidebar.page, len(pages))
+			nav.Track.Label(a.tr("侧边栏", "Sidebar")).Height(30).Padding(2).Gap(2).AlignItems(ui.Stretch).
+				Radius(8).Background(palette.InputBg).Children(func() {
+				for _, page := range pages {
+					seg := nav.Segment(page.id).Label(page.title).Radius(6).Cursor(ui.CursorPointer)
+					color := palette.TextMuted
 					switch {
-					case i == sessionsPage && len(a.tabs) == 0:
+					case page.id == sessionsPage && len(a.tabs) == 0:
 						applyDisabledButton(seg, true)
-					case i == a.sidebar.page:
-						seg.Background(colSurfaceBtnHover)
-						color = colTextPrimary
+					case page.id == a.sidebar.page:
+						seg.Background(palette.SurfaceBtnHover)
+						color = palette.TextPrimary
 					case seg.Hovered():
-						color = colTextPrimary
+						color = palette.TextPrimary
 					}
-					seg.Children(func() { ui.Text(c, title).SingleLine().FontSize(12).TextColor(color) })
+					seg.Children(func() {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, page.icon).Size(14, 14).TextColor(color)
+							ui.Text(c, page.title).SingleLine().FontSize(12).FontWeight(500).TextColor(color)
+						})
+					})
 				}
 			}).FillEqually()
 			if nav.Track.Changed() {
@@ -276,15 +295,6 @@ func (a *App) renderSidebar(c *ui.Context) {
 			a.sidebar.focusSearch = false
 			a.renderSessionTree(c)
 		}
-		ui.Row(c).Height(40).Padding(0, 9).AlignItems(ui.Center).Justify(ui.SpaceBetween).
-			BorderWidth(1, 0, 0, 0).BorderColor(colDivider).Children(func() {
-			iconToolButton(c.Key("navigation-more"), iconMoreSVG, a.tr("更多", "More"), false).Menu(a.sidebarMenu)
-			label := a.tr("锁定", "Lock")
-			tip := label + " (" + a.paletteShortcut("⌘⇧L", "Ctrl+Shift+L") + ")"
-			if iconToolButtonWithTip(c.Key("navigation-lock"), iconLockSVG, label, tip, false).Clicked() {
-				a.LockVault("")
-			}
-		})
 	})
 }
 
@@ -292,6 +302,13 @@ func (a *App) sidebarMenu(m *ui.Menu) {
 	if !a.unlocked || a.hasOtherBlockingModal(a.activeSessionTab()) {
 		return
 	}
+	if m.Item(a.tr("终端偏好设置…", "Terminal Preferences…")).Chosen() {
+		a.openTerminalPrefsModal()
+	}
+	if m.Item(a.tr("SSH 密钥库", "SSH Key Library")).Chosen() {
+		a.openSSHKeyEditor()
+	}
+	m.Separator()
 	if m.Item(a.tr("录像", "Recordings")).Chosen() {
 		a.openRecordingsModal()
 	}
@@ -300,10 +317,6 @@ func (a *App) sidebarMenu(m *ui.Menu) {
 	}
 	if m.Item(a.tr("数据目录", "Data Directory")).Chosen() {
 		a.openDataDirAsync()
-	}
-	m.Separator()
-	if m.Item(a.tr("终端偏好设置…", "Terminal Preferences…")).Chosen() {
-		a.openTerminalPrefsModal()
 	}
 }
 
@@ -333,12 +346,13 @@ func (a *App) inventoryLabels() map[int64]string {
 }
 
 func (a *App) renderHostInventory(c *ui.Context) {
+	a.sidebar.visibleHostPane = 0
 	filtered := a.inventoryFiltered()
-	ui.Row(c).Padding(4, 8, 6, 8).Gap(3).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Padding(2, 9, 6, 9).Gap(3).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Grow(1).Shrink(1).Children(func() {
 			hint := a.tr("搜索主机", "Search hosts")
-			field := ui.SearchField(c.Key("host-search"), &a.hostQuery).Height(27).Label(hint).Placeholder(hint).
-				Tooltip(a.tr("搜索名称、IP、用户名或备注", "Search name, IP, user or notes")).Background(colInputBg).Radius(6)
+			field := ui.SearchField(c.Key("host-search"), &a.hostQuery).Height(29).Label(hint).Placeholder(hint).
+				Tooltip(a.tr("搜索名称、IP、用户名、备注或堡垒机资产", "Search names, IPs, users, notes or bastion assets")).Background(colors(c).InputBg).Radius(7)
 			if a.sidebar.focusSearch {
 				field.Focus()
 				a.sidebar.focusSearch = false
@@ -369,7 +383,7 @@ func (a *App) renderHostInventory(c *ui.Context) {
 	ui.Scroll(c.Key("host-scroll")).Grow(1).Padding(2, 8, 8, 8).TrackScroll(&a.sidebar.hostScroll).Children(func() {
 		if len(hosts) == 0 && a.inventoryFiltered() {
 			ui.Box(c).Padding(18, 4).Center().Children(func() {
-				ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(colTextMuted)
+				ui.Text(c, a.tr("未找到匹配的主机", "No matching hosts")).FontSize(12).TextColor(colors(c).TextMuted)
 			})
 		}
 		query := strings.ToLower(strings.TrimSpace(a.hostQuery))
@@ -399,14 +413,15 @@ func (a *App) renderGroupChevron(c *ui.Context, collapsed bool, label string, to
 	if collapsed {
 		icon, action = iconChevronRightSVG, a.tr("展开 ", "Expand ")
 	}
-	if iconToolButton(c.Key("toggle-group"), icon, action+label, false).Size(20, 20).Clicked() {
+	if iconToolButton(c.Key("toggle-group"), icon, action+label, false).Size(20, 20).Expanded(!collapsed).Clicked() {
 		a.touchActivity()
 		toggle()
 	}
 }
 
 func (a *App) renderHostGroup(c *ui.Context, section hostGroupSection, collapsed, filtered bool) {
-	row := ui.ButtonBase(c.Key(fmt.Sprintf("group-%d", section.id))).Height(28).FillWidth().Padding(0, 6).Radius(6)
+	row := ui.ButtonBase(c.Key(fmt.Sprintf("group-%d", section.id))).Height(30).FillWidth().Padding(0, 6).Radius(6).Disabled(filtered)
+	palette := colors(c)
 	if !filtered {
 		action := a.tr("折叠分组 ", "Collapse group ")
 		if collapsed {
@@ -414,7 +429,7 @@ func (a *App) renderHostGroup(c *ui.Context, section hostGroupSection, collapsed
 		}
 		row.Label(action + section.name).Expanded(!collapsed).Cursor(ui.CursorPointer)
 		if row.Hovered() {
-			row.Background(colCardBgHover)
+			row.Background(palette.CardBgHover)
 		}
 		if row.Clicked() {
 			a.touchActivity()
@@ -431,11 +446,23 @@ func (a *App) renderHostGroup(c *ui.Context, section hostGroupSection, collapsed
 				if collapsed {
 					icon = iconChevronRightSVG
 				}
-				ui.Icon(c, icon).Size(12, 12).TextColor(colTextMuted)
+				ui.Icon(c, icon).Size(12, 12).TextColor(palette.TextMuted)
 			}
-			ui.Text(c, section.name).FontSize(11).FontWeight(600).SingleLine().TextColor(colTextMuted).Shrink(1)
+			ui.Text(c, section.name).FontSize(11).FontWeight(600).SingleLine().TextColor(palette.TextMuted).Shrink(1)
 		})
 	})
+}
+
+func styleInventoryRow(c *ui.Context, row ui.Element, selected bool) {
+	palette := colors(c)
+	switch {
+	case selected && c.WindowActive():
+		row.Background(palette.Selection)
+	case selected:
+		row.Background(palette.SurfaceBtn)
+	case row.Hovered():
+		row.Background(palette.CardBgHover)
+	}
 }
 
 func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, tags map[int64]string) {
@@ -446,16 +473,29 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 	menu := func(m *ui.Menu) { a.hostRowMenu(m, h, canConnect, details) }
 	selected := a.sidebar.selectedHost == h.ID
 	tree := a.jumpServers[h.ID]
-	row := ui.Row(c.Key(h.ID)).FillWidth().Height(34).Padding(0, 6).Radius(6).AlignItems(ui.Center).ContextMenu(menu)
+	row := ui.Row(c.Key(h.ID)).FillWidth().Height(34).Padding(0, 6).Radius(7).AlignItems(ui.Center).ContextMenu(menu)
+	connected := false
+	if count > 0 {
+		// A saved host can have a different address or route from an older tab.
+		target := &SessionTab{kind: tabKindSSH, host: h}
+		if active := a.activeSessionTab(); active != nil && sameSessionTarget(active, target) {
+			if row.InViewAmount(1) {
+				a.sidebar.visibleHostPane = active.id
+			}
+			if a.sidebar.selectedHost == 0 && a.sidebar.selectedAsset.bastionID == 0 {
+				selected = true
+			}
+		}
+		connected = slices.ContainsFunc(a.tabs, func(tab *SessionTab) bool {
+			return tab.status == "connected" && !tab.closing && sameSessionTarget(tab, target)
+		})
+	}
 	if tree != nil && tree.reveal {
 		row.ScrollIntoView()
 		tree.reveal = false
 	}
-	if selected {
-		row.Background(colSelection)
-	} else if row.Hovered() {
-		row.Background(colCardBgHover)
-	}
+	styleInventoryRow(c, row, selected)
+	palette := colors(c)
 	row.Children(func() {
 		if tree != nil && strings.TrimSpace(a.hostQuery) == "" {
 			a.renderGroupChevron(c, !tree.expanded, label, func() {
@@ -470,17 +510,16 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 		host := ui.ButtonBase(c.Key("host")).Label(a.tr("选择主机 ", "Select host ") + label).AccessSelected(selected).
 			Height(32).Grow(1).Shrink(1).Tooltip(details).Cursor(ui.CursorPointer)
 		host.Children(func() {
-			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-				color := colTextDim
-				if !canConnect {
-					color = colWarn
-				} else if count > 0 {
-					color = colSuccess
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				glyph, color := iconRailHostsSVG, palette.TextSecondary
+				if h.IsBastion || h.IsJumpServer {
+					glyph = iconJumpSVG
 				}
-				if tree == nil || count > 0 || !canConnect {
-					ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0)
+				if selected {
+					color = palette.AccentText
 				}
-				ui.Text(c, label).FontSize(13).TextColor(colTextPrimary).SingleLine().TruncateMiddle().Shrink(1)
+				ui.Icon(c, glyph).Size(16, 16).TextColor(color).Shrink(0)
+				ui.Text(c, label).FontSize(13).TextColor(palette.TextPrimary).SingleLine().TruncateMiddle().Shrink(1)
 			})
 		})
 		if host.Clicked() {
@@ -491,19 +530,17 @@ func (a *App) renderCompactHostRow(c *ui.Context, h store.Host, label string, ta
 		if host.DoubleClicked() && canConnect {
 			a.connectHost(h.ID)
 		}
-		if (h.IsBastion && !h.IsJumpServer) || h.RoutePending {
-			tip := a.tr("跳板机", "Bastion")
-			color := colTextMuted
-			if h.RoutePending {
-				tip, color = a.tr("路由待配置", "Route pending"), colWarn
-			}
-			ui.Icon(c, iconJumpSVG).Size(14, 14).TextColor(color).Tooltip(tip).Label(tip)
+		if h.RoutePending {
+			tip := a.tr("路由待配置", "Route pending")
+			ui.Icon(c, iconJumpSVG).Size(14, 14).TextColor(palette.Warn).Tooltip(tip).Label(tip)
 		}
 		if h.AuthType == store.AuthPending {
-			ui.Icon(c, iconKeySVG).Size(14, 14).TextColor(colWarn).Tooltip(auth).Label(auth)
+			ui.Icon(c, iconKeySVG).Size(14, 14).TextColor(palette.Warn).Tooltip(auth).Label(auth)
 		}
-		if row.Hovered() || row.FocusWithin() || selected {
+		if row.Hovered() || row.FocusWithin() || a.sidebar.selectedHost == h.ID {
 			iconToolButton(c.Key("host-more"), iconMoreSVG, a.tr("更多操作 ", "More actions for ")+label, false).Size(22, 22).Menu(menu)
+		} else if connected {
+			ui.Box(c).Size(6, 6).Radius(3).Background(palette.Success).Shrink(0).Tooltip(a.tr("已连接", "Connected"))
 		}
 	})
 }

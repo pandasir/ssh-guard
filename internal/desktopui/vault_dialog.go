@@ -226,8 +226,9 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 	if d == nil {
 		return
 	}
+	palette := colors(c)
 	dialog := ui.DialogBase(c.Key("vault-operation"), &d.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 470)
+		styleModalPanel(c, backdrop, panel, 470)
 		title, nextLabel := a.tr("导出加密备份", "Export Encrypted Backup"), a.tr("备份密码", "Backup Password")
 		if d.action == vaultRestore {
 			title, nextLabel = a.tr("恢复加密备份", "Restore Encrypted Backup"), a.tr("新的主密码", "New Master Password")
@@ -236,13 +237,13 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 		}
 		modalHeader(c, title, func() { a.cancelVaultAction(d) }, d.cancelled)
 		if d.action == vaultExport {
-			ui.Text(c, a.tr("请为备份设置独立密码，并选择一个新文件名。", "Choose a separate backup password and destination file.")).TextColor(colTextMuted)
+			ui.Text(c, a.tr("请为备份设置独立密码，并选择一个新文件名。", "Choose a separate backup password and destination file.")).TextColor(palette.TextMuted)
 		} else if d.action == vaultRestore {
-			ui.Text(c, a.tr("选择离线加密备份文件，并输入备份密码与新的主密码。", "Choose a backup file and enter its password and a new master password.")).TextColor(colTextMuted)
+			ui.Text(c, a.tr("选择离线加密备份文件，并输入备份密码与新的主密码。", "Choose a backup file and enter its password and a new master password.")).TextColor(palette.TextMuted)
 		} else if d.action == vaultRotate {
-			noteColor := colTextMuted
+			noteColor := palette.TextMuted
 			if len(a.tabs) > 0 {
-				noteColor = colWarn
+				noteColor = palette.Warn
 			}
 			ui.Text(c, a.tr("更换成功后会关闭当前会话并锁定保险库。", "Active sessions will close and the vault will lock after changing the password.")).TextColor(noteColor)
 		}
@@ -252,17 +253,17 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 			if d.action == vaultExport {
 				step1Title, pickLabel = a.tr("步骤 1 · 选择保存位置", "Step 1 · Choose Destination"), a.tr("选择保存位置", "Save As")
 			}
-			ui.Column(c).Gap(6).Padding(10).Radius(8).Background(colInputBg).Border(1, colBorder).Children(func() {
+			ui.Column(c).Gap(6).Padding(10).Radius(8).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 				ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, step1Title).FontSize(12).Bold().TextColor(colTextSecondary)
+					ui.Text(c, step1Title).FontSize(12).Bold().TextColor(palette.TextSecondary)
 					if applyDisabledButton(subtleButton(c, pickLabel, 4, 10), busy).Clicked() {
 						a.chooseVaultFile(d)
 					}
 				})
 				if d.path != "" {
-					ui.Text(c, d.path).FontSize(11.5).TextColor(colTextMuted)
+					ui.Text(c, d.path).FontSize(11.5).TextColor(palette.TextMuted)
 				} else {
-					ui.Text(c, a.tr("尚未选择文件", "No file selected")).FontSize(11.5).TextColor(colTextDim)
+					ui.Text(c, a.tr("尚未选择文件", "No file selected")).FontSize(11.5).TextColor(palette.TextDim)
 				}
 			})
 		}
@@ -272,7 +273,7 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 				if d.action == vaultRestore {
 					step2Title = a.tr("步骤 2 · 验证备份密码并设置新主密码", "Step 2 · Verify Backup & Set Master Password")
 				}
-				ui.Text(c, step2Title).FontSize(12).Bold().TextColor(colTextSecondary)
+				ui.Text(c, step2Title).FontSize(12).Bold().TextColor(palette.TextSecondary)
 			}
 			fields := c.Key(fmt.Sprintf("passwords-%d", d.inputKey))
 			if d.action != vaultExport {
@@ -302,7 +303,7 @@ func (a *App) renderVaultDialog(c *ui.Context) {
 			if d.cancelled {
 				label = a.tr("正在取消…", "Canceling...")
 			}
-			ui.Text(c, label).TextColor(colTextMuted)
+			ui.Text(c, label).TextColor(palette.TextMuted)
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 			if applyDisabledButton(subtleButton(c, a.tr("取消", "Cancel"), 5, 10), d.cancelled).Clicked() {

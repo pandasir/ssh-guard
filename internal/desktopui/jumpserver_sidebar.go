@@ -16,6 +16,8 @@ type jumpAssetKey struct {
 	inFavorites bool
 }
 
+var iconFavoriteAssetSVG = workspaceIcon(`<path d="M12 2.5l3 6.2 6.8 1-4.9 4.8 1.1 6.8-6-3.2-6 3.2 1.1-6.8-4.9-4.8 6.8-1z"/>`)
+
 func (a *App) renderJumpFavorites(c *ui.Context, hosts []store.Host, labels map[int64]string, query string) {
 	// While searching, show each result only once under its source bastion.
 	if query != "" || len(a.jumpServers) == 0 {
@@ -48,11 +50,12 @@ func (a *App) renderJumpFavorites(c *ui.Context, hosts []store.Host, labels map[
 		}
 	}
 	if header {
-		ui.Divider(c).Background(colDivider)
+		ui.Divider(c).Background(colors(c).Divider)
 	}
 }
 
 func (a *App) renderJumpAssets(c *ui.Context, tree *jumpServerTree, query string) {
+	palette := colors(c)
 	if tree.load != nil || tree.loadError != "" || (tree.loaded && len(tree.rows) == 0) {
 		ui.Row(c.Key("jump-state")).Padding(2, 5, 2, 24).Height(30).Gap(3).AlignItems(ui.Center).Children(func() {
 			switch {
@@ -61,13 +64,13 @@ func (a *App) renderJumpAssets(c *ui.Context, tree *jumpServerTree, query string
 				if tree.load.hardwareWaiting {
 					label = a.tr("请触碰安全密钥", "Touch security key")
 				}
-				ui.Text(c, label).FontSize(12).TextColor(colTextSecondary).Grow(1).Shrink(1).SingleLine()
+				ui.Text(c, label).FontSize(12).TextColor(palette.TextSecondary).Grow(1).Shrink(1).SingleLine()
 				if iconToolButton(c, iconCloseSVG, a.tr("取消获取资产", "Cancel Loading Assets"), false).Size(20, 20).Clicked() {
 					a.cancelJumpServerLoad(tree)
 					tree.expanded = tree.loaded || len(tree.rows) > 0
 				}
 			case tree.loadError != "":
-				ui.Text(c, a.tr("获取资产失败", "Load failed")).FontSize(12).TextColor(colWarn).Grow(1).Shrink(1).SingleLine().Tooltip(tree.loadError)
+				ui.Text(c, a.tr("获取资产失败", "Load failed")).FontSize(12).TextColor(palette.Warn).Grow(1).Shrink(1).SingleLine().Tooltip(tree.loadError)
 				if iconToolButton(c, iconRefreshSVG, a.tr("重新获取资产", "Retry Loading Assets"), false).Size(20, 20).Clicked() {
 					a.refreshJumpServer(tree)
 				}
@@ -75,7 +78,7 @@ func (a *App) renderJumpAssets(c *ui.Context, tree *jumpServerTree, query string
 					a.connectHost(tree.host.ID)
 				}
 			default:
-				ui.Text(c, a.tr("暂无授权资产", "No authorized assets")).FontSize(12).TextColor(colTextMuted).Grow(1).Shrink(1).SingleLine()
+				ui.Text(c, a.tr("暂无授权资产", "No authorized assets")).FontSize(12).TextColor(palette.TextMuted).Grow(1).Shrink(1).SingleLine()
 				if iconToolButton(c, iconPlusSVG, a.tr("手动添加资产", "Add Asset Manually"), false).Size(20, 20).Clicked() {
 					a.openJumpAssetEditor(tree, jumpAssetRow{})
 				}
@@ -96,7 +99,7 @@ func (a *App) renderJumpAssets(c *ui.Context, tree *jumpServerTree, query string
 				if query == "" {
 					a.renderGroupChevron(c, tree.collapsed[group], group, func() { tree.collapsed[group] = !tree.collapsed[group] })
 				}
-				ui.Text(c, group).SingleLine().Shrink(1).FontSize(11).TextColor(colTextSecondary).Tooltip(group)
+				ui.Text(c, group).SingleLine().Shrink(1).FontSize(11).TextColor(palette.TextSecondary).Tooltip(group)
 			})
 			if query == "" && tree.collapsed[group] {
 				continue
@@ -120,13 +123,18 @@ func (a *App) renderJumpAssets(c *ui.Context, tree *jumpServerTree, query string
 
 func (a *App) renderJumpAssetRow(c *ui.Context, tree *jumpServerTree, r jumpAssetRow, label string, favorite bool) {
 	key := jumpAssetKey{tree.host.ID, r.asset, favorite}
-	selected := a.sidebar.selectedAsset == key
+	selection := a.sidebar.selectedAsset
+	if strings.TrimSpace(a.hostQuery) != "" {
+		// Search shows a favorite only at its source in the inventory.
+		selection.inFavorites = false
+	}
+	selected := selection == key
 	menu := func(m *ui.Menu) { a.jumpAssetMenu(m, tree, r) }
-	indent := float32(42)
+	indent := float32(25)
 	if favorite {
-		indent = 24
+		indent = 7
 	} else if r.asset.Group != "" {
-		indent = 56
+		indent = 42
 	}
 	tip := tree.host.Name + " · " + r.asset.Address
 	if r.asset.Name != "" && r.asset.Name != r.asset.Address {
@@ -136,24 +144,26 @@ func (a *App) renderJumpAssetRow(c *ui.Context, tree *jumpServerTree, r jumpAsse
 		tip += "\n" + a.tr("当前授权列表中没有此资产", "Asset missing from current authorization list")
 	}
 	row := ui.Row(c.Key(key)).Height(30).FillWidth().Padding(0, 6, 0, indent).AlignItems(ui.Center).Radius(6).ContextMenu(menu)
-	if selected {
-		if a.sidebar.revealAsset {
-			row.ScrollIntoView()
-			a.sidebar.revealAsset = false
-		}
-		row.Background(colSelection)
-	} else if row.Hovered() {
-		row.Background(colCardBgHover)
+	styleInventoryRow(c, row, selected)
+	if selected && a.sidebar.revealAsset {
+		row.ScrollIntoView()
+		a.sidebar.revealAsset = false
 	}
+	palette := colors(c)
 	row.Children(func() {
 		button := ui.ButtonBase(c.Key("asset")).Height(30).Grow(1).Shrink(1).Cursor(ui.CursorPointer).Tooltip(tip).
 			Label(a.tr("选择资产 ", "Select asset ") + label).AccessSelected(selected)
 		button.Children(func() {
-			color := colTextPrimary
+			color := palette.TextPrimary
 			if r.unavailable {
-				color = colTextMuted
+				color = palette.TextMuted
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				glyph, tint := iconRailHostsSVG, palette.TextMuted
+				if r.bookmark.Favorite {
+					glyph, tint = iconFavoriteAssetSVG, palette.Warn
+				}
+				ui.Icon(c, glyph).Size(14, 14).TextColor(tint).Shrink(0)
 				ui.Text(c, label).FontSize(13).TextColor(color).SingleLine().TruncateMiddle().Shrink(1)
 			})
 		})
@@ -315,6 +325,7 @@ func (a *App) saveJumpAssetEditor(e *jumpAssetEditor, connect bool) {
 	a.jumpEditor = nil
 	if adding {
 		a.resetInventoryFilters()
+		delete(a.collapsedGroups, e.tree.host.GroupID)
 		e.tree.expanded = true
 		delete(e.tree.collapsed, row.asset.Group)
 		a.sidebar.selectedHost = 0
@@ -338,13 +349,13 @@ func (a *App) renderJumpAssetEditor(c *ui.Context) {
 		title = a.tr("手动添加资产", "Add Asset Manually")
 	}
 	modal := ui.DialogBase(c.Key(e), &e.open, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 440)
+		styleModalPanel(c, backdrop, panel, 440)
 		a.modalHeader(c, title, func() { a.jumpEditor = nil })
 		label := a.inventoryLabels()[e.tree.host.ID]
 		if !adding {
 			label += " · " + e.row.asset.Address
 		}
-		ui.Text(c, label).SingleLine().TruncateMiddle().FontSize(13).TextColor(colTextSecondary)
+		ui.Text(c, label).SingleLine().TruncateMiddle().FontSize(13).TextColor(colors(c).TextSecondary)
 		if adding {
 			ui.Field(c, a.tr("资产名称或 IP", "Asset Name or IP"), func() {
 				if ui.TextInput(c.Key("asset-target"), &e.address).AutoFocus().Submitted() {

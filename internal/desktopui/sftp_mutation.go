@@ -122,19 +122,20 @@ func (a *App) renderRemoteMutation(c *ui.Context, tab *SessionTab, panel *remote
 	if m == nil {
 		return
 	}
+	palette := colors(c)
 	title, confirm := "删除远程文件", "确认删除"
 	if m.chmod {
 		title, confirm = "修改远程权限", "确认修改"
 	}
 	dialog := ui.DialogBase(c, &m.open, func(backdrop, body ui.Element) {
-		styleModalPanel(backdrop, body, 520)
+		styleModalPanel(c, backdrop, body, 520)
 		modalHeader(c, title, func() { panel.mutation = nil })
-		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(colInputBg).Border(1, colBorder).
+		ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(palette.InputBg).Border(1, palette.Border).
 			Tooltip("SFTP v3 无法保证远程路径在两次请求之间保持不变。").Children(func() {
-			ui.Text(c, tab.host.Name+":"+m.path).FontSize(12).TextColor(colAccentText)
+			ui.Text(c, tab.host.Name+":"+m.path).FontSize(12).TextColor(palette.AccentText)
 		})
 		if m.chmod {
-			ui.Text(c, "当前权限 "+formatSFTPMode(m.entry.Mode())).FontSize(12).TextColor(colTextMuted)
+			ui.Text(c, "当前权限 "+formatSFTPMode(m.entry.Mode())).FontSize(12).TextColor(palette.TextMuted)
 			ui.Row(c).Gap(10).AlignItems(ui.End).Children(func() {
 				ui.Box(c).Grow(1).Children(func() {
 					ui.Field(c, "新权限（八进制）", func() {
@@ -148,22 +149,22 @@ func (a *App) renderRemoteMutation(c *ui.Context, tab *SessionTab, panel *remote
 					})
 				})
 				previewText := "无效权限"
-				previewColor := colTextDim
+				previewColor := palette.TextDim
 				if parsed, err := sshproxy.ParseSFTPMode(m.mode); err == nil {
 					previewText = strings.TrimPrefix(parsed.Perm().String(), "-")
-					previewColor = colAccentText
+					previewColor = palette.AccentText
 				}
-				ui.Box(c).Padding(7, 10).Radius(6).Background(colInputBg).Border(1, colBorder).Children(func() {
+				ui.Box(c).Padding(7, 10).Radius(6).Background(palette.InputBg).Border(1, palette.Border).Children(func() {
 					ui.Text(c, previewText).FontSize(12).Bold().TextColor(previewColor).SingleLine()
 				})
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "常用预设：").FontSize(11.5).TextColor(colTextDim)
+				ui.Text(c, "常用预设：").FontSize(11.5).TextColor(palette.TextDim)
 				for _, preset := range []string{"600", "644", "755"} {
 					p := preset
 					btn := subtleButton(c, p, 3, 9)
 					if m.mode == p {
-						btn.Background(ui.RGBA(59, 130, 246, 0.22)).Border(1, ui.RGBA(96, 165, 250, 0.55))
+						btn.Background(palette.Selection).Border(1, palette.AccentLight.Alpha(0.55))
 					}
 					if btn.Clicked() {
 						m.mode = p
@@ -172,10 +173,10 @@ func (a *App) renderRemoteMutation(c *ui.Context, tab *SessionTab, panel *remote
 				}
 			})
 			if m.entry.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
-				ui.Text(c, "提交后会清除现有的特殊权限位。").FontSize(12).TextColor(colWarn)
+				ui.Text(c, "提交后会清除现有的特殊权限位。").FontSize(12).TextColor(palette.Warn)
 			}
 		} else {
-			ui.Text(c, "此操作将永久删除远程文件，不可撤销。").FontSize(12).TextColor(colWarn)
+			ui.Text(c, "此操作将永久删除远程文件，不可撤销。").FontSize(12).TextColor(palette.Warn)
 		}
 		errorBanner(c, m.err)
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {

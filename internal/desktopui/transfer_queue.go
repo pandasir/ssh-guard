@@ -321,7 +321,7 @@ func (a *App) renderTransferQueue(c *ui.Context) {
 		return
 	}
 	dialog := ui.DialogBase(c.Key("transfer-queue"), &a.transfersOpen, func(backdrop, panel ui.Element) {
-		styleModalPanel(backdrop, panel, 660)
+		styleModalPanel(c, backdrop, panel, 660)
 		a.modalHeader(c, a.tr("传输队列", "Transfer Queue"), func() { a.transfersOpen = false })
 		count := 0
 		canClear := false
@@ -329,7 +329,7 @@ func (a *App) renderTransferQueue(c *ui.Context) {
 			for _, tab := range a.tabs {
 				if p := tab.remoteFiles; p != nil && p.batch != nil && p.batch.running {
 					count++
-					ui.Column(c.Key(p.batch)).Padding(9, 10).Gap(5).Radius(6).Background(colCardBg).Children(func() {
+					ui.Column(c.Key(p.batch)).Padding(9, 10).Gap(5).Radius(6).Background(colors(c).CardBg).Children(func() {
 						a.renderBatchProgress(c, p, a.paneLabel(tab))
 					})
 				}
@@ -340,7 +340,7 @@ func (a *App) renderTransferQueue(c *ui.Context) {
 				}
 			}
 			if count == 0 {
-				ui.Text(c, a.tr("暂无传输任务", "No transfers")).Padding(12).TextColor(colTextMuted)
+				ui.Text(c, a.tr("暂无传输任务", "No transfers")).Padding(12).TextColor(colors(c).TextMuted)
 			}
 		})
 		if canClear && subtleButton(c, a.tr("清除已结束任务", "Clear Finished"), 4, 10).Clicked() {
@@ -363,7 +363,7 @@ func (a *App) renderBatchProgress(c *ui.Context, panel *remoteFilePanel, title s
 	count := len(b.plan.Items)
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		line := fmt.Sprintf("%s %d / %d · %s", title, b.processed, count, b.current)
-		ui.Text(c, line).FontSize(12).TextColor(colTextPrimary).Grow(1).SingleLine().TruncateMiddle().Tooltip(line)
+		ui.Text(c, line).FontSize(12).TextColor(colors(c).TextPrimary).Grow(1).SingleLine().TruncateMiddle().Tooltip(line)
 		if !b.cancelling {
 			if gate := b.pause.Load(); gate != nil {
 				if subtleButton(c, a.tr("继续", "Resume"), 4, 7).Clicked() {
@@ -387,7 +387,7 @@ func (a *App) renderBatchProgress(c *ui.Context, panel *remoteFilePanel, title s
 	var fileFrac float64
 	if b.bytes > 0 {
 		fileFrac = min(1, float64(b.copied)/float64(b.bytes))
-		ui.Text(c, formatByteSize(b.copied)+" / "+formatByteSize(b.bytes)).FontSize(11).TextColor(colTextMuted).SingleLine()
+		ui.Text(c, formatByteSize(b.copied)+" / "+formatByteSize(b.bytes)).FontSize(11).TextColor(colors(c).TextMuted).SingleLine()
 	}
 	ui.Progress(c, min(1, (float64(b.processed)+fileFrac)/float64(max(1, count)))).Height(4)
 }
@@ -397,14 +397,15 @@ func (a *App) renderQueuedTransfer(c *ui.Context, tab *SessionTab, job *queuedTr
 	if job.file.upload {
 		icon = iconUploadSVG
 	}
-	ui.Column(c).Gap(6).Padding(9, 10).Radius(6).Background(colCardBg).Children(func() {
+	palette := colors(c)
+	ui.Column(c).Gap(6).Padding(9, 10).Radius(6).Background(palette.CardBg).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).Size(16, 16).TextColor(colAccentText)
+			ui.Icon(c, icon).Size(16, 16).TextColor(palette.AccentText)
 			ui.Text(c, a.paneLabel(tab)+" · "+path.Base(job.file.remote)).SingleLine().TruncateMiddle().Grow(1).Tooltip(job.file.remote + "\n" + job.file.local)
 			if job.total > 0 {
-				ui.Text(c, formatByteSize(job.copied)+" / "+formatByteSize(job.total)).FontSize(11).TextColor(colTextMuted)
+				ui.Text(c, formatByteSize(job.copied)+" / "+formatByteSize(job.total)).FontSize(11).TextColor(palette.TextMuted)
 			}
-			ui.Text(c, a.queueLabel(job.state)).FontSize(12).TextColor(colTextSecondary)
+			ui.Text(c, a.queueLabel(job.state)).FontSize(12).TextColor(palette.TextSecondary)
 			switch job.state {
 			case transferActive:
 				if subtleButton(c, a.tr("暂停", "Pause"), 4, 8).Clicked() {
@@ -433,10 +434,10 @@ func (a *App) renderQueuedTransfer(c *ui.Context, tab *SessionTab, job *queuedTr
 			}
 		})
 		if job.state == transferActive || job.state == transferPaused {
-			ui.Progress(c, float64(job.copied)/float64(max(job.total, 1))).Height(4).FillWidth().TextColor(colAccentLight).Background(colBorder)
+			ui.Progress(c, float64(job.copied)/float64(max(job.total, 1))).Height(4).FillWidth().TextColor(palette.AccentLight).Background(palette.Border)
 		}
 		if job.detail != "" {
-			ui.Text(c, job.detail).SingleLine().TruncateMiddle().Tooltip(job.detail).FontSize(12).TextColor(colWarn)
+			ui.Text(c, job.detail).SingleLine().TruncateMiddle().Tooltip(job.detail).FontSize(12).TextColor(palette.Warn)
 		}
 	})
 }

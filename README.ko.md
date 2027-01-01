@@ -66,6 +66,7 @@
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | 네이티브 데스크톱 설치 이미지 |
 | **Windows 10/11 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | 설치 프로그램 버전 |
 | **Windows 10/11 포터블 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 무설치 단일 파일 버전 |
+| **Ubuntu 24.04 LTS (X11, amd64 / arm64)** | `ssh-guard_<version>_<arch>.deb` | APT가 필요한 의존성을 함께 설치합니다 |
 | **Linux (amd64 / arm64)** | `ssh-guard-<version>-linux-<arch>.tar.gz` | Ubuntu 24.04 LTS (X11)용 |
 
 ### 패키지 관리자
@@ -79,11 +80,12 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
+- **Ubuntu (DEB)** 릴리스에 `.deb`가 있으면 `dpkg --print-architecture`로 아키텍처를 확인하고 해당 파일을 다운로드한 뒤 검증하세요. 다운로드 폴더에서 `sudo apt install ./ssh-guard_1.7.1_amd64.deb`의 파일명을 실제 파일명으로 바꿔 실행하세요.
 
 ### 첫 실행 안내
 
 - **macOS**: 오픈소스 빌드는 Apple 공증을 받지 않았습니다. **시스템 설정 → 개인정보 보호 및 보안**에서 실행을 허용하거나, 저장소 디렉터리에서 `./scripts/fix-mac-gatekeeper.sh /Applications/SSH-Guard.app`을 실행하여 로컬 서명을 적용하세요.
-- **Linux**: 실행 전 GTK 3 및 CJK 글꼴을 설치하세요(Ubuntu 24.04 기준):
+- **Linux 압축 파일**: 실행 전 GTK 3 및 CJK 글꼴을 설치하세요(Ubuntu 24.04 기준):
   ```bash
   sudo apt install libgtk-3-0t64 fonts-noto-cjk
   ```
@@ -110,7 +112,7 @@ make dev-desktop
 | `make vet` | 정적 검사 실행 |
 | `make build-desktop-mac-m4` | macOS ARM64 앱 및 `.dmg` 빌드 |
 | `make build-desktop-win-nsis` | Windows 설치 프로그램 및 포터블 exe 빌드 (크로스 컴파일 시 `makensis` 필요) |
-| `make build-desktop-linux` | Linux amd64 / arm64 아카이브 빌드 |
+| `make build-desktop-linux` | Linux amd64 / arm64 DEB 패키지 및 아카이브 빌드 |
 
 ---
 

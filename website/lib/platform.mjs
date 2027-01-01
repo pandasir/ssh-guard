@@ -9,8 +9,8 @@ const CHROMEOS_PATTERN = /\bCrOS\b|Chrome OS/i;
 function normalizeArchitecture(value) {
   const arch = String(value || "").toLowerCase();
   if (!arch) return "unknown";
-  if (arch.includes("arm") || arch.includes("aarch64")) return "arm64";
-  if (arch.includes("x86") || arch.includes("x64") || arch.includes("amd64")) return "x64";
+  if (/^(arm|arm64|aarch64)$/.test(arch)) return "arm64";
+  if (/^(x86|x86_64|x64|amd64)$/.test(arch)) return "x64";
   return "unknown";
 }
 
@@ -69,14 +69,22 @@ export function detectPlatform(signals = {}) {
   }
 
   if (WINDOWS_PATTERN.test(userAgent) || /^Windows/i.test(reportedPlatform)) {
-    if (architecture === "arm64") {
+    const explicit = `${userAgent} ${navigatorPlatform}`;
+    const arm = architecture === "arm64" || /\b(arm64|aarch64)\b/i.test(explicit);
+    const wow64 = signals.wow64 === true || /\bwow64\b/i.test(explicit);
+    const x64Signal = architecture === "x64" || (
+      !signals.architecture && /\b(x64|amd64|x86_64)\b/i.test(explicit)
+    );
+    const x64Host = wow64 || (x64Signal && Number(signals.bitness) !== 32);
+    if (arm || !x64Host) {
+      const reason = arm ? "windows-arm64" : "windows-unsupported";
       return {
-        id: "windows-arm64",
+        id: reason,
         os: "windows",
-        architecture: "arm64",
+        architecture: arm ? "arm64" : "unknown",
         supported: false,
         downloadKind: null,
-        reason: "windows-arm64",
+        reason,
       };
     }
     return {
@@ -90,7 +98,7 @@ export function detectPlatform(signals = {}) {
   }
 
   if (MAC_PATTERN.test(userAgent) || /^Mac/i.test(reportedPlatform)) {
-    if (architecture === "arm64") {
+    if (architecture === "arm64" && Number(signals.bitness) !== 32) {
       return {
         id: "macos-arm64",
         os: "macos",
@@ -234,10 +242,11 @@ export function platformCopy(platform, override = "auto", locale = "zh", links =
         banner: tr("platform.macUnknownNote"),
       };
     case "windows-arm64":
+    case "windows-unsupported":
       return {
-        summary: tr("platform.windowsArmSummary"),
-        note: tr("platform.windowsArmNote"),
-        banner: tr("platform.windowsArmNote"),
+        summary: tr(platform.reason === "windows-arm64" ? "platform.windowsArmSummary" : "platform.windowsX64Only"),
+        note: tr("platform.windowsX64Only"),
+        banner: tr("platform.windowsX64Only"),
       };
     case "mobile":
       return {

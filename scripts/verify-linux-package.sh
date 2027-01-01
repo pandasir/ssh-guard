@@ -1,22 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-archive="$(realpath "$1")"
+if [[ $# != 2 ]]; then
+  echo "usage: $0 <archive.tar.gz|already-installed.deb> <amd64|arm64>" >&2
+  exit 2
+fi
+package="$(realpath "$1")"
+arch="$2"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-case "$2" in
+case "$arch" in
   amd64) machine='Advanced Micro Devices X86-64' ;;
   arm64) machine='AArch64' ;;
   *) exit 2 ;;
 esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/app"
-tar -xzf "$archive" -C "$work/app"
+case "$package" in
+  *.tar.gz)
+    app="$work/app"
+    mkdir "$app"
+    tar -xzf "$package" -C "$app"
+    ;;
+  *.deb)
+    # CI owns installation and removal. This check only runs the installed app.
+    app=/opt/ssh-guard
+    version="$(dpkg-deb -f "$package" Version)"
+    test "${package##*/}" = "ssh-guard_${version}_${arch}.deb"
+    test "$(dpkg-deb -f "$package" Package)" = ssh-guard
+    test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
+    test "$(dpkg-query -W -f='${Status} ${Version} ${Architecture}' ssh-guard)" = "install ok installed $version $arch"
+    depends="$(dpkg-deb -f "$package" Depends)"
+    grep -Fq 'libgtk-3-0t64' <<<"$depends"
+    grep -Fq 'fonts-noto-cjk' <<<"$depends"
+    desktop=/usr/share/applications/ssh-guard.desktop
+    desktop-file-validate "$desktop"
+    grep -Fxq "Exec=$app/ssh-guard" "$desktop"
+    grep -Fxq 'Icon=ssh-guard' "$desktop"
+    test -s /usr/share/icons/hicolor/256x256/apps/ssh-guard.png
+    test /usr/bin/ssh-guard -ef "$app/ssh-guard"
+    ;;
+  *) exit 2 ;;
+esac
 for file in ssh-guard libghostty-vt.so; do
-  readelf -h "$work/app/$file" | grep -F "$machine"
+  readelf -h "$app/$file" | grep -F "$machine"
 done
-test -x "$work/app/ssh-guard"
-go version -m "$work/app/ssh-guard" | grep -F 'CGO_ENABLED=0'
+test -x "$app/ssh-guard"
+go version -m "$app/ssh-guard" | grep -F 'CGO_ENABLED=0'
 
 export GDK_BACKEND=x11 NO_AT_BRIDGE=0 LANG=C.UTF-8
 export SSH_GUARD_DATA_DIR="$work/vault" XDG_CONFIG_HOME="$work/config"
@@ -56,7 +85,7 @@ if ! xvfb-run -a -s '-screen 0 1440x1000x24 -nolisten tcp' dbus-run-session -- b
     exit 1
   fi
   echo "SMOKE: opened the local terminal with the packaged libghostty-vt.so"
-' smoke "$work/app/ssh-guard" "$work/launch.log" "$work/app/libghostty-vt.so" "$script_dir/verify-linux-ui.py"; then
+' smoke "$app/ssh-guard" "$work/launch.log" "$app/libghostty-vt.so" "$script_dir/verify-linux-ui.py"; then
   cat "$work/launch.log" >&2
   exit 1
 fi

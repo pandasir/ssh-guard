@@ -910,26 +910,43 @@ html:has(.lightbox[open]) {
   font-weight: 550;
 }
 
-.package-link {
+.package-link, .deb-link {
   gap: 7px;
-  min-width: 106px;
-  background: #eef5ff;
   color: #065fcb;
   white-space: nowrap;
   font-size: .875rem;
   margin-left: auto;
 }
 
+.deb-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.deb-link:hover {
+  text-decoration: underline;
+}
+
+.deb-link:not([hidden]) + .package-link {
+  margin-left: 0;
+}
+
+.package-link {
+  min-width: 106px;
+  background: #eef5ff;
+}
+
 .package-link:hover {
   background: #dcecff;
 }
 
-.package-link svg {
+.package-link svg, .deb-link svg {
   width: 16px;
   height: 16px;
 }
 
-.package-link [data-extension] {
+.package-link [data-extension], .deb-link [data-extension] {
   display: none;
 }
 
@@ -954,6 +971,7 @@ html:has(.lightbox[open]) {
 .cli-install-tabs {
   margin: 22px 0 14px;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   background: #e4ebf4;
@@ -961,7 +979,7 @@ html:has(.lightbox[open]) {
 }
 
 .cli-install-tab {
-  flex: 1 1 0;
+  flex: 1 1 98px;
   font-size: .85rem;
   min-height: 36px;
   line-height: 1.28;
@@ -971,7 +989,7 @@ html:has(.lightbox[open]) {
   font-weight: 560;
 }
 
-.cli-install-tab[aria-selected="true"] {
+.cli-install-tab[aria-pressed="true"] {
   background: white;
   color: var(--ink);
   box-shadow: 0 1px 4px #031c4121;

@@ -2,7 +2,7 @@
   "name": "SSH-Guard",
   "slug": "ssh-guard",
   "identifier": "com.pandasir.sshguard",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "copyright": "MIT License",
   "publisher": "SSH-Guard",
   "license": "MIT",
@@ -22,7 +22,10 @@
   },
   "linux": {
     "webview": false,
-    "formats": [],
-    "comment": "Zero-Trust Offline SSH Management Desktop App"
+    "formats": ["deb"],
+    "depends": { "deb": ["fonts-noto-cjk"] },
+    "command": "ssh-guard",
+    "categories": ["Network", "RemoteAccess"],
+    "comment": "SSH and SFTP client"
   }
 }

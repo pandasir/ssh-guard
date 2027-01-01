@@ -62,6 +62,29 @@ test("detects unsupported Windows ARM64", () => {
   assert.equal(platform.supported, false);
 });
 
+test("recognizes a 32-bit browser on a WOW64 host while respecting ARM64", () => {
+  const browser = { platform: "Windows", architecture: "x86", bitness: "32" };
+  const userAgent = "Mozilla/5.0 (Windows NT 10.0; WOW64)";
+  assert.equal(detectPlatform({ ...browser, userAgent }).id, "windows-x64");
+  assert.equal(detectPlatform({ ...browser, wow64: true }).id, "windows-x64");
+  assert.equal(detectPlatform({ ...browser, wow64: true, architecture: "arm" }).id, "windows-arm64");
+});
+
+test("does not assume Windows x64 for absent or unsupported architecture signals", () => {
+  for (const signals of [
+    { userAgent: "Windows NT 10.0; Win64; ARM64" },
+    { platform: "Windows", architecture: "x86", bitness: "32" },
+    { platform: "Windows", architecture: "armv7l" },
+    { platform: "Windows" },
+  ]) {
+    const platform = detectPlatform(signals);
+    assert.equal(platform.downloadKind, null);
+    assert.match(platformCopy(platform).banner, /Windows x64/);
+    assert.equal(primaryActionFor(platform).useReleasePage, true);
+  }
+  assert.equal(detectPlatform({ userAgent: "Windows NT 10.0; Win64; x64" }).id, "windows-x64");
+});
+
 test("detects known and unknown Linux architectures without assuming amd64", () => {
   const amd64 = detectPlatform({
     userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",

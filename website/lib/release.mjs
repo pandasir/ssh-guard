@@ -35,7 +35,19 @@ const SUFFIX_PATTERNS = {
   "windows-installer": /windows[-_. ]?(?:amd64|x64).*installer\.exe$/i,
   "windows-portable": /windows[-_. ]?(?:amd64|x64).*portable\.exe$/i,
 };
-const LINUX_TARGETS = ["linux-amd64", "linux-arm64"];
+const LINUX_TARGETS = ["linux-amd64", "linux-arm64", "linux-amd64-deb", "linux-arm64-deb"];
+
+function linuxAssetName(tag, kind) {
+  if (!tag) return null;
+  const version = tag.slice(1);
+  if (!kind.endsWith("-deb")) return `ssh-guard-${version}-${kind}.tar.gz`;
+
+  // Match MyGo's debVersion. This name also appears in a copyable apt command.
+  if (!/^[0-9][0-9A-Za-z.+-]*$/.test(version)) return null;
+  const debVersion = version.replace("-", "~").replaceAll("-", ".").replaceAll("+", "~");
+  const arch = kind.split("-")[1];
+  return `ssh-guard_${debVersion}_${arch}.deb`;
+}
 
 export function normalizeRelease(input) {
   if (!input || typeof input !== "object") {
@@ -64,8 +76,8 @@ export function normalizeRelease(input) {
 
 export function selectReleaseAsset(release, kind) {
   const isLinux = LINUX_TARGETS.includes(kind);
-  const exactName = isLinux && release?.tagName
-    ? `ssh-guard-${release.tagName.slice(1)}-${kind}.tar.gz`
+  const exactName = isLinux
+    ? linuxAssetName(release?.tagName, kind)
     : RELEASE_ASSET_NAMES[kind];
   const suffix = SUFFIX_PATTERNS[kind];
   if (!exactName || (!isLinux && !suffix) || !release || !Array.isArray(release.assets)) {
@@ -80,7 +92,7 @@ export function selectReleaseAsset(release, kind) {
   );
 
   const exact = validAssets.find((asset) => asset.name === exactName && (
-    !isLinux || new URL(asset.browser_download_url).pathname ===
+    !isLinux || new URL(asset.browser_download_url).pathname.replace(/\+|%2b/gi, "%2B") ===
       `${TRUSTED_RELEASE_PATH_PREFIX}download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(exactName)}`
   ));
   if (exact || isLinux) return exact || null;

@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const appFallbackVersion = "1.7.0"
+const appFallbackVersion = "1.7.1"
 
 func appDisplayVersion() string {
 	if v := strings.TrimSpace(mygo.App.Version()); v != "" {

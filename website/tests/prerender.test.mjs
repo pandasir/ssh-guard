@@ -97,6 +97,23 @@ test("keeps per-locale copy distinct", () => {
   assert.ok(en.includes("Dangerous commands"));
 });
 
+test("keeps Linux archive fallbacks usable and optional Debian links hidden before lookup", () => {
+  for (const locale of LOCALES) {
+    const html = renderLocalePage(template, locale);
+    const links = [...html.matchAll(/<a\b[^>]*\bdata-download-link="([^"]+)"[^>]*>/g)];
+    for (const arch of ["amd64", "arm64"]) {
+      const kind = `linux-${arch}`;
+      const archive = links.find(([, id]) => id === kind)[0];
+      const deb = links.find(([, id]) => id === `${kind}-deb`)[0];
+      assert.match(archive, /href="https:\/\/github.com\/pandasir\/ssh-guard\/releases\/latest"/);
+      assert.match(deb, /\bhidden\b/);
+      assert.doesNotMatch(deb, /href=/);
+    }
+    assert.match(html, /data-deb-note[^>]*hidden/);
+    assert.doesNotMatch(html, /winget install|<option[^>]*-deb/);
+  }
+});
+
 test("rewrites relative asset urls for pages one level down", () => {
   const zh = renderLocalePage(template, "zh");
   const en = renderLocalePage(template, "en");

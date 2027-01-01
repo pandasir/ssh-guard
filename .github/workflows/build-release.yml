@@ -7,6 +7,10 @@ on:
         description: Build and verify macOS artifacts only
         type: boolean
         default: true
+      packages_only:
+        description: Skip builds and verify the latest package manifests and WinGet download
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -17,6 +21,7 @@ permissions:
 jobs:
   build-desktop-mac:
     name: Build macOS Native Desktop (.dmg)
+    if: "!inputs.packages_only"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +44,7 @@ jobs:
 
   build-desktop-windows:
     name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
-    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
+    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
@@ -118,7 +123,7 @@ jobs:
 
   build-desktop-linux:
     name: Build and smoke test Linux ${{ matrix.arch }} (Ubuntu 24.04 X11)
-    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
+    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
     strategy:
       matrix:
         include:
@@ -138,18 +143,18 @@ jobs:
       - name: Install X11 runtime and smoke test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk xvfb xauth binutils dbus-daemon at-spi2-core python3-pyatspi
+          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk desktop-file-utils xvfb xauth binutils dbus-daemon at-spi2-core python3-pyatspi
       - name: Run tests and MyGo UI vet
         run: |
           go run ./scripts/with-mygo-patch test -v ./...
           go run ./scripts/with-mygo-patch tool mygo vet .
-      - name: Build Linux archive
+      - name: Build Linux archive and DEB
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           test "$(jq -r '.linux.webview' mygo.json)" = false
           go run ./scripts/with-mygo-patch tool mygo build -platform "linux/$ARCH"
-      - name: Verify and collect Linux archive
+      - name: Verify Linux archive and collect packages
         run: |
           target="linux-$ARCH"
           stage="dist/mygo/$target"
@@ -159,12 +164,26 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test -s "$stage/update-$target.json"
           fi
-          mkdir release-linux
-          cp "$archive" release-linux/
           shopt -s nullglob
+          debs=("$stage"/ssh-guard_*_"$ARCH".deb)
+          test "${#debs[@]}" -eq 1
+          mkdir release-linux
+          cp "$archive" "${debs[0]}" release-linux/
           for file in "$stage"/update-*.json; do
             cp "$file" release-linux/
           done
+      - name: Install Linux DEB with APT
+        id: install_deb
+        run: sudo apt-get install -y --no-install-recommends ./release-linux/*.deb
+      - name: Verify installed desktop entry and open the local terminal
+        run: bash scripts/verify-linux-package.sh ./release-linux/*.deb "$ARCH"
+      - name: Uninstall Linux DEB and verify removal
+        if: always() && steps.install_deb.outcome == 'success'
+        run: |
+          sudo apt-get purge -y ssh-guard
+          test ! -e /opt/ssh-guard/ssh-guard
+          test ! -L /usr/bin/ssh-guard
+          test ! -e /usr/share/applications/ssh-guard.desktop
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-guard-desktop-linux-${{ matrix.arch }}
@@ -174,7 +193,7 @@ jobs:
   verify-manual-artifacts:
     name: Verify signed manifests and checksums without publishing
     needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only
+    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only && !inputs.packages_only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -246,104 +265,154 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > current-assets.txt
           diff -u expected-assets.txt current-assets.txt
 
-  publish-self-hosted-taps:
-    name: Sync Homebrew Tap and Scoop Bucket
-    needs: [release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    continue-on-error: true
+  package-manifests:
+    name: Prepare package manifests from published checksums
+    outputs:
+      installer_sha256: ${{ steps.generate.outputs.installer_sha256 }}
+    needs: [release, verify-manual-artifacts]
+    if: >-
+      !cancelled() && (inputs.packages_only || needs.release.result == 'success' || needs.verify-manual-artifacts.result == 'success')
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
-      - name: Check cross-repository publishing token
-        id: check-token
-        env:
-          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
-        run: |
-          if [[ -z "${PACKAGE_MANAGER_TOKEN}" ]]; then
-            echo "::notice::PACKAGE_MANAGER_TOKEN secret is not configured; skipping Homebrew Tap and Scoop Bucket sync."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v4
-        if: steps.check-token.outputs.configured == 'true'
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
-        if: steps.check-token.outputs.configured == 'true'
         with:
           go-version: "1.27"
-      - name: Download published SHA256SUMS.txt and generate manifests
-        if: steps.check-token.outputs.configured == 'true'
+      - name: Verify published installers and generate all manifests
+        id: generate
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS.txt" --clobber
-          go run ./scripts/generate-package-manifests \
-            -version "$TAG" \
-            -checksums SHA256SUMS.txt \
-            -repo "$GITHUB_REPOSITORY" \
-            -out-dir generated-manifests
-      - name: Update pandasir/homebrew-tap
-        if: steps.check-token.outputs.configured == 'true'
-        env:
-          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/pandasir/homebrew-tap.git" homebrew-tap
-          mkdir -p homebrew-tap/Casks
-          cp generated-manifests/homebrew/Casks/ssh-guard.rb homebrew-tap/Casks/ssh-guard.rb
-          cd homebrew-tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet -- Casks/ssh-guard.rb || [[ -n "$(git status --porcelain Casks/ssh-guard.rb)" ]]; then
-            git add Casks/ssh-guard.rb
-            git commit -m "ssh-guard ${TAG#v}"
-            git push origin HEAD
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # WinGet needs an actual downloadable release for the manual verification.
+            tag=$(gh release view --json tagName --jq .tagName)
           fi
-      - name: Update pandasir/scoop-bucket
-        if: steps.check-token.outputs.configured == 'true'
+          gh release download "$tag" --dir published \
+            --pattern SHA256SUMS.txt --pattern SSH-Guard-macOS-arm64.dmg \
+            --pattern SSH-Guard-Windows-amd64-installer.exe --pattern SSH-Guard-Windows-amd64-portable.exe
+          (
+            cd published
+            sha256sum SSH-Guard-macOS-arm64.dmg SSH-Guard-Windows-amd64-{installer,portable}.exe > actual.txt
+            diff -u <(sort actual.txt) <(grep '  SSH-Guard-' SHA256SUMS.txt | sort)
+          )
+          go run ./scripts/generate-package-manifests -version "$tag" \
+            -checksums published/actual.txt -repo "$GITHUB_REPOSITORY" -out-dir generated-manifests
+          awk '$2 == "SSH-Guard-Windows-amd64-installer.exe" { print "installer_sha256=" $1 }' published/actual.txt >> "$GITHUB_OUTPUT"
+          echo "Generated Homebrew, Scoop and WinGet manifests for $tag." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-guard-package-manifests
+          path: generated-manifests/
+          if-no-files-found: error
+          overwrite: true
+
+  publish-self-hosted-taps:
+    name: Sync ${{ matrix.repo }}
+    needs: [package-manifests]
+    if: >-
+      !cancelled() && needs.package-manifests.result == 'success' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: pandasir/homebrew-tap
+            folder: homebrew
+            manifest: Casks/ssh-guard.rb
+          - repo: pandasir/scoop-bucket
+            folder: scoop
+            manifest: bucket/ssh-guard.json
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-guard-package-manifests
+      - name: Sync latest release or link to the scheduled job
         env:
-          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          REPO: ${{ matrix.repo }}
+          MANIFEST: ${{ matrix.manifest }}
+          FILE: ${{ matrix.folder }}/${{ matrix.manifest }}
         run: |
           set -euo pipefail
-          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/pandasir/scoop-bucket.git" scoop-bucket
-          mkdir -p scoop-bucket/bucket
-          cp generated-manifests/scoop/bucket/ssh-guard.json scoop-bucket/bucket/ssh-guard.json
-          cd scoop-bucket
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet -- bucket/ssh-guard.json || [[ -n "$(git status --porcelain bucket/ssh-guard.json)" ]]; then
-            git add bucket/ssh-guard.json
-            git commit -m "ssh-guard: Update to version ${TAG#v}"
-            git push origin HEAD
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::Immediate sync skipped. $REPO checks the latest stable release every six hours."
+            echo "[$REPO scheduled sync](https://github.com/$REPO/actions/workflows/sync-ssh-guard.yml) runs every six hours and supports manual retries." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          # Match the current blob so a concurrent edit or release cannot be overwritten.
+          endpoint="repos/$REPO/contents/$MANIFEST"
+          current=$(gh api "$endpoint" --jq .sha)
+          expected=$(git hash-object "$FILE")
+          if [[ "$current" != "$expected" ]]; then
+            latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
+              echo "::notice::Skipping superseded release $GITHUB_REF_NAME."
+              exit 0
+            fi
+            uploaded=$(base64 -w0 "$FILE" | gh api --method PUT "$endpoint" \
+              -f message="ssh-guard ${GITHUB_REF_NAME#v}" -f sha="$current" -F content=@- --jq .content.sha)
+            test "$uploaded" = "$expected"
+          fi
+          echo "$REPO matches $GITHUB_REF_NAME." >> "$GITHUB_STEP_SUMMARY"
+
+  verify-winget:
+    name: Validate the WinGet manifest and download the published installer
+    needs: [package-manifests]
+    if: "!cancelled() && needs.package-manifests.result == 'success'"
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-guard-package-manifests
+      - name: Validate the generated WinGet manifest
+        shell: pwsh
+        run: |
+          $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
+          winget --version
+          winget validate --manifest $manifest.FullName
+      - name: Enable local manifests on the disposable runner
+        run: winget settings --enable LocalManifestFiles
+      - name: Resolve and verify the published installer with WinGet
+        shell: pwsh
+        run: |
+          $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
+          winget download --manifest $manifest.FullName --download-directory packages --disable-interactivity
+      - name: Check that WinGet selected the published x64 installer
+        shell: pwsh
+        env:
+          INSTALLER_SHA256: ${{ needs.package-manifests.outputs.installer_sha256 }}
+        run: |
+          $installer = @(Get-ChildItem packages -File -Filter '*.exe' -Recurse)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one WinGet installer' }
+          if ((Get-FileHash $installer[0].FullName).Hash -ne $env:INSTALLER_SHA256) {
+            throw 'WinGet downloaded a different file from the verified NSIS installer'
+          }
 
   publish-winget:
-    name: Submit Winget Package Update PR
-    needs: [release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.WINGET_ENABLED == 'true'
+    name: Submit WinGet Package Update PR
+    needs: [verify-winget]
+    if: >-
+      !cancelled() && needs.verify-winget.result == 'success' && github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') && vars.WINGET_ENABLED == 'true'
     continue-on-error: true
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
-      - name: Check Winget publishing token
-        id: check-token
+      - name: Check WinGet publishing token
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          if [[ -z "${WINGET_TOKEN}" ]]; then
-            echo "::notice::WINGET_TOKEN secret is not configured; skipping Winget PR submission."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
+          if [[ -z "$WINGET_TOKEN" ]]; then
+            echo "::error::Configure WINGET_TOKEN to submit updates or use the WinGet manifest artifact."
+            exit 1
           fi
       - name: Publish to microsoft/winget-pkgs
-        if: steps.check-token.outputs.configured == 'true'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: pandasir.SSH-Guard

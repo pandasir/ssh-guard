@@ -70,13 +70,15 @@ The static HTML defaults every download action to:
 https://github.com/pandasir/ssh-guard/releases/latest
 ```
 
-On load, `main.js` makes one public, unauthenticated request to:
+On load, `main.js` requests current release metadata from the public GitHub API.
 
 ```text
 https://api.github.com/repos/pandasir/ssh-guard/releases/latest
 ```
 
-It matches these release assets:
+If that lookup fails, times out, returns a rate limit, or yields invalid metadata, the site requests `latest-release.json` from its own deployment. Both requests have independent eight-second timeouts. A valid live response takes precedence, including when a particular asset is missing. Both sources use the same release normalization and download URL checks.
+
+The site matches these release assets.
 
 | Platform | Asset |
 | --- | --- |
@@ -89,9 +91,9 @@ It matches these release assets:
 | Ubuntu amd64 | `ssh-guard_<deb-version>_amd64.deb` |
 | Ubuntu arm64 | `ssh-guard_<deb-version>_arm64.deb` |
 
-If the request fails, is rate-limited, or an asset is missing, the page keeps the latest-release links usable and exposes one manual retry action. No blocking modal or empty download state is allowed.
+If both sources fail, the page keeps the latest-release links usable and offers a manual retry starting with the live API. A missing asset links to GitHub Releases.
 
-Mac visitors can select Apple Silicon or Intel manually when the browser reports only `MacIntel`. The Intel download and Homebrew recommendation require a matching Intel DMG in the current release.
+Mac visitors can select Apple Silicon or Intel manually when the browser reports only `MacIntel`. Intel downloads require a matching Intel DMG in the release. The current Homebrew tap targets Apple Silicon.
 
 Linux selections keep the archive as the primary download. An additional `.deb` link appears on each architecture's row only when the asset name and GitHub download path match the current release. MyGo converts the first `-` and each `+` in the version to `~` and subsequent hyphens to dots. Older releases continue to offer their archives. Visitors can select the architecture manually when the browser omits it.
 
@@ -153,7 +155,8 @@ The site deploys through `.github/workflows/deploy-homepage.yml` using GitHub Pa
 1. Push `website/**` changes to the default branch.
 2. The workflow runs `node --test website/tests/*.test.mjs`.
 3. It runs `node website/scripts/build-locales.mjs`, which writes `website/dist/` with four locale pages and a generated `sitemap.xml`.
-4. It uploads `website/dist` as the Pages artifact.
+4. CI writes `website/dist/latest-release.json` with the published `tag_name`, `html_url`, and each asset’s `name` and `browser_download_url`.
+5. It uploads `website/dist` as the Pages artifact.
 
 `dist/` is generated and git-ignored. `sitemap.xml` is no longer checked in — the build writes it with a fresh `lastmod` and `xhtml:link` alternates.
 

@@ -8,6 +8,10 @@ on:
       - "website/**"
       - ".github/workflows/deploy-homepage.yml"
   workflow_dispatch:
+  # The main branch can deploy before the tag's installers are available.
+  workflow_run:
+    workflows: ["Build & Release (macOS, Windows, Linux)"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -20,6 +24,9 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -38,6 +45,15 @@ jobs:
 
       - name: Build locale pages
         run: node website/scripts/build-locales.mjs
+
+      - name: Save published download links for visitors facing GitHub API limits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '{
+            tag_name, html_url,
+            assets: [.assets[] | select(.state == "uploaded") | {name, browser_download_url}]
+          }' > website/dist/latest-release.json
 
       - name: Upload static homepage
         uses: actions/upload-pages-artifact@v3

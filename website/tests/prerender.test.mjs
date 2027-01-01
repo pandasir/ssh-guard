@@ -60,6 +60,7 @@ test("prerenders each locale as a distinct indexable document", () => {
       `${locale}: title`,
     );
     assert.ok(html.includes(catalog["hero.lede"]), `${locale}: hero lede`);
+    assert.match(html, /connect-src [^;]*'self'/);
     assert.ok(
       html.includes(`hreflang="x-default" href="${localeUrl("zh")}"`),
       `${locale}: x-default`,

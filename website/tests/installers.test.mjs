@@ -34,15 +34,16 @@ test("matches the actual download, including manual switches and unavailable cha
   assert.equal(installerOptions(mac, "auto", null, []).preferred, "");
 });
 
-test("prefers Homebrew for an Intel Mac when the release includes its DMG", () => {
+test("the Intel DMG does not select an Apple Silicon-only Homebrew tap", () => {
   const intel = detectPlatform({ platform: "MacIntel", architecture: "x86" });
   const release = normalizeRelease({ tag_name: "v1.8.0", assets: [] });
   assert.equal(installerOptions(intel, "auto", release).preferred, "");
   const name = "SSH-Guard-macOS-amd64.dmg";
   const url = "https://github.com/pandasir/ssh-guard/releases/download/v1.8.0/" + name;
   release.assets.push({ name, browser_download_url: url });
-  assert.equal(installerOptions(intel, "auto", release).preferred, "homebrew");
-  assert.equal(installerOptions(windows, "macos-intel", release).preferred, "homebrew");
+  assert.equal(installerOptions(intel, "auto", release).preferred, "");
+  assert.equal(installerOptions(windows, "macos-intel", release).preferred, "");
+  assert.match(getInstallerById("homebrew").label, /Apple Silicon/);
 });
 
 test("unsupported or undetected platforms leave commands available for manual selection", () => {

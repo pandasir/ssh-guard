@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  LATEST_RELEASE_API,
   LATEST_RELEASE_PAGE,
   fetchLatestRelease,
   formatVersion,
@@ -278,8 +279,10 @@ test("rejects malformed release metadata", () => {
   assert.throws(() => normalizeRelease("bad"), /not an object/);
 });
 
-test("fetches and normalizes the latest release", async () => {
+test("uses the live release alone even when its Intel DMG is missing", async () => {
+  const calls = [];
   const release = await fetchLatestRelease(async (url, options) => {
+    calls.push(url);
     assert.match(url, /releases\/latest$/);
     assert.equal(options.headers.Accept, "application/vnd.github+json");
     return {
@@ -289,6 +292,66 @@ test("fetches and normalizes the latest release", async () => {
     };
   });
   assert.equal(release.tagName, "v0.8.0");
+  assert.equal(resolveReleaseLinks(release)["macos-intel"], null);
+  assert.deepEqual(calls, [LATEST_RELEASE_API]);
+});
+
+test("uses the deployed release snapshot on GitHub rate limits and validates asset URLs", async () => {
+  const calls = [];
+  const name = "SSH-Guard-macOS-amd64.dmg";
+  const intel = RELEASE_DOWNLOAD_BASE + "/" + name;
+  const release = await fetchLatestRelease(async (url) => {
+    calls.push(url);
+    if (url === LATEST_RELEASE_API) return { ok: false, status: 403 };
+    return {
+      ok: true,
+      json: async () => ({
+        ...releasePayload,
+        assets: [
+          { name, browser_download_url: "https://example.org/file.dmg" },
+          { name, browser_download_url: intel.replace("amd64", "arm64") },
+          { name, browser_download_url: intel },
+        ],
+      }),
+    };
+  });
+  assert.deepEqual(calls, [LATEST_RELEASE_API, new URL("../latest-release.json", import.meta.url).href]);
+  assert.equal(release.assets.length, 2);
+  assert.equal(resolveReleaseLinks(release)["macos-intel"], intel);
+});
+
+test("gives the snapshot a separate timeout after the live request times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const signals = [];
+  const pending = fetchLatestRelease((url, { signal }) => {
+    signals.push(signal);
+    if (url === LATEST_RELEASE_API) {
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    }
+    return { ok: true, json: async () => releasePayload };
+  });
+  t.mock.timers.tick(8000);
+  assert.equal((await pending).tagName, "v0.8.0");
+  assert.deepEqual(signals.map((signal) => signal.aborted), [true, false]);
+});
+
+test("propagates caller cancellation without starting a snapshot request", async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const pending = fetchLatestRelease(async (url, { signal }) => {
+    calls.push(url);
+    controller.abort();
+    signal.throwIfAborted();
+  }, controller.signal);
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(calls, [LATEST_RELEASE_API]);
+});
+
+test("rejects invalid fallback metadata so the page can offer retry and Releases", async () => {
+  await assert.rejects(fetchLatestRelease(async (url) => {
+    if (url === LATEST_RELEASE_API) return { ok: false, status: 403 };
+    return { ok: true, json: async () => ({ assets: [] }) };
+  }), /missing tag_name/);
 });
 
 test("surfaces rate-limit and network failures without leaking HTML", async () => {

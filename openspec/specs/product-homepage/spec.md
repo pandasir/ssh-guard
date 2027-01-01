@@ -37,7 +37,9 @@ The homepage SHALL detect the visitor's desktop platform where possible, offer r
 - **THEN** the homepage does not start an unsupported download, gives relevant platform guidance, and provides a visible path to the full GitHub Releases page. For a detected Linux desktop of unknown architecture it offers both architecture choices when the release assets are available
 
 #### Scenario: Release metadata is unavailable
-- **WHEN** latest-release metadata cannot be loaded or lacks the relevant Intel Mac or Linux artifact
+- **WHEN** the GitHub API is unavailable or rate-limited
+- **THEN** the page checks the same-origin release snapshot from deployment using the same asset and URL validation rules
+- **WHEN** both metadata sources fail or the resolved release lacks the relevant Intel Mac or Linux artifact
 - **THEN** the homepage offers the Releases page for the missing download, keeps its usable static links and avoids recommending packages for other architectures
 
 ### Requirement: Security model as the second-screen narrative
@@ -121,7 +123,7 @@ The homepage SHALL describe the application as having no built-in web service or
 The homepage SHALL display a compact package manager installation panel in the download section offering copyable CLI commands for supported macOS and Windows package managers, synchronized across all four locales (`zh`, `en`, `ja`, `ko`) and defaulting to the visitor's detected or manually selected platform.
 
 #### Scenario: Visitor on macOS or Windows views package manager commands
-- **WHEN** a visitor views the download section with Apple Silicon, Intel Mac or Windows x64 detected or selected manually and a matching installer is available
+- **WHEN** a visitor views the download section with Apple Silicon, Intel Mac or Windows x64 detected or selected manually and the package manager supports that architecture
 - **THEN** the package manager panel activates the matching platform tab (`Homebrew` for macOS, `Winget` or `Scoop` for Windows) and displays the exact install command without requiring extra navigation
 
 #### Scenario: Visitor copies an installation command

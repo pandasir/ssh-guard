@@ -1,5 +1,6 @@
 export const LATEST_RELEASE_API =
   "https://api.github.com/repos/pandasir/ssh-guard/releases/latest";
+const RELEASE_SNAPSHOT = new URL("../latest-release.json", import.meta.url).href;
 export const RELEASES_URL = "https://github.com/pandasir/ssh-guard/releases";
 export const LATEST_RELEASE_PAGE = `${RELEASES_URL}/latest`;
 
@@ -116,18 +117,33 @@ export function resolveReleaseLinks(release) {
   return links;
 }
 
+async function fetchRelease(fetchImpl, url, signal) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetchImpl(url, {
+      headers: { Accept: url === LATEST_RELEASE_API ? "application/vnd.github+json" : "application/json" },
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+    });
+    if (!response?.ok) {
+      throw new Error(`GitHub release lookup failed (${response?.status || "unknown"})`);
+    }
+    return normalizeRelease(await response.json());
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function fetchLatestRelease(fetchImpl = globalThis.fetch, signal) {
   if (typeof fetchImpl !== "function") {
     throw new Error("Fetch is unavailable");
   }
-  const response = await fetchImpl(LATEST_RELEASE_API, {
-    headers: { Accept: "application/vnd.github+json" },
-    signal,
-  });
-  if (!response || !response.ok) {
-    throw new Error(`GitHub release lookup failed (${response?.status || "unknown"})`);
+  try {
+    return await fetchRelease(fetchImpl, LATEST_RELEASE_API, signal);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return fetchRelease(fetchImpl, RELEASE_SNAPSHOT, signal);
   }
-  return normalizeRelease(await response.json());
 }
 
 export function formatVersion(tagName) {

@@ -394,11 +394,8 @@ async function loadLatestRelease() {
     elements.releaseRetry.hidden = true;
   }
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8000);
-
   try {
-    latestRelease = await fetchLatestRelease(window.fetch, controller.signal);
+    latestRelease = await fetchLatestRelease();
     latestLinks = resolveReleaseLinks(latestRelease);
     updateVersionLabels(latestRelease.tagName);
     applyDownloadLinks();
@@ -409,7 +406,6 @@ async function loadLatestRelease() {
     releaseFailed = true;
     applyReleaseErrorState();
   } finally {
-    window.clearTimeout(timeout);
     releaseLoading = false;
     if (elements.releaseRetry) {
       elements.releaseRetry.disabled = false;

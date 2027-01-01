@@ -367,15 +367,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ssh-guard-package-manifests
-      - name: Validate and install from the generated manifest
+      - name: Validate the generated WinGet manifest
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
           $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
           winget --version
           winget validate --manifest $manifest.FullName
-          winget settings --enable LocalManifestFiles
+      - name: Enable local manifests on the disposable runner
+        run: winget settings --enable LocalManifestFiles
+      - name: Install the published NSIS package and check its registered version
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
           winget install --manifest $manifest.FullName --silent --disable-interactivity
           $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.pandasir.sshguard'
           if ($app.DisplayVersion -ne $manifest.Name) { throw 'Incorrect installed version' }

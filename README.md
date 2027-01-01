@@ -80,7 +80,7 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)**　发行版提供 `.deb` 时，用 `dpkg --print-architecture` 确认架构，下载并校验对应文件。在下载目录运行 `sudo apt install ./ssh-guard_1.7.0_amd64.deb`，将示例文件名替换为实际名称。
+- **Ubuntu (DEB)**　发行版提供 `.deb` 时，用 `dpkg --print-architecture` 确认架构，下载并校验对应文件。在下载目录运行 `sudo apt install ./ssh-guard_1.7.1_amd64.deb`，将示例文件名替换为实际名称。
 
 ### 首次运行说明
 

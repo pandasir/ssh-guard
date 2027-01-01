@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.7.1
+
+- **Linux 安装包**。新增 amd64 和 arm64 两种架构的 DEB 包，已在 Ubuntu 24.04 LTS（X11）验证。用 APT 安装时会自动安装 GTK 3 和中日韩字体。安装后可从应用菜单或终端运行 `ssh-guard`，也可以继续下载原有的 `.tar.gz` 归档。
+- **官网下载**。安装命令跟随所选系统、架构和安装方式切换。选择 Linux DEB 包时显示对应文件的 APT 命令，选择 Windows 绿色版时显示 Scoop 命令。修正了 Windows 架构识别和安装渠道错配的问题。
+- **软件源更新**。Homebrew Tap 和 Scoop Bucket 每六小时检查一次最新稳定版，核对安装包的 SHA-256 后更新清单。
+
 ## 1.7.0
 
 - **桌面工作区**。通过顶部标签切换会话，从左侧工具栏打开主机、远程文件、资源监控和命令历史。首次连接后主机栏自动收起，手动设置的显隐和宽度会在重启后恢复。

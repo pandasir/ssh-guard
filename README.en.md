@@ -37,7 +37,7 @@
 
 ---
 
-**SSH-Guard** is a cross-platform native SSH desktop client focused on security and local privacy. All host configs, credentials, and session recordings are encrypted locally with no cloud dependency and no listening network ports by default.
+**SSH-Guard** is a native, cross-platform SSH desktop client. It stores host settings on your device and encrypts credentials, command snippets and session recordings locally. It works without cloud services and keeps port forwarding off by default.
 
 ![SSH-Guard Workspace](website/assets/workspace.png)
 
@@ -45,13 +45,16 @@
 
 ## Features
 
-- **Local Encrypted Vault**: Unlocked with a master password, featuring idle/session auto-lock, manual lock, and offline encrypted backup & restore.
-- **Host & Auth Management**: Organize hosts with groups, tags, and instant search; import from `~/.ssh/config`; supports password, private key, shared key vault, OpenSSH user certificates, native SSH Agent, and Keyboard-Interactive auth.
-- **Multi-Tab & Split Terminal**: Multi-tab workspace with up to 4 horizontal/vertical split panes, scrollback search, offline command snippets, and multi-tab local shells.
-- **Connection & Command Protection**: First-connection host fingerprint verification and change blocking; built-in dangerous command guard (with custom rules and per-host exceptions) and exportable security audit logs.
-- **Session Recording & Playback**: Encrypt SSH session recordings locally with in-app playback (`1x` / `2x` / `4x`) and standard `.cast` export.
-- **Jump Hosts, Proxies & Port Forwarding**: Multi-hop connections, interactive bastion/gateway command support, HTTP/SOCKS5 first-hop proxies, and local (`-L`), remote (`-R`), and dynamic (`-D`) port forwarding.
-- **SFTP Remote Files**: Side drawer for directory navigation, drag-and-drop upload, batch transfers, inline text editing, create/rename/delete, and permission changes.
+- **Local vault** — Unlock with a master password, lock manually or after inactivity, and back up or restore the vault offline using an encrypted file.
+- **Host management** — Find hosts with nested groups, tags and search. Drag hosts or entire groups, or select multiple hosts to move them or change their tags together.
+- **Import** — Import `~/.ssh/config`. You can also import host names, addresses, ports, usernames and groups from Xshell, FinalShell, SecureCRT, PuTTY, MobaXterm, Tabby and WindTerm. Configure credentials separately for these clients.
+- **SSH authentication** — Use passwords, private keys, a shared key library, OpenSSH user certificates, your local SSH agent or keyboard-interactive authentication.
+- **Terminal workspace** — Open local and SSH tabs, search scrollback and split each SSH tab into up to four panes. With `tmux` installed on the remote host, create or detach sessions and reattach when restoring a workspace.
+- **Batch execution** — Save multiline scripts with parameters such as `{{service}}`. Select hosts or groups, preview the expanded commands and review each host’s results.
+- **Connection and command protection** — Verify the host fingerprint on first use. SSH-Guard blocks connections if it changes. Customize command guard rules, set host exceptions and export audit logs.
+- **Recording and playback** — Replay SSH sessions at 1×, 2× or 4× speed or export standard `.cast` files.
+- **Jump hosts and tunnels** — Connect through multiple hops, interactive bastions, gateway commands or an HTTP/SOCKS5 first-hop proxy. Local (`-L`), remote (`-R`) and dynamic (`-D`) tunnels can run independently of terminal tabs. Choose which tunnels start on unlock. Locking the vault stops them.
+- **SFTP file management** — Link matching folders in two panes, drag files and folders both ways or copy them between servers. Move, rename, delete recursively, create and extract archives, and change permissions. Text edits preserve read, write and execute permissions.
 
 ---
 
@@ -81,7 +84,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.7.2_amd64.deb` using the downloaded filename.
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.8.0_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 

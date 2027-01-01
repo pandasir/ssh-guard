@@ -107,7 +107,7 @@
     <main id="main">
       <section class="hero" id="top" aria-labelledby="hero-title">
         <a class="version-link" href="https://github.com/pandasir/ssh-guard/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">
-          <span data-version>v1.7.2</span>
+          <span data-version>v1.8.0</span>
           <span data-i18n="hero.changelog">更新日志</span>
           <svg aria-hidden="true"><use href="#chevron" /></svg>
         </a>
@@ -181,7 +181,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22S4 19 4 12V5l8-3 8 3v7c0 7-8 10-8 10ZM9 12l2 2 4-4" /></svg>
               <span data-i18n="security.inputTitle">危险命令拦截</span>
             </summary>
-            <p data-i18n="security.inputBody">命令匹配拦截规则时，终端取消提交并写入审计日志。</p>
+            <p data-i18n="security.inputBody">命令守卫按主机检查命令，将拦截事件写入审计日志。可先填入参数并预览多行脚本，再批量执行，逐台查看结果。</p>
             <div class="showcase-media guard-demo" data-guard-demo>
               <div class="guard-terminal">
                 <div class="guard-bar">
@@ -217,7 +217,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M12 4v16m0-8h9" /></svg>
               <span data-i18n="features.localShellTitle">分屏终端</span>
             </summary>
-            <p data-i18n-html="features.localShellBody">从顶部标签切换 SSH 会话和本地终端。每个 SSH 标签最多可分为四个窗格，双击标题可放大或还原。支持同步输入、搜索输出和复用命令片段。</p>
+            <p data-i18n-html="features.localShellBody">在 SSH 会话与本地终端之间切换。每个 SSH 标签最多可分为四个窗格并同步输入。远端装有 tmux 时，可分离会话，恢复工作区时重新接入。</p>
             <div class="showcase-media">
               <a href="assets/zh/split.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/split.webp" alt="分屏终端" data-i18n-alt="features.localShellTitle" loading="lazy" />
@@ -230,7 +230,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" /></svg>
               <span data-i18n="features.sftpTitle">SFTP 文件管理</span>
             </summary>
-            <p data-i18n-html="features.sftpBody">在终端旁打开 SFTP 文件栏，或展开文件工作区，在上方浏览目录和预览文本，下方继续操作终端。可直接编辑远程文件、批量传输并断点续传。</p>
+            <p data-i18n-html="features.sftpBody">在双栏视图中拖拽文件和目录，可在本机与服务器之间传输，也可在两台服务器之间复制。支持压缩、解压和断点续传。编辑远程文件时保留读写执行权限。</p>
             <div class="showcase-media">
               <a href="assets/zh/sftp.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/sftp.webp" alt="SFTP 文件管理" data-i18n-alt="features.sftpTitle" loading="lazy" />
@@ -243,7 +243,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.5M7 17.5h.5" /></svg>
               <span data-i18n="features.inventoryTitle">主机管理</span>
             </summary>
-            <p data-i18n-html="features.inventoryBody">从左侧工具栏展开主机列表，按分组或标签筛选主机，搜索 JumpServer 资产。可预览并导入 <code>~/.ssh/config</code> 中的主机与跳板配置。</p>
+            <p data-i18n-html="features.inventoryBody">导入前可预览 <code>~/.ssh/config</code> 或 Xshell、FinalShell 等七款客户端的主机配置。拖拽主机即可整理多级分组，还可批量修改标签、搜索 JumpServer 资产。</p>
             <div class="showcase-media">
               <a href="assets/zh/inventory.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/inventory.webp" alt="主机管理" data-i18n-alt="features.inventoryTitle" loading="lazy" />
@@ -282,7 +282,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4 4-4-4 4-4" /></svg>
               <span data-i18n="features.routingTitle">跳板与端口转发</span>
             </summary>
-            <p data-i18n-html="features.routingBody">应用支持多级跳板和 HTTP、SOCKS5 代理，默认不监听端口，也没有内置 Web 服务。在 SSH 会话中手动启动转发后，应用只监听相应一端的回环地址。</p>
+            <p data-i18n-html="features.routingBody">支持多级跳板和 HTTP、SOCKS5 代理。后台隧道仅监听回环地址，关闭终端后仍可用，断线后自动重连。可逐条设置解锁自启，锁库时全部关闭。</p>
             <div class="showcase-media">
               <a href="assets/zh/jump.webp" data-preview aria-label="放大工作区截图" data-i18n-aria-label="a11y.expand">
                 <img src="assets/zh/jump.webp" alt="跳板与端口转发" data-i18n-alt="features.routingTitle" loading="lazy" />
@@ -339,7 +339,7 @@
             <div class="release-meta" data-release-meta>
               <a href="https://github.com/pandasir/ssh-guard/releases/latest" target="_blank" rel="noreferrer">
                 <span data-i18n="download.releaseLatest">最新版</span>
-                <span data-release-version>v1.7.2</span>
+                <span data-release-version>v1.8.0</span>
                 <svg class="external" aria-hidden="true"><use href="#arrow" /></svg>
               </a>
               <button type="button" data-release-retry data-i18n="download.retry" hidden>重试</button>

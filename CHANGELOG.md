@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.8.0
+
+- **双栏 SFTP**。展开远程文件工作区，切换到双栏后，可在本机和服务器之间双向拖拽，也可在左栏选择另一条已连接的 SSH 会话，直接复制文件和目录。开启联动浏览可同步进入两侧的同名子目录。
+- **远程文件操作**。支持新建文件、复制、剪切、粘贴、移动、递归删除，以及 ZIP、TAR 和 TAR.GZ 压缩解压。在线编辑会保留原有读写和执行权限，服务器未能保留权限时会停止替换。文件属主、ACL 和特殊权限位仍可能变化。
+- **批量执行**。在侧栏多选主机，或在「批量执行」中按分组选择目标。命令片段支持多行脚本和 `{{service}}` 这类参数。执行前预览展开后的命令和各台主机的守卫检查结果，执行后可逐台查看输出。
+- **tmux 会话**。在「会话操作」中新建、接入或分离远端 tmux 会话。重连或恢复工作区时会重新接入同名会话，继续使用远端保留的任务和窗格。服务器需已安装 tmux。
+- **主机导入与分组**。支持从 Xshell、FinalShell、SecureCRT、PuTTY、MobaXterm、Tabby 和 WindTerm 预览并导入 SSH 连接信息，登录凭据需另行配置。侧栏支持多级分组、拖拽整理、批量移动和增删标签。
+- **后台隧道**。可独立于终端标签启动本地、远程和动态转发，网络中断后自动重连。每条规则都可单独开启「解锁自启」，默认关闭。锁定保险库时会停止后台隧道。
+
+**升级提示**　本版首次启动会升级本地数据库。如需保留回退能力，请在升级前退出应用并备份整个数据目录。离线备份保留转发规则，恢复后需要在新设备上重新选择自启规则。
+
 ## 1.7.2
 
 - **Intel Mac 支持**。macOS 13 及以上的 Intel Mac 可安装 `SSH-Guard-macOS-amd64.dmg`。搭载 Apple 芯片的 Mac 请下载 `SSH-Guard-macOS-arm64.dmg`。应用内更新会自动匹配已安装的架构。

@@ -44,7 +44,7 @@ const MESSAGES = {
     "security.connectTitle": "主机指纹验证",
     "security.connectBody": "首次连接时核对主机指纹，后续指纹变更会自动阻止连接。",
     "security.inputTitle": "危险命令拦截",
-    "security.inputBody": "命令匹配拦截规则时，终端取消提交并写入审计日志。",
+    "security.inputBody": "命令守卫按主机检查命令，将拦截事件写入审计日志。可先填入参数并预览多行脚本，再批量执行，逐台查看结果。",
     "security.guardDemo": "命令拦截演示",
     "security.guardBanner": "已拦截对根目录的递归删除",
     "security.guardRun": "运行演示",
@@ -56,22 +56,22 @@ const MESSAGES = {
     "features.title": "工作区功能",
     "features.localShellTitle": "分屏终端",
     "features.localShellBody":
-      "从顶部标签切换 SSH 会话和本地终端。每个 SSH 标签最多可分为四个窗格，双击标题可放大或还原。支持同步输入、搜索输出和复用命令片段。",
+      "在 SSH 会话与本地终端之间切换。每个 SSH 标签最多可分为四个窗格并同步输入。远端装有 tmux 时，可分离会话，恢复工作区时重新接入。",
     "features.sftpTitle": "SFTP 文件管理",
     "features.sftpBody":
-      "在终端旁打开 SFTP 文件栏，或展开文件工作区，在上方浏览目录和预览文本，下方继续操作终端。可直接编辑远程文件、批量传输并断点续传。",
+      "在双栏视图中拖拽文件和目录，可在本机与服务器之间传输，也可在两台服务器之间复制。支持压缩、解压和断点续传。编辑远程文件时保留读写执行权限。",
     "features.replayTitle": "会话录制与回放",
     "features.replayBody":
       "可按主机设置是否录制会话，录像加密保存在本机。支持以 1 倍、2 倍或 4 倍速回放，也可导出为未加密的 <code>.cast</code> 文件。",
     "features.inventoryTitle": "主机管理",
     "features.inventoryBody":
-      "从左侧工具栏展开主机列表，按分组或标签筛选主机，搜索 JumpServer 资产。可预览并导入 <code>~/.ssh/config</code> 中的主机与跳板配置。",
+      "导入前可预览 <code>~/.ssh/config</code> 或 Xshell、FinalShell 等七款客户端的主机配置。拖拽主机即可整理多级分组，还可批量修改标签、搜索 JumpServer 资产。",
     "features.monitorTitle": "资源监控",
     "features.monitorBody":
       "在终端旁查看 Linux 主机最近一分钟的 CPU 和网络曲线，核对内存、磁盘和进程用量。可随时暂停和恢复采样。",
     "features.routingTitle": "跳板与端口转发",
     "features.routingBody":
-      "应用支持多级跳板和 HTTP、SOCKS5 代理，默认不监听端口，也没有内置 Web 服务。在 SSH 会话中手动启动转发后，应用只监听相应一端的回环地址。",
+      "支持多级跳板和 HTTP、SOCKS5 代理。后台隧道仅监听回环地址，关闭终端后仍可用，断线后自动重连。可逐条设置解锁自启，锁库时全部关闭。",
     "features.credentialsTitle": "密钥与身份验证",
     "features.credentialsBody":
       "多台主机可以共用密钥库中的一把私钥，更换时只需更新一次。还支持 OpenSSH 用户证书、本机 SSH Agent 和多轮交互式认证。",
@@ -210,7 +210,7 @@ const MESSAGES = {
       "After your first check, SSH-Guard blocks the connection if the host fingerprint changes.",
     "security.inputTitle": "Command guard",
     "security.inputBody":
-      "The terminal cancels commands that match a blocking rule and logs each event.",
+      "SSH-Guard checks commands against each host’s rules and logs blocked commands. Fill in the parameters of a multi-line script, preview it, then run it on selected hosts and review each result.",
     "security.guardDemo": "Command guard demo",
     "security.guardBanner": "Blocked recursive deletion of the root directory",
     "security.guardRun": "Run demo",
@@ -222,22 +222,22 @@ const MESSAGES = {
     "features.title": "Workspace features",
     "features.localShellTitle": "Split terminals",
     "features.localShellBody":
-      "Switch between SSH sessions and local shells using the tabs at the top. Split an SSH tab into up to four panes and double-click a pane title to zoom or restore it. Sync input, search output, or reuse saved snippets.",
+      "Switch between SSH and local shells. Split an SSH tab into up to four panes and sync input across them. With tmux on the server, detach a session and reattach to it when you restore your workspace.",
     "features.sftpTitle": "SFTP file manager",
     "features.sftpBody":
-      "Open the SFTP panel beside your terminal or expand it to browse directories and preview text above the shell. Edit remote files, transfer files in batches, and resume interrupted transfers.",
+      "Drag files and folders between two panes to transfer them to or from your computer, or copy between servers. Create and extract archives, resume transfers, and keep read, write, and execute permissions when editing files.",
     "features.replayTitle": "Recording and playback",
     "features.replayBody":
       "Choose which hosts to record. Recordings are encrypted locally and can be played at 1×, 2×, or 4× speed or exported as unencrypted <code>.cast</code> files.",
     "features.inventoryTitle": "Host management",
     "features.inventoryBody":
-      "Open the host list from the left toolbar. Search hosts and JumpServer assets, filter by group or tag, and preview hosts and jump settings before importing them from <code>~/.ssh/config</code>.",
+      "Preview and import hosts from <code>~/.ssh/config</code> or seven clients including Xshell and FinalShell. Drag hosts into nested groups, edit tags in bulk, and search JumpServer assets.",
     "features.monitorTitle": "Resource monitor",
     "features.monitorBody":
       "Track the last minute of CPU and network activity on a Linux host alongside your terminal. Check memory, disk, and process usage, or pause and resume sampling.",
     "features.routingTitle": "Jump hosts and forwarding",
     "features.routingBody":
-      "Connect through jump hosts or HTTP and SOCKS5 proxies. The app has no web server or default listeners and binds only to loopback when you start forwarding in an SSH session.",
+      "Connect through jump hosts or HTTP and SOCKS5 proxies. Background tunnels bind to loopback, stay open when you close a tab, and reconnect after a network outage. Choose which tunnels start on unlock. Locking the vault stops them all.",
     "features.credentialsTitle": "Keys and authentication",
     "features.credentialsBody":
       "Several hosts can use the same private key from the key library, so you only need to rotate it once. You can also use OpenSSH user certificates, your local SSH agent, or keyboard-interactive authentication.",
@@ -382,7 +382,7 @@ const MESSAGES = {
     "security.connectTitle": "ホスト鍵の照合",
     "security.connectBody": "初回接続時にホスト鍵の指紋を確認し、次回以降に指紋が変わると接続をブロックします。",
     "security.inputTitle": "危険なコマンドのブロック",
-    "security.inputBody": "ブロック規則に一致したコマンドは送信を取り消し、監査ログに記録します。",
+    "security.inputBody": "ブロック規則に一致したコマンドは実行を止め、監査ログに記録します。複数行のスクリプトに引数を指定し、内容を確認してから一括実行できます。規則の判定と実行結果はホストごとに確認できます。",
     "security.guardDemo": "コマンドのブロック例",
     "security.guardBanner": "ルートディレクトリの再帰削除をブロックしました",
     "security.guardRun": "デモを実行",
@@ -394,22 +394,22 @@ const MESSAGES = {
     "features.title": "ワークスペースの機能",
     "features.localShellTitle": "ターミナルの分割",
     "features.localShellBody":
-      "上部のタブで SSH セッションとローカルシェルを切り替えられます。SSH タブは最大 4 分割でき、タイトルをダブルクリックするとペインを拡大・復元できます。入力の同期、出力の検索、コマンドの再利用にも対応しています。",
+      "SSH とローカルシェルをタブで切り替え、SSH タブを最大 4 分割して入力を同期できます。サーバーに tmux があれば、セッションを切り離し、ワークスペースの復元時に元の作業に戻れます。",
     "features.sftpTitle": "SFTP ファイル管理",
     "features.sftpBody":
-      "SFTP パネルをターミナルの横に表示するか、上部に広げてディレクトリの閲覧とテキストのプレビューを並べられます。リモートファイルの編集、一括転送、中断した転送の再開にも対応しています。",
+      "2 つのペイン間でファイルやフォルダをドラッグし、手元の端末とサーバー間で転送したり、サーバー間でコピーしたりできます。圧縮・展開や転送の再開に対応し、編集時は読み取り・書き込み・実行権限を保持します。",
     "features.replayTitle": "セッションの録画と再生",
     "features.replayBody":
       "ホストごとに録画の有無を設定でき、録画は端末内で暗号化して保存されます。等速、2 倍速、4 倍速で再生したり、暗号化されていない <code>.cast</code> ファイルとして書き出したりできます。",
     "features.inventoryTitle": "ホスト管理",
     "features.inventoryBody":
-      "左のツールバーからホスト一覧を開き、ホストや JumpServer の資産を検索できます。グループやタグで絞り込み、<code>~/.ssh/config</code> のホストと踏み台の設定を確認してから取り込めます。",
+      "<code>~/.ssh/config</code> や Xshell、FinalShell など 7 種類のクライアントからホストを確認して取り込めます。ドラッグで階層ごとにホストを整理し、タグの一括編集や JumpServer 資産の検索もできます。",
     "features.monitorTitle": "リソースモニター",
     "features.monitorBody":
       "ターミナルの横で Linux ホストの直近 1 分間の CPU 使用率と通信量をグラフで確認できます。メモリ、ディスク、プロセスの使用状況も確認でき、計測は一時停止・再開できます。",
     "features.routingTitle": "踏み台とポート転送",
     "features.routingBody":
-      "多段の踏み台や HTTP、SOCKS5 プロキシを利用でき、Web サーバーは内蔵していません。初期状態ではポートを開かず、SSH セッションで手動で転送を開始したときだけループバックアドレスで待ち受けます。",
+      "多段の踏み台や HTTP、SOCKS5 プロキシを利用できます。バックグラウンドトンネルはループバック専用で、タブを閉じても動作し、切断時は再接続します。保管庫のロック解除時に起動するトンネルを選べます。ロックするとすべて停止します。",
     "features.credentialsTitle": "鍵と認証",
     "features.credentialsBody":
       "複数のホストで鍵ライブラリの秘密鍵を共有し、一度の操作で更新できます。OpenSSH ユーザー証明書、ローカルの SSH エージェント、キーボード対話型認証も利用できます。",
@@ -549,7 +549,7 @@ const MESSAGES = {
     "security.connectTitle": "호스트 키 지문 확인",
     "security.connectBody": "처음 연결할 때 호스트 키 지문을 확인하고 이후 지문이 바뀌면 연결을 차단합니다.",
     "security.inputTitle": "위험한 명령 차단",
-    "security.inputBody": "차단 규칙과 일치하는 명령은 전송을 취소하고 감사 로그에 기록합니다.",
+    "security.inputBody": "차단 규칙에 해당하는 명령은 실행을 막고 감사 로그에 기록합니다. 여러 줄의 스크립트에 매개변수를 입력하고 내용을 미리 본 뒤 선택한 호스트에서 일괄 실행하세요. 규칙 검사와 실행 결과는 호스트별로 확인할 수 있습니다.",
     "security.guardDemo": "명령 차단 데모",
     "security.guardBanner": "루트 디렉터리 재귀 삭제를 차단했습니다",
     "security.guardRun": "데모 실행",
@@ -561,22 +561,22 @@ const MESSAGES = {
     "features.title": "작업 공간 기능",
     "features.localShellTitle": "터미널 분할",
     "features.localShellBody":
-      "상단 탭에서 SSH 세션과 로컬 터미널을 전환합니다. SSH 탭 하나를 최대 네 개의 창으로 나누고 제목을 두 번 클릭해 확대하거나 복원할 수 있습니다. 동시 입력, 출력 검색, 저장한 명령 재사용도 지원합니다.",
+      "SSH 세션과 로컬 터미널을 탭으로 전환하고 SSH 탭을 최대 네 개의 창으로 나눠 입력을 동기화하세요. 서버에 tmux가 설치되어 있으면 세션을 분리했다가 작업 공간을 복원할 때 다시 연결할 수 있습니다.",
     "features.sftpTitle": "SFTP 파일 관리",
     "features.sftpBody":
-      "터미널 옆에 SFTP 패널을 열거나 위쪽으로 펼쳐 폴더 목록과 텍스트 미리보기를 나란히 볼 수 있습니다. 원격 파일을 편집하고 여러 파일을 한꺼번에 전송하거나 중단된 전송을 이어갈 수 있습니다.",
+      "두 패널 사이에서 파일과 폴더를 드래그해 내 컴퓨터와 서버 간에 전송하거나 두 서버 간에 복사하세요. 압축과 압축 해제, 중단된 전송 재개를 지원합니다. 원격 파일을 편집할 때 읽기·쓰기·실행 권한을 유지합니다.",
     "features.replayTitle": "세션 녹화 및 재생",
     "features.replayBody":
       "호스트별로 녹화 여부를 설정할 수 있으며 녹화 파일은 기기에 암호화해 저장합니다. 1배속, 2배속, 4배속으로 재생하거나 암호화되지 않은 <code>.cast</code> 파일로 내보낼 수 있습니다.",
     "features.inventoryTitle": "호스트 관리",
     "features.inventoryBody":
-      "왼쪽 도구 모음에서 호스트 목록을 열어 호스트와 JumpServer 자산을 검색하고 그룹이나 태그로 필터링할 수 있습니다. <code>~/.ssh/config</code>의 호스트와 점프 호스트 설정을 확인한 뒤 가져올 수 있습니다.",
+      "<code>~/.ssh/config</code> 또는 Xshell, FinalShell 등 7개 클라이언트에서 호스트를 미리 보고 가져오세요. 호스트를 하위 그룹으로 드래그해 정리하고 태그를 일괄 편집하거나 JumpServer 자산을 검색할 수 있습니다.",
     "features.monitorTitle": "리소스 모니터",
     "features.monitorBody":
       "터미널 옆에서 Linux 호스트의 최근 1분간 CPU 사용률과 네트워크 트래픽을 그래프로 확인하세요. 메모리, 디스크, 프로세스 사용량을 살펴보고 측정을 일시 중지하거나 재개할 수 있습니다.",
     "features.routingTitle": "점프 호스트 및 포트 포워딩",
     "features.routingBody":
-      "다단계 점프 호스트와 HTTP, SOCKS5 프록시를 지원하며 내장 웹 서버가 없고 기본적으로 수신 포트를 열지 않습니다. SSH 세션에서 포워딩을 직접 시작하면 해당 측의 루프백 주소에서만 연결을 수신합니다.",
+      "다단계 점프 호스트와 HTTP, SOCKS5 프록시를 지원합니다. 백그라운드 터널은 루프백 주소에서만 수신하며 탭을 닫아도 유지되고 연결이 끊기면 자동으로 재연결됩니다. 보관소 잠금 해제 시 시작할 터널을 선택하세요. 보관소를 잠그면 모든 터널이 중지됩니다.",
     "features.credentialsTitle": "키 및 인증",
     "features.credentialsBody":
       "여러 호스트가 키 보관함의 같은 개인 키를 사용하면 한 곳에서 키를 교체할 수 있습니다. OpenSSH 사용자 인증서, 로컬 SSH 에이전트, 키보드 대화형 인증도 지원합니다.",

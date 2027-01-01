@@ -304,6 +304,7 @@ func renderScoopManifest(version, repo, sha256Hex string) ([]byte, error) {
 }
 
 func renderWingetManifest(version, kind, fields string) string {
+	// WinGet validates the manifest type in the schema URL case-sensitively.
 	return fmt.Sprintf(`# Created with SSH-Guard release manifest generator
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.%s.%s.schema.json
 
@@ -312,7 +313,7 @@ PackageVersion: %s
 %s
 ManifestType: %s
 ManifestVersion: %s
-`, strings.ToLower(kind), wingetSchema, wingetPackageID, version, fields, kind, wingetSchema)
+`, kind, wingetSchema, wingetPackageID, version, fields, kind, wingetSchema)
 }
 
 func renderWingetInstallerManifest(version, repo, sha256Hex string) string {

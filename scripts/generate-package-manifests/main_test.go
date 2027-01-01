@@ -117,7 +117,7 @@ func TestGenerateAllManifests(t *testing.T) {
 		}
 		manifest := string(data)
 		fields = append(fields,
-			"# yaml-language-server: $schema=https://aka.ms/winget-manifest."+strings.ToLower(kind)+".1.28.0.schema.json",
+			"# yaml-language-server: $schema=https://aka.ms/winget-manifest."+kind+".1.28.0.schema.json",
 			"PackageIdentifier: pandasir.SSH-Guard",
 			"PackageVersion: 1.3.5",
 			"ManifestType: "+kind,

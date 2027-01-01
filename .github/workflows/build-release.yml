@@ -7,6 +7,10 @@ on:
         description: Build and verify macOS artifacts only
         type: boolean
         default: true
+      packages_only:
+        description: Skip builds and test the latest published package manifests and WinGet install
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -17,6 +21,7 @@ permissions:
 jobs:
   build-desktop-mac:
     name: Build macOS Native Desktop (.dmg)
+    if: "!inputs.packages_only"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +44,7 @@ jobs:
 
   build-desktop-windows:
     name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
-    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
+    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
@@ -118,7 +123,7 @@ jobs:
 
   build-desktop-linux:
     name: Build and smoke test Linux ${{ matrix.arch }} (Ubuntu 24.04 X11)
-    if: github.event_name != 'workflow_dispatch' || !inputs.macos_only
+    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
     strategy:
       matrix:
         include:
@@ -188,7 +193,7 @@ jobs:
   verify-manual-artifacts:
     name: Verify signed manifests and checksums without publishing
     needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only
+    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only && !inputs.packages_only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -264,7 +269,7 @@ jobs:
     name: Prepare package manifests from published checksums
     needs: [release, verify-manual-artifacts]
     if: >-
-      !cancelled() && (needs.release.result == 'success' || needs.verify-manual-artifacts.result == 'success')
+      !cancelled() && (inputs.packages_only || needs.release.result == 'success' || needs.verify-manual-artifacts.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

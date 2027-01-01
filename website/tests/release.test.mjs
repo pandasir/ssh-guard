@@ -136,6 +136,7 @@ test("rejects untrusted release and asset URLs", () => {
   assert.equal(normalized.assets.length, 1);
   assert.deepEqual(resolveReleaseLinks(normalized), {
     macos: null,
+    "macos-intel": null,
     "windows-installer": null,
     "windows-portable": `${RELEASE_DOWNLOAD_BASE}/SSH-Guard-Windows-amd64-portable.exe`,
     "linux-amd64": null,
@@ -157,6 +158,7 @@ test("returns null for missing assets and complete link maps", () => {
   assert.equal(selectReleaseAsset(release, "macos"), null);
   assert.deepEqual(resolveReleaseLinks(release), {
     macos: null,
+    "macos-intel": null,
     "windows-installer": null,
     "windows-portable": null,
     "linux-amd64": null,
@@ -164,6 +166,23 @@ test("returns null for missing assets and complete link maps", () => {
     "linux-amd64-deb": null,
     "linux-arm64-deb": null,
   });
+});
+
+test("keeps Intel and Apple Silicon DMGs separate and verifies each release download path", () => {
+  const release = normalizeRelease(releasePayload);
+  const name = "SSH-Guard-macOS-amd64.dmg";
+  const intel = RELEASE_DOWNLOAD_BASE + "/" + name;
+  const apple = RELEASE_DOWNLOAD_BASE + "/SSH-Guard-macOS-arm64.dmg";
+  assert.equal(resolveReleaseLinks(release)["macos-intel"], null);
+  release.assets.push(
+    { name, browser_download_url: apple },
+    { name, browser_download_url: intel.replace("v0.8.0", "v0.7.0") },
+  );
+  assert.equal(resolveReleaseLinks(release)["macos-intel"], null);
+  release.assets.push({ name, browser_download_url: intel });
+  const links = resolveReleaseLinks(release);
+  assert.equal(links.macos, apple);
+  assert.equal(links["macos-intel"], intel);
 });
 
 test("selects an architecture-matched Linux archive from the current release only", () => {

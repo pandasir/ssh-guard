@@ -36,17 +36,22 @@ type releaseManifest struct {
 }
 
 func main() {
-	if len(os.Args) != 4 && (len(os.Args) != 5 || os.Args[4] != "darwin-arm64") {
-		fmt.Fprintln(os.Stderr, "usage: go run scripts/verify-release-assets.go mygo.json release-assets v<version> [darwin-arm64]")
+	var target string
+	switch {
+	case len(os.Args) == 4: // Verify the entire release.
+	case len(os.Args) == 5 && (os.Args[4] == "darwin-arm64" || os.Args[4] == "darwin-amd64"):
+		target = os.Args[4]
+	default:
+		fmt.Fprintln(os.Stderr, "usage: go run scripts/verify-release-assets.go mygo.json release-assets v<version> [darwin-arm64|darwin-amd64]")
 		os.Exit(2)
 	}
-	if err := verifyRelease(os.Args[1], os.Args[2], os.Args[3], len(os.Args) == 5); err != nil {
+	if err := verifyRelease(os.Args[1], os.Args[2], os.Args[3], target); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func verifyRelease(configPath, dir, tag string, macOnly bool) error {
+func verifyRelease(configPath, dir, tag, macTarget string) error {
 	var config releaseConfig
 	if err := readJSON(configPath, &config); err != nil {
 		return err
@@ -66,17 +71,20 @@ func verifyRelease(configPath, dir, tag string, macOnly bool) error {
 	if notes == "" {
 		return fmt.Errorf("missing changelog section for %s", tag)
 	}
-	required := map[string]bool{
-		"SSH-Guard-macOS-arm64.dmg": true,
-	}
-	targets := []string{"darwin-arm64"}
-	if !macOnly {
-		targets = append(targets, "windows-amd64", "linux-amd64", "linux-arm64")
-		required["SSH-Guard-Windows-amd64-installer.exe"] = true
-		required["SSH-Guard-Windows-amd64-portable.exe"] = true
+	required := make(map[string]bool)
+	targets := []string{"darwin-arm64", "darwin-amd64", "windows-amd64", "linux-amd64", "linux-arm64"}
+	if macTarget != "" {
+		targets = []string{macTarget}
 	}
 	for _, target := range targets {
-		if arch, linux := strings.CutPrefix(target, "linux-"); linux {
+		platform, arch, _ := strings.Cut(target, "-")
+		switch platform {
+		case "darwin":
+			required["SSH-Guard-macOS-"+arch+".dmg"] = true
+		case "windows":
+			required["SSH-Guard-Windows-amd64-installer.exe"] = true
+			required["SSH-Guard-Windows-amd64-portable.exe"] = true
+		case "linux":
 			required[fmt.Sprintf("%s_%s_%s.deb", config.Slug, debianVersion(config.Version), arch)] = true
 		}
 		manifestName := "update-" + target + ".json"

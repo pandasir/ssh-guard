@@ -49,7 +49,8 @@ export function installerOptions(platform, override, release, channels = PACKAGE
       });
     }
   }
-  return { available, preferred: available.find((item) => item.kind === kind)?.id || "" };
+  const channelKind = kind === "macos-intel" && selectReleaseAsset(release, kind) ? "macos" : kind;
+  return { available, preferred: available.find((item) => item.kind === channelKind)?.id || "" };
 }
 
 export function getInstallerById(id, channels = PACKAGE_MANAGERS) {

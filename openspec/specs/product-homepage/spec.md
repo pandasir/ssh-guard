@@ -18,23 +18,27 @@ The homepage SHALL open with a download-first hero that states the product propo
 - **THEN** it shows a real SSH-Guard desktop workspace with its native sidebar and terminal, not a generic shield, lock, hacker, or cloud illustration
 
 ### Requirement: Platform-aware release actions
-The homepage SHALL detect the visitor's desktop platform where possible, offer release actions for macOS Apple Silicon, Windows x64, Linux amd64 and Linux arm64, and degrade gracefully when detection is unavailable or the platform is unsupported.
+The homepage SHALL detect the visitor's desktop platform where possible, offer release actions for Apple Silicon and Intel Macs, Windows x64, Linux amd64 and Linux arm64, and degrade gracefully when detection is unavailable or the platform is unsupported.
 
 #### Scenario: Supported platform is detected
 - **WHEN** the visitor uses macOS on Apple Silicon
 - **THEN** the primary hero download resolves to the latest macOS ARM64 `.dmg` release asset and is labeled `下载 macOS 版`
+- **WHEN** the browser reports an Intel Mac or the visitor selects Intel manually and the release includes its DMG
+- **THEN** the primary action is labeled `下载 Intel Mac 版` and links to the current release's `SSH-Guard-macOS-amd64.dmg`
 - **WHEN** the visitor uses Windows x64
 - **THEN** the primary hero download resolves to the latest Windows x64 installer release asset and is labeled `下载 Windows 版`
 - **WHEN** the visitor uses a Linux desktop with known amd64 or arm64 architecture and the release provides the matching archive
 - **THEN** the primary download action identifies the architecture and links to that archive
 
 #### Scenario: Unsupported or unidentified platform
-- **WHEN** the visitor uses an Intel Mac, a mobile device, a Linux architecture other than amd64 or arm64, or a browser that does not expose enough platform information
+- **WHEN** the browser reports only `MacIntel` without an architecture hint
+- **THEN** the page offers manual choices for Apple Silicon and Intel and directs the visitor to About This Mac to identify their chip
+- **WHEN** the visitor uses a mobile device, a Linux architecture other than amd64 or arm64, or a browser that does not expose enough platform information
 - **THEN** the homepage does not start an unsupported download, gives relevant platform guidance, and provides a visible path to the full GitHub Releases page. For a detected Linux desktop of unknown architecture it offers both architecture choices when the release assets are available
 
 #### Scenario: Release metadata is unavailable
-- **WHEN** latest-release metadata cannot be loaded or lacks the relevant Linux artifact
-- **THEN** the homepage keeps its usable static download and Releases links, offers the Releases page for Linux when it cannot verify a matching archive, and shows no blocking error, modal, or empty download state
+- **WHEN** latest-release metadata cannot be loaded or lacks the relevant Intel Mac or Linux artifact
+- **THEN** the homepage offers the Releases page for the missing download, keeps its usable static links and avoids recommending packages for other architectures
 
 ### Requirement: Security model as the second-screen narrative
 The homepage SHALL explain the product's security model immediately after the hero as one connected session flow covering vault unlock, host verification, and command interception.
@@ -63,7 +67,7 @@ The homepage SHALL state current platform support and system requirements plainl
 
 #### Scenario: Visitor checks compatibility
 - **WHEN** the visitor reads the download section
-- **THEN** the page states macOS 13+ on Apple Silicon, Windows 10 (1809+) or Windows 11 on x64, and Linux amd64 and arm64 with the documented runtime baseline as supported, and identifies Intel Mac as unsupported in the current release
+- **THEN** the page states macOS 13+ on Apple Silicon and Intel, Windows 10 (1809+) or Windows 11 on x64, and Linux amd64 and arm64 with the documented runtime baseline as supported
 
 #### Scenario: Visitor needs installation help
 - **WHEN** the visitor reviews installation guidance
@@ -117,7 +121,7 @@ The homepage SHALL describe the application as having no built-in web service or
 The homepage SHALL display a compact package manager installation panel in the download section offering copyable CLI commands for supported macOS and Windows package managers, synchronized across all four locales (`zh`, `en`, `ja`, `ko`) and defaulting to the visitor's detected or manually selected platform.
 
 #### Scenario: Visitor on macOS or Windows views package manager commands
-- **WHEN** a visitor on macOS Apple Silicon or Windows x64 views the download section (or manually selects macOS or Windows in the platform selector)
+- **WHEN** a visitor views the download section with Apple Silicon, Intel Mac or Windows x64 detected or selected manually and a matching installer is available
 - **THEN** the package manager panel activates the matching platform tab (`Homebrew` for macOS, `Winget` or `Scoop` for Windows) and displays the exact install command without requiring extra navigation
 
 #### Scenario: Visitor copies an installation command

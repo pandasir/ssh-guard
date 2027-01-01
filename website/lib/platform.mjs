@@ -98,24 +98,16 @@ export function detectPlatform(signals = {}) {
   }
 
   if (MAC_PATTERN.test(userAgent) || /^Mac/i.test(reportedPlatform)) {
-    if (architecture === "arm64" && Number(signals.bitness) !== 32) {
+    // Both Mac families may report "MacIntel". Use the architecture client hint.
+    if (architecture !== "unknown" && Number(signals.bitness) !== 32) {
+      const intel = architecture === "x64";
       return {
-        id: "macos-arm64",
+        id: intel ? "macos-intel" : "macos-arm64",
         os: "macos",
-        architecture: "arm64",
+        architecture,
         supported: true,
-        downloadKind: "macos",
+        downloadKind: intel ? "macos-intel" : "macos",
         reason: "",
-      };
-    }
-    if (architecture === "x64") {
-      return {
-        id: "macos-intel",
-        os: "macos",
-        architecture: "x64",
-        supported: false,
-        downloadKind: null,
-        reason: "macos-intel",
       };
     }
     return {
@@ -154,11 +146,17 @@ export function detectPlatform(signals = {}) {
   };
 }
 
+const DOWNLOAD_LABELS = {
+  macos: "platform.downloadMac",
+  "macos-intel": "platform.downloadMacIntel",
+  "windows-installer": "platform.downloadWindows",
+  "windows-portable": "platform.downloadWindows",
+  "linux-amd64": "platform.downloadLinuxAMD64",
+  "linux-arm64": "platform.downloadLinuxARM64",
+};
+
 export function downloadKindForOverride(override) {
-  if (["macos", "windows-installer", "windows-portable", "linux-amd64", "linux-arm64"].includes(override)) {
-    return override;
-  }
-  return null;
+  return Object.hasOwn(DOWNLOAD_LABELS, override) ? override : null;
 }
 
 export function primaryActionFor(
@@ -172,7 +170,7 @@ export function primaryActionFor(
   const kind = overrideKind || platform.downloadKind;
   const hasAsset = Boolean(links[kind]);
 
-  if (!kind || (kind.startsWith("linux-") && !hasAsset)) {
+  if (!kind || (!hasAsset && (kind === "macos-intel" || kind.startsWith("linux-")))) {
     return {
       kind: null,
       label: t(lang, "platform.downloadAll"),
@@ -182,14 +180,7 @@ export function primaryActionFor(
 
   return {
     kind,
-    label: t(
-      lang,
-      ({
-        macos: "platform.downloadMac",
-        "linux-amd64": "platform.downloadLinuxAMD64",
-        "linux-arm64": "platform.downloadLinuxARM64",
-      })[kind] || "platform.downloadWindows",
-    ),
+    label: t(lang, DOWNLOAD_LABELS[kind]),
     useReleasePage: !hasAsset,
   };
 }
@@ -197,13 +188,23 @@ export function primaryActionFor(
 export function platformCopy(platform, override = "auto", locale = "zh", links = {}) {
   const lang = normalizeLocale(locale) || "zh";
   const tr = (key) => t(lang, key);
-  const kind = downloadKindForOverride(override) || platform.downloadKind;
+  const overrideKind = downloadKindForOverride(override);
+  const kind = overrideKind || platform.downloadKind;
+  if (kind === "macos-intel") {
+    const missing = Object.hasOwn(links, kind) && !links[kind];
+    const note = tr(missing ? "platform.macIntelMissing" : "platform.supportedNote");
+    return {
+      summary: tr(overrideKind ? "platform.overrideMacIntel" : "platform.macIntelSummary"),
+      note,
+      banner: missing ? note : "",
+    };
+  }
   if (kind?.startsWith("linux-")) {
     const note = tr(links[kind] ? "platform.linuxBaseline" : "platform.linuxMissing");
     return { summary: tr(kind === "linux-amd64" ? "platform.linuxAMD64" : "platform.linuxARM64"), note, banner: "" };
   }
 
-  if (downloadKindForOverride(override)) {
+  if (overrideKind) {
     return {
       summary:
         override === "macos"
@@ -228,12 +229,6 @@ export function platformCopy(platform, override = "auto", locale = "zh", links =
         summary: tr("platform.linuxSummary"),
         note: tr("platform.linuxUnsupported"),
         banner: tr("platform.linuxUnsupported"),
-      };
-    case "macos-intel":
-      return {
-        summary: tr("platform.macIntelSummary"),
-        note: tr("platform.macIntelNote"),
-        banner: tr("platform.macIntelNote"),
       };
     case "macos-unknown":
       return {

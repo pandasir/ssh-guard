@@ -15,7 +15,8 @@ import (
 const (
 	defaultRepo      = "pandasir/ssh-guard"
 	defaultHomepage  = "https://pandasir.github.io/ssh-guard/"
-	macDMGAsset      = "SSH-Guard-macOS-arm64.dmg"
+	macArmAsset      = "SSH-Guard-macOS-arm64.dmg"
+	macIntelAsset    = "SSH-Guard-macOS-amd64.dmg"
 	winPortableAsset = "SSH-Guard-Windows-amd64-portable.exe"
 	winSetupAsset    = "SSH-Guard-Windows-amd64-installer.exe"
 	wingetPackageID  = "pandasir.SSH-Guard"
@@ -97,13 +98,13 @@ func run(opts options) error {
 	var files []generatedFile
 
 	if opts.homebrewOut != "" {
-		macSHA, err := requireChecksum(sums, macDMGAsset)
+		armSHA, err := requireChecksum(sums, macArmAsset)
 		if err != nil {
 			return err
 		}
 		files = append(files, generatedFile{
 			path:    opts.homebrewOut,
-			content: []byte(renderHomebrewCask(version, repo, macSHA)),
+			content: []byte(renderHomebrewCask(version, repo, armSHA, sums[macIntelAsset])),
 		})
 	}
 
@@ -210,20 +211,32 @@ func releaseDownloadURL(repo, version, asset string) string {
 	return fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", repo, version, asset)
 }
 
-func renderHomebrewCask(version, repo, sha256Hex string) string {
+func renderHomebrewCask(version, repo, armSHA, intelSHA string) string {
+	arch := `arm: "arm64", intel: "amd64"`
+	checksums := fmt.Sprintf(`arm:   "%s",
+         intel: "%s"`, armSHA, intelSHA)
+	asset := "SSH-Guard-macOS-#{arch}.dmg"
+	archRequirement := ""
+	if intelSHA == "" {
+		// Older releases only published an Apple Silicon DMG.
+		arch = `arm: "arm64"`
+		checksums = fmt.Sprintf(`"%s"`, armSHA)
+		asset = macArmAsset
+		archRequirement = "  depends_on arch: :arm64\n"
+	}
+
 	return fmt.Sprintf(`cask "ssh-guard" do
-  arch arm: "arm64"
+  arch %s
 
   version "%s"
-  sha256 "%s"
+  sha256 %s
 
   url "https://github.com/%s/releases/download/v#{version}/%s"
   name "SSH-Guard"
   desc "Local-first zero-trust native SSH desktop client"
   homepage "%s"
 
-  depends_on arch: :arm64
-  depends_on macos: :ventura
+%s  depends_on macos: :ventura
 
   app "SSH-Guard.app"
 
@@ -239,7 +252,7 @@ func renderHomebrewCask(version, repo, sha256Hex string) string {
       https://github.com/%s/blob/main/scripts/fix-mac-gatekeeper.sh
   EOS
 end
-`, version, sha256Hex, repo, macDMGAsset, defaultHomepage, repo)
+`, arch, version, checksums, repo, asset, defaultHomepage, archRequirement, repo)
 }
 
 type scoopArch64 struct {

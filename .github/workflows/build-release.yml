@@ -20,27 +20,38 @@ permissions:
 
 jobs:
   build-desktop-mac:
-    name: Build macOS Native Desktop (.dmg)
+    name: Build and test macOS ${{ matrix.arch }} (.dmg)
     if: "!inputs.packages_only"
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
-      - name: Run Tests & MyGo UI Vet
-        run: |
-          go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
-          go run ./scripts/with-mygo-patch test -v -race ./...
-          go run ./scripts/with-mygo-patch tool mygo vet .
       - name: Build and verify macOS DMG and update archive
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: bash scripts/build-macos-release.sh
+        run: bash scripts/build-macos-release.sh "${{ matrix.arch }}"
+      - name: Run tests with bundled terminal library and MyGo UI vet
+        env:
+          MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/mygo/darwin-${{ matrix.arch }}/SSH-Guard.app/Contents/Resources/libghostty-vt.dylib
+        run: |
+          go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
+          go run ./scripts/with-mygo-patch test -v -race -timeout=25m ./...
+          go run ./scripts/with-mygo-patch tool mygo vet .
       - uses: actions/upload-artifact@v4
         with:
-          name: ssh-guard-desktop-macos-arm64
-          path: release-mac/*
+          name: ssh-guard-desktop-macos-${{ matrix.arch }}
+          path: release-mac/${{ matrix.arch }}/*
+          if-no-files-found: error
 
   build-desktop-windows:
     name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
@@ -292,11 +303,11 @@ jobs:
             tag=$(gh release view --json tagName --jq .tagName)
           fi
           gh release download "$tag" --dir published \
-            --pattern SHA256SUMS.txt --pattern SSH-Guard-macOS-arm64.dmg \
+            --pattern SHA256SUMS.txt --pattern 'SSH-Guard-macOS-*.dmg' \
             --pattern SSH-Guard-Windows-amd64-installer.exe --pattern SSH-Guard-Windows-amd64-portable.exe
           (
             cd published
-            sha256sum SSH-Guard-macOS-arm64.dmg SSH-Guard-Windows-amd64-{installer,portable}.exe > actual.txt
+            sha256sum SSH-Guard-macOS-*.dmg SSH-Guard-Windows-amd64-{installer,portable}.exe > actual.txt
             diff -u <(sort actual.txt) <(grep '  SSH-Guard-' SHA256SUMS.txt | sort)
           )
           go run ./scripts/generate-package-manifests -version "$tag" \

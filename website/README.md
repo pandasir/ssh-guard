@@ -81,6 +81,7 @@ It matches these release assets:
 | Platform | Asset |
 | --- | --- |
 | macOS Apple Silicon | `SSH-Guard-macOS-arm64.dmg` |
+| macOS Intel | `SSH-Guard-macOS-amd64.dmg` |
 | Windows installer | `SSH-Guard-Windows-amd64-installer.exe` |
 | Windows portable | `SSH-Guard-Windows-amd64-portable.exe` |
 | Linux amd64 | `ssh-guard-<version>-linux-amd64.tar.gz` |
@@ -89,6 +90,8 @@ It matches these release assets:
 | Ubuntu arm64 | `ssh-guard_<deb-version>_arm64.deb` |
 
 If the request fails, is rate-limited, or an asset is missing, the page keeps the latest-release links usable and exposes one manual retry action. No blocking modal or empty download state is allowed.
+
+Mac visitors can select Apple Silicon or Intel manually when the browser reports only `MacIntel`. The Intel download and Homebrew recommendation require a matching Intel DMG in the current release.
 
 Linux selections keep the archive as the primary download. An additional `.deb` link appears on each architecture's row only when the asset name and GitHub download path match the current release. MyGo converts the first `-` and each `+` in the version to `~` and subsequent hyphens to dots. Older releases continue to offer their archives. Visitors can select the architecture manually when the browser omits it.
 

@@ -17,12 +17,16 @@ The repository SHALL build the native desktop edition using a single root Go mod
 - **WHEN** resolving module dependencies and running tests across `./...`
 - **THEN** the module contains no Web edition entrypoint (`cmd/web`), no embedded Web static assets (`web/`), and no WebSocket server dependency (`github.com/gorilla/websocket`)
 
-### Requirement: macOS 13+ Apple Silicon desktop app and DMG packaging with native dylib signing
-The macOS desktop build SHALL target macOS 13.0 or later, bundle and sign the required native terminal dynamic library (`libghostty-vt.dylib`) inside `SSH-Guard.app`, and produce a distributable `.dmg` installer image.
+### Requirement: macOS 13+ desktop packaging for Apple Silicon and Intel
+The macOS desktop build SHALL produce separate signed app bundles and disk images for Apple Silicon (`arm64`) and Intel (`amd64`) targeting macOS 13.0 or later.
 
 #### Scenario: macOS bundle declares minimum version 13.0 and passes strict signature verification
-- **WHEN** building and signing `SSH-Guard.app` on macOS Apple Silicon
-- **THEN** the app bundle metadata sets `LSMinimumSystemVersion` to `13.0`, bundles `libghostty-vt.dylib`, passes `codesign --verify --deep --strict`, and packages into `SSH-Guard-macOS-arm64.dmg` with an `/Applications` drag-and-drop symlink
+- **WHEN** building and signing `SSH-Guard.app` for either Mac architecture
+- **THEN** the app sets `LSMinimumSystemVersion` to `13.0` and passes `codesign --verify --deep --strict`. The executable and signed `libghostty-vt.dylib` both contain the required Mach-O architecture (`arm64` or `x86_64`). Each DMG contains the app and an `/Applications` drag-and-drop symlink
+
+#### Scenario: macOS update matches the installed architecture
+- **WHEN** a user checks for updates on a Mac
+- **THEN** the Intel app selects `update-darwin-amd64.json` and the Apple Silicon app selects `update-darwin-arm64.json`, including on read-only installations
 
 ### Requirement: Windows NSIS single-file installer packaging
 The Windows desktop build SHALL produce a single-file NSIS installer executable (`SSH-Guard-Windows-amd64-installer.exe`) containing the desktop executable and `ghostty-vt.dll`, without requiring WebView2 Runtime on target Windows 10 (1809+) or Windows 11 machines.
@@ -47,11 +51,11 @@ The Windows release pipeline SHALL also produce a standalone, zero-install singl
 - **THEN** the portable executable respects the user-supplied path and does not overwrite it
 
 ### Requirement: Release workflow publishes complete checksummed artifacts
-The GitHub Actions release workflow SHALL run unit tests and publish macOS DMG, Windows NSIS installer, Windows single-file portable executable, Linux archives for amd64 and arm64, signed in-app update archives, available delta patches, platform update manifests, and `SHA256SUMS.txt` on version tag pushes.
+The GitHub Actions release workflow SHALL run unit tests and publish macOS DMGs for both architectures, Windows NSIS installer, Windows single-file portable executable, Linux archives for amd64 and arm64, signed in-app update archives, available delta patches, platform update manifests, and `SHA256SUMS.txt` on version tag pushes.
 
 #### Scenario: Tag release produces verified artifact set
 - **WHEN** a version tag triggers the release workflow
-- **THEN** all desktop build jobs execute on Go 1.27 and generate `SSH-Guard-macOS-arm64.dmg`, `SSH-Guard-Windows-amd64-installer.exe`, and `SSH-Guard-Windows-amd64-portable.exe`, signed platform archives for `darwin-arm64`, `windows-amd64`, `linux-amd64` and `linux-arm64`, applicable delta patches from prior signed releases and an update manifest for each of the four platform targets. The workflow builds no Web binaries and computes `SHA256SUMS.txt` covering every published asset except the checksum file itself
+- **THEN** all desktop build jobs execute on Go 1.27 and generate `SSH-Guard-macOS-arm64.dmg`, `SSH-Guard-macOS-amd64.dmg`, `SSH-Guard-Windows-amd64-installer.exe`, and `SSH-Guard-Windows-amd64-portable.exe`. Each of `darwin-arm64`, `darwin-amd64`, `windows-amd64`, `linux-amd64` and `linux-arm64` has a signed update archive, applicable delta patches and its own manifest. The workflow builds no Web binaries and computes `SHA256SUMS.txt` covering every published asset except the checksum file itself
 
 ### Requirement: Ed25519-signed update feed configuration and portable build isolation
 The desktop build configuration SHALL embed the Ed25519 update verification public key and GitHub Releases feed reference, source release notes from a root `CHANGELOG.md`, sign update artifacts only via out-of-repo signing credentials, and isolate the Windows single-file portable build from overwriting Windows NSIS update manifests.
@@ -86,8 +90,10 @@ Linux release builds SHALL use the existing manual signed update flow for writab
 The repository SHALL provide a deterministic manifest generator that derives macOS Homebrew Cask (`Casks/ssh-guard.rb`), Windows Scoop (`bucket/ssh-guard.json`), and Windows Winget (`pandasir.SSH-Guard`) package metadata from a release version and its verified `SHA256SUMS.txt`.
 
 #### Scenario: Generate macOS Homebrew Cask from release checksums
-- **WHEN** the manifest generator runs for a release version `X.Y.Z` with a `SHA256SUMS.txt` containing `SSH-Guard-macOS-arm64.dmg`
-- **THEN** it produces `Casks/ssh-guard.rb` referencing `https://github.com/pandasir/ssh-guard/releases/download/vX.Y.Z/SSH-Guard-macOS-arm64.dmg` with the exact SHA-256 digest, `arch arm: "arm64"`, `depends_on macos: ">= :ventura"`, `app "SSH-Guard.app"`, a `zap` entry for `~/Library/Application Support/SSH-Guard`, and Gatekeeper first-launch caveats for ad-hoc signed builds
+- **WHEN** the release checksums cover both macOS DMGs
+- **THEN** `Casks/ssh-guard.rb` selects `arm64` for Apple Silicon and `amd64` for Intel, pairing each download URL with its own SHA-256 digest. It declares `depends_on macos: :ventura`, `app "SSH-Guard.app"`, a `zap` entry for `~/Library/Application Support/SSH-Guard`, and Gatekeeper first-launch caveats for ad-hoc signed builds
+- **WHEN** regenerating a Cask for an older release with only the Apple Silicon DMG
+- **THEN** the Cask requires `arm64` and uses that DMG's URL and checksum
 
 #### Scenario: Generate Windows Scoop manifest from release checksums
 - **WHEN** the manifest generator runs for a release version `X.Y.Z` with a `SHA256SUMS.txt` containing `SSH-Guard-Windows-amd64-portable.exe`

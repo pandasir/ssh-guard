@@ -20,15 +20,36 @@ test("detects Apple Silicon macOS with high-entropy architecture", () => {
   assert.equal(platform.downloadKind, "macos");
 });
 
-test("detects Intel Mac and marks it unsupported", () => {
-  const platform = detectPlatform({
-    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
-    platform: "MacIntel",
-    architecture: "x86",
-  });
-  assert.equal(platform.id, "macos-intel");
-  assert.equal(platform.supported, false);
-  assert.equal(platform.reason, "macos-intel");
+test("selects the Intel DMG from macOS architecture hints and manual overrides", () => {
+  const signals = { platform: "MacIntel", architecture: "x86" };
+  const links = { macos: "arm64.dmg", "macos-intel": "amd64.dmg" };
+  const action = { kind: "macos-intel", label: "下载 Intel Mac 版", useReleasePage: false };
+  for (const architecture of ["x86", "x86_64", "x64", "amd64"]) {
+    const platform = detectPlatform({ ...signals, architecture, bitness: "64" });
+    assert.equal(platform.id, "macos-intel");
+    assert.equal(platform.supported, true);
+    assert.deepEqual(primaryActionFor(platform, "auto", links), action);
+    assert.match(platformCopy(platform, "auto", "zh", links).summary, /Intel Mac/);
+    assert.equal(platformCopy(platform, "auto", "zh", links).banner, "");
+    assert.equal(primaryActionFor(platform, "macos", links).kind, "macos");
+  }
+  assert.equal(detectPlatform({ ...signals, bitness: "32" }).downloadKind, null);
+  const apple = detectPlatform({ platform: "MacIntel", architecture: "arm" });
+  assert.deepEqual(primaryActionFor(apple, "macos-intel", links), action);
+  assert.match(platformCopy(apple, "macos-intel", "en", links).summary, /Intel Mac/);
+});
+
+test("offers Releases instead of an Apple Silicon DMG when the Intel DMG is missing", () => {
+  const intel = detectPlatform({ platform: "MacIntel", architecture: "x86" });
+  const links = { macos: "arm64.dmg", "macos-intel": null };
+  for (const override of ["auto", "macos-intel"]) {
+    assert.deepEqual(primaryActionFor(intel, override, links), {
+      kind: null,
+      label: "查看全部版本",
+      useReleasePage: true,
+    });
+    assert.match(platformCopy(intel, override, "zh", links).banner, /Intel Mac.*GitHub Releases/);
+  }
 });
 
 test("does not guess a Mac architecture when only MacIntel is available", () => {
@@ -39,6 +60,7 @@ test("does not guess a Mac architecture when only MacIntel is available", () => 
   assert.equal(platform.id, "macos-unknown");
   assert.equal(platform.supported, false);
   assert.equal(platform.downloadKind, null);
+  assert.match(platformCopy(platform).banner, /Apple Silicon.*Intel/);
 });
 
 test("detects Windows x64", () => {

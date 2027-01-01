@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 1.7.2
+
+- **Intel Mac 支持**。macOS 13 及以上的 Intel Mac 可安装 `SSH-Guard-macOS-amd64.dmg`。搭载 Apple 芯片的 Mac 请下载 `SSH-Guard-macOS-arm64.dmg`。应用内更新会自动匹配已安装的架构。
+- **官网下载**。官网会根据浏览器提供的芯片信息推荐安装包。若浏览器无法识别芯片，可在苹果菜单的「关于本机」中查看芯片或处理器，再手动选择 Apple Silicon 或 Intel。
+
 ## 1.7.1
 
 - **Linux 安装包**。新增 amd64 和 arm64 两种架构的 DEB 包，已在 Ubuntu 24.04 LTS（X11）验证。用 APT 安装时会自动安装 GTK 3 和中日韩字体。安装后可从应用菜单或终端运行 `ssh-guard`，也可以继续下载原有的 `.tar.gz` 归档。

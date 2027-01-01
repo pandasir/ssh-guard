@@ -64,6 +64,7 @@
 | 플랫폼 | 파일명 | 설명 |
 | :--- | :--- | :--- |
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | 네이티브 데스크톱 설치 이미지 |
+| **macOS 13+ (Intel)** | `SSH-Guard-macOS-amd64.dmg` | 네이티브 데스크톱 설치 이미지 |
 | **Windows 10/11 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | 설치 프로그램 버전 |
 | **Windows 10/11 포터블 (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | 무설치 단일 파일 버전 |
 | **Ubuntu 24.04 LTS (X11, amd64 / arm64)** | `ssh-guard_<version>_<arch>.deb` | APT가 필요한 의존성을 함께 설치합니다 |
@@ -80,7 +81,7 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** 릴리스에 `.deb`가 있으면 `dpkg --print-architecture`로 아키텍처를 확인하고 해당 파일을 다운로드한 뒤 검증하세요. 다운로드 폴더에서 `sudo apt install ./ssh-guard_1.7.1_amd64.deb`의 파일명을 실제 파일명으로 바꿔 실행하세요.
+- **Ubuntu (DEB)** 릴리스에 `.deb`가 있으면 `dpkg --print-architecture`로 아키텍처를 확인하고 해당 파일을 다운로드한 뒤 검증하세요. 다운로드 폴더에서 `sudo apt install ./ssh-guard_1.7.2_amd64.deb`의 파일명을 실제 파일명으로 바꿔 실행하세요.
 
 ### 첫 실행 안내
 
@@ -110,7 +111,9 @@ make dev-desktop
 | :--- | :--- |
 | `make test` | 단위 테스트 실행 |
 | `make vet` | 정적 검사 실행 |
-| `make build-desktop-mac-m4` | macOS ARM64 앱 및 `.dmg` 빌드 |
+| `make build-desktop-mac` | 현재 Mac의 아키텍처에 맞게 앱 및 `.dmg` 빌드 |
+| `make build-desktop-mac-intel` | Intel Mac용 빌드(amd64) |
+| `make build-desktop-mac-m4` | Apple Silicon용 빌드(arm64) |
 | `make build-desktop-win-nsis` | Windows 설치 프로그램 및 포터블 exe 빌드 (크로스 컴파일 시 `makensis` 필요) |
 | `make build-desktop-linux` | Linux amd64 / arm64 DEB 패키지 및 아카이브 빌드 |
 

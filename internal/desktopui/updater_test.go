@@ -176,9 +176,9 @@ func TestUpdaterDefaultBackendManifestFallback(t *testing.T) {
 	}
 }
 
-func TestLinuxUpdaterReadOnlyChecksOnlyMatchingArchitecture(t *testing.T) {
-	for _, arch := range []string{"amd64", "arm64"} {
-		t.Run(arch, func(t *testing.T) {
+func TestUpdaterReadOnlyChecksOnlyMatchingArchitecture(t *testing.T) {
+	for _, target := range []string{"darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"} {
+		t.Run(target, func(t *testing.T) {
 			requests := 0
 			b := &defaultUpdateBackend{
 				updaterEnabled: func() bool { return false },
@@ -186,11 +186,11 @@ func TestLinuxUpdaterReadOnlyChecksOnlyMatchingArchitecture(t *testing.T) {
 					t.Fatal("read-only install tried the writable updater")
 					return nil, nil
 				},
-				platformTarget: func() string { return "linux-" + arch },
+				platformTarget: func() string { return target },
 				currentVersion: func() string { return "0.9.0" },
 				httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					requests++
-					if r.Method != http.MethodGet || r.URL.String() != defaultManifestBaseURL+"/update-linux-"+arch+".json" {
+					if r.Method != http.MethodGet || r.URL.String() != defaultManifestBaseURL+"/update-"+target+".json" {
 						t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 					}
 					return &http.Response{
@@ -202,7 +202,7 @@ func TestLinuxUpdaterReadOnlyChecksOnlyMatchingArchitecture(t *testing.T) {
 			offer, err := b.Check(t.Context())
 			if err != nil || offer == nil || offer.CanInstall || offer.Install != nil ||
 				offer.ReleaseURL != defaultReleasesPageURL+"/tag/v0.9.1" || requests != 1 {
-				t.Fatalf("unexpected Linux fallback, %+v (%v), %d requests", offer, err, requests)
+				t.Fatalf("unexpected %s fallback, %+v (%v), %d requests", target, offer, err, requests)
 			}
 		})
 	}

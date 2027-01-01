@@ -26,12 +26,14 @@ export function isTrustedReleaseUrl(rawUrl) {
 
 export const RELEASE_ASSET_NAMES = {
   macos: "SSH-Guard-macOS-arm64.dmg",
+  "macos-intel": "SSH-Guard-macOS-amd64.dmg",
   "windows-installer": "SSH-Guard-Windows-amd64-installer.exe",
   "windows-portable": "SSH-Guard-Windows-amd64-portable.exe",
 };
 
 const SUFFIX_PATTERNS = {
   macos: /macos[-_. ]?arm64.*\.dmg$/i,
+  "macos-intel": /macos[-_. ]?amd64\.dmg$/i,
   "windows-installer": /windows[-_. ]?(?:amd64|x64).*installer\.exe$/i,
   "windows-portable": /windows[-_. ]?(?:amd64|x64).*portable\.exe$/i,
 };
@@ -76,6 +78,7 @@ export function normalizeRelease(input) {
 
 export function selectReleaseAsset(release, kind) {
   const isLinux = LINUX_TARGETS.includes(kind);
+  const isMac = kind === "macos" || kind === "macos-intel";
   const exactName = isLinux
     ? linuxAssetName(release?.tagName, kind)
     : RELEASE_ASSET_NAMES[kind];
@@ -84,17 +87,16 @@ export function selectReleaseAsset(release, kind) {
     return null;
   }
 
-  const validAssets = release.assets.filter(
-    (asset) =>
-      asset &&
-      typeof asset.name === "string" &&
-      isTrustedReleaseUrl(asset.browser_download_url),
-  );
+  const validAssets = release.assets.filter((asset) => {
+    if (!asset || typeof asset.name !== "string" || !isTrustedReleaseUrl(asset.browser_download_url)) {
+      return false;
+    }
+    if (!isLinux && !isMac) return true;
+    const path = new URL(asset.browser_download_url).pathname.replace(/\+|%2b/gi, "%2B");
+    return path === `${TRUSTED_RELEASE_PATH_PREFIX}download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(asset.name)}`;
+  });
 
-  const exact = validAssets.find((asset) => asset.name === exactName && (
-    !isLinux || new URL(asset.browser_download_url).pathname.replace(/\+|%2b/gi, "%2B") ===
-      `${TRUSTED_RELEASE_PATH_PREFIX}download/${encodeURIComponent(release.tagName)}/${encodeURIComponent(exactName)}`
-  ));
+  const exact = validAssets.find((asset) => asset.name === exactName);
   if (exact || isLinux) return exact || null;
 
   return (

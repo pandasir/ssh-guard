@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_PATH="${1:-dist/mygo/darwin-arm64/SSH-Guard.app}"
+arch=$(uname -m)
+if [[ "$arch" == x86_64 ]]; then
+  arch=amd64
+fi
+APP_PATH="${1:-dist/mygo/darwin-$arch/SSH-Guard.app}"
 
 if [ ! -d "$APP_PATH" ]; then
   echo "未找到应用包: $APP_PATH"

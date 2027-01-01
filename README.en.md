@@ -64,6 +64,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
 | **macOS 13+ (Apple Silicon)** | `SSH-Guard-macOS-arm64.dmg` | Native desktop disk image |
+| **macOS 13+ (Intel)** | `SSH-Guard-macOS-amd64.dmg` | Native desktop disk image |
 | **Windows 10/11 (x64)** | `SSH-Guard-Windows-amd64-installer.exe` | Installer edition |
 | **Windows 10/11 Portable (x64)** | `SSH-Guard-Windows-amd64-portable.exe` | Single-file portable edition |
 | **Ubuntu 24.04 LTS (X11, amd64 / arm64)** | `ssh-guard_<version>_<arch>.deb` | APT installs the required dependencies |
@@ -80,7 +81,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.7.1_amd64.deb` using the downloaded filename.
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.7.2_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 
@@ -110,7 +111,9 @@ Common commands:
 | :--- | :--- |
 | `make test` | Run unit tests |
 | `make vet` | Run static checks |
-| `make build-desktop-mac-m4` | Build macOS ARM64 app and `.dmg` |
+| `make build-desktop-mac` | Build the macOS app and `.dmg` for the current Mac |
+| `make build-desktop-mac-intel` | Build for Intel Macs (amd64) |
+| `make build-desktop-mac-m4` | Build for Apple silicon (arm64) |
 | `make build-desktop-win-nsis` | Build Windows installer and portable exe (requires `makensis` for cross-compilation) |
 | `make build-desktop-linux` | Build Linux amd64 / arm64 DEB packages and archives |
 

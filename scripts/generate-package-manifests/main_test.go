@@ -10,6 +10,7 @@ import (
 
 const (
 	fixtureMacSHA      = "1111111111111111111111111111111111111111111111111111111111111111"
+	fixtureIntelSHA    = "3333333333333333333333333333333333333333333333333333333333333333"
 	fixturePortableSHA = "2222222222222222222222222222222222222222222222222222222222222222"
 	fixtureSetupSHA    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
@@ -26,6 +27,7 @@ func writeFixtureChecksums(t *testing.T, content string) string {
 func TestGenerateAllManifests(t *testing.T) {
 	checksums := writeFixtureChecksums(t, strings.Join([]string{
 		fixtureMacSHA + "  SSH-Guard-macOS-arm64.dmg",
+		fixtureIntelSHA + "  SSH-Guard-macOS-amd64.dmg",
 		fixturePortableSHA + " *SSH-Guard-Windows-amd64-portable.exe",
 		fixtureSetupSHA + "  SSH-Guard-Windows-amd64-installer.exe",
 	}, "\n")+"\n")
@@ -50,11 +52,11 @@ func TestGenerateAllManifests(t *testing.T) {
 	cask := string(caskRaw)
 	for _, want := range []string{
 		`cask "ssh-guard" do`,
-		`arch arm: "arm64"`,
+		`arch arm: "arm64", intel: "amd64"`,
 		`version "1.3.5"`,
-		`sha256 "` + fixtureMacSHA + `"`,
-		`url "https://github.com/pandasir/ssh-guard/releases/download/v#{version}/SSH-Guard-macOS-arm64.dmg"`,
-		`depends_on arch: :arm64`,
+		`sha256 arm:   "` + fixtureMacSHA + `",`,
+		`intel: "` + fixtureIntelSHA + `"`,
+		`url "https://github.com/pandasir/ssh-guard/releases/download/v#{version}/SSH-Guard-macOS-#{arch}.dmg"`,
 		`depends_on macos: :ventura`,
 		`app "SSH-Guard.app"`,
 		`"~/Library/Application Support/SSH-Guard"`,
@@ -63,6 +65,10 @@ func TestGenerateAllManifests(t *testing.T) {
 		if !strings.Contains(cask, want) {
 			t.Errorf("homebrew cask missing %q\n%s", want, cask)
 		}
+	}
+
+	if strings.Contains(cask, "depends_on arch:") {
+		t.Errorf("dual-architecture cask restricts CPU architecture\n%s", cask)
 	}
 
 	// Verify Scoop manifest JSON.
@@ -155,6 +161,36 @@ func TestGenerateAllManifests(t *testing.T) {
 	}
 }
 
+func TestHomebrewForAppleSiliconOnlyRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ssh-guard.rb")
+	err := run(options{
+		version:     "1.3.5",
+		checksums:   writeFixtureChecksums(t, fixtureMacSHA+"  SSH-Guard-macOS-arm64.dmg\n"),
+		repo:        defaultRepo,
+		homebrewOut: path,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cask := string(raw)
+	for _, want := range []string{
+		`sha256 "` + fixtureMacSHA + `"`,
+		`url "https://github.com/pandasir/ssh-guard/releases/download/v#{version}/SSH-Guard-macOS-arm64.dmg"`,
+		`depends_on arch: :arm64`,
+	} {
+		if !strings.Contains(cask, want) {
+			t.Errorf("legacy cask missing %q\n%s", want, cask)
+		}
+	}
+	if strings.Contains(cask, "intel:") {
+		t.Errorf("legacy cask advertises an Intel DMG\n%s", cask)
+	}
+}
+
 func TestMissingChecksumWritesNoPartialFiles(t *testing.T) {
 	checksums := writeFixtureChecksums(t, fixtureMacSHA+"  SSH-Guard-macOS-arm64.dmg\n")
 	outDir := t.TempDir()
@@ -179,7 +215,8 @@ func TestMissingChecksumWritesNoPartialFiles(t *testing.T) {
 }
 
 func TestMalformedChecksumRejected(t *testing.T) {
-	checksums := writeFixtureChecksums(t, "not-a-sha256  SSH-Guard-macOS-arm64.dmg\n")
+	checksums := writeFixtureChecksums(t, fixtureMacSHA+"  SSH-Guard-macOS-arm64.dmg\n"+
+		"not-a-sha256  SSH-Guard-macOS-amd64.dmg\n")
 	outDir := t.TempDir()
 
 	err := run(options{

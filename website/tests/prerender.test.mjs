@@ -97,6 +97,22 @@ test("keeps per-locale copy distinct", () => {
   assert.ok(en.includes("Dangerous commands"));
 });
 
+test("offers both Mac chips with a Releases fallback in each locale", () => {
+  for (const locale of LOCALES) {
+    const html = renderLocalePage(template, locale);
+    const links = [...html.matchAll(/<a\b[^>]*\bdata-download-link="([^"]+)"[^>]*>/g)];
+    for (const kind of ["macos", "macos-intel"]) {
+      assert.ok(html.includes('<option value="' + kind + '">'));
+      const dmg = links.find(([, id]) => id === kind)[0];
+      assert.match(dmg, /href="https:\/\/github.com\/pandasir\/ssh-guard\/releases\/latest"/);
+    }
+    const instructions = messagesFor(locale)["download.macCardCopy"];
+    assert.ok(html.includes(instructions));
+    assert.match(instructions, /arm64/);
+    assert.match(instructions, /amd64/);
+  }
+});
+
 test("keeps Linux archive fallbacks usable and optional Debian links hidden before lookup", () => {
   for (const locale of LOCALES) {
     const html = renderLocalePage(template, locale);

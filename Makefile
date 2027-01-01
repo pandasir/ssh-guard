@@ -1,7 +1,8 @@
 BUILD_DIR=bin
+MAC_ARCH ?= $(shell go env GOHOSTARCH)
 export GOPROXY ?= https://proxy.golang.org,https://goproxy.cn,direct
 
-.PHONY: tidy test vet dev-desktop build-desktop-mac-m4 build-desktop-linux build-desktop-win build-desktop-win-nsis fix-mac-sign clean
+.PHONY: tidy test vet dev-desktop build-desktop-mac build-desktop-mac-m4 build-desktop-mac-intel build-desktop-linux build-desktop-win build-desktop-win-nsis fix-mac-sign clean
 
 tidy:
 	go mod tidy
@@ -18,15 +19,16 @@ vet:
 dev-desktop:
 	go run ./scripts/with-mygo-patch tool mygo dev
 
-build-desktop-mac-m4:
-	go run ./scripts/with-mygo-patch tool mygo build -platform darwin/arm64
-	codesign --verify --deep --strict --verbose=2 dist/mygo/darwin-arm64/SSH-Guard.app
+build-desktop-mac-m4: MAC_ARCH = arm64
+build-desktop-mac-intel: MAC_ARCH = amd64
+build-desktop-mac build-desktop-mac-m4 build-desktop-mac-intel:
+	bash scripts/build-macos.sh "$(MAC_ARCH)" "$(BUILD_DIR)"
 
 build-desktop-linux:
 	CGO_ENABLED=0 go run ./scripts/with-mygo-patch tool mygo build -platform linux/amd64,linux/arm64
 
 fix-mac-sign:
-	./scripts/fix-mac-gatekeeper.sh dist/mygo/darwin-arm64/SSH-Guard.app
+	./scripts/fix-mac-gatekeeper.sh "dist/mygo/darwin-$(MAC_ARCH)/SSH-Guard.app"
 
 build-desktop-win: build-desktop-win-nsis
 

@@ -230,7 +230,7 @@ func TestCommandPaletteRestoresInitiatingControl(t *testing.T) {
 }
 
 func TestCommandPaletteAndMenuRespectBlockingDialogs(t *testing.T) {
-	for _, platform := range []string{"darwin/arm64", "windows/amd64", "linux/amd64"} {
+	for _, platform := range []string{"darwin/arm64", "darwin/amd64", "windows/amd64", "linux/amd64"} {
 		t.Run(platform, func(t *testing.T) {
 			app := newUnlockedTestApp(t)
 			app.platform = platform

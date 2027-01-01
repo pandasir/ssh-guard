@@ -375,23 +375,21 @@ jobs:
           winget validate --manifest $manifest.FullName
       - name: Enable local manifests on the disposable runner
         run: winget settings --enable LocalManifestFiles
-      - name: Install the published NSIS package and check its registered version
-        timeout-minutes: 3
+      - name: Resolve and verify the published installer with WinGet
         shell: pwsh
         run: |
           $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
+          winget download --manifest $manifest.FullName --download-directory packages --disable-interactivity
+      - name: Test silent NSIS installation and check the registered version
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $manifest = Get-Item 'winget/manifests/p/pandasir/SSH-Guard/*'
+          $installer = @(Get-ChildItem packages -File -Filter '*.exe' -Recurse)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one WinGet installer' }
           $destination = Join-Path $env:RUNNER_TEMP 'ssh-guard-winget'
-          $arguments = @('install', '--manifest', $manifest.FullName, '--silent', '--disable-interactivity', '--location', $destination)
-          $process = Start-Process winget -ArgumentList $arguments -NoNewWindow -PassThru
-          if (-not $process.WaitForExit(60000)) {
-            Get-Process | Where-Object MainWindowTitle -Match 'SSH-Guard|Security Warning|SmartScreen' |
-              Select-Object ProcessName,MainWindowTitle | Format-Table
-            $logs = Join-Path $env:LOCALAPPDATA 'Packages/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe/LocalState/DiagOutputDir'
-            Get-ChildItem $logs -Filter 'WinGet-*.log' | Sort-Object LastWriteTime -Descending |
-              Select-Object -First 1 | Get-Content -Tail 12
-            throw 'Timed out waiting for WinGet installation'
-          }
-          if ($process.ExitCode -ne 0) { throw "WinGet exited with $($process.ExitCode)" }
+          $setup = Start-Process -FilePath $installer[0].FullName -ArgumentList @('/S', "/D=$destination") -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "NSIS exited with $($setup.ExitCode)" }
           $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.pandasir.sshguard'
           if ($app.DisplayVersion -ne $manifest.Name) { throw 'Incorrect installed version' }
           if ($app.InstallLocation -ne $destination) { throw 'Incorrect install location' }

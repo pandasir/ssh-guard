@@ -624,8 +624,12 @@ html:has(.lightbox[open]) {
   padding-top: clamp(110px, 10.5vw, 165px);
 }
 
-.features, .faq {
+.ai, .faq {
   background: var(--tint);
+}
+
+.features {
+  border-bottom: 1px solid var(--line);
 }
 
 .showcase {
@@ -636,16 +640,26 @@ html:has(.lightbox[open]) {
   min-height: 380px;
 }
 
-.showcase > :is(h2, details) {
+.showcase > :is(h2, p, details) {
   width: 38%;
 }
 
-.features .showcase {
+.ai .showcase {
   align-items: flex-end;
 }
 
 .showcase h2 {
   margin-bottom: 30px;
+}
+
+.ai .showcase h2 {
+  margin-bottom: 14px;
+}
+
+.showcase > p {
+  color: var(--body);
+  margin-bottom: 16px;
+  text-wrap: pretty;
 }
 
 .showcase details, .faq-list details {
@@ -694,7 +708,7 @@ html:has(.lightbox[open]) {
   align-items: center;
 }
 
-.features .showcase-media {
+.ai .showcase-media {
   left: 0;
   width: 56%;
 }
@@ -709,9 +723,18 @@ html:has(.lightbox[open]) {
 
 .showcase-media a img {
   width: 100%;
+  height: auto;
   max-height: 490px;
   object-fit: contain;
   border-radius: inherit;
+}
+
+.showcase-media .dialog-preview {
+  overflow: hidden;
+}
+
+.dialog-preview img {
+  transform: scale(1.32);
 }
 
 .showcase-media a > svg {
@@ -1155,7 +1178,7 @@ html:has(.lightbox[open]) {
     width: 83vw;
   }
 
-  .showcase > :is(h2, details) {
+  .showcase > :is(h2, p, details) {
     width: 41%;
   }
 
@@ -1407,7 +1430,7 @@ html:has(.lightbox[open]) {
     min-height: auto;
   }
 
-  .showcase > :is(h2, details), .showcase-media, .features .showcase-media {
+  .showcase > :is(h2, p, details), .showcase-media, .ai .showcase-media {
     width: 100%;
   }
 
@@ -1612,7 +1635,7 @@ html:not(.js) .site-header {
   position: relative;
 }
 
-html:not(.js) .showcase > :is(h2, details) {
+html:not(.js) .showcase > :is(h2, p, details) {
   width: 100%;
 }
 

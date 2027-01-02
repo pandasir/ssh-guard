@@ -98,6 +98,22 @@ test("keeps per-locale copy distinct", () => {
   assert.ok(en.includes("Dangerous commands"));
 });
 
+test("the AI guide, approval requirements and privacy notes are available before hydration", () => {
+  for (const locale of LOCALES) {
+    const page = renderLocalePage(template, locale);
+    const catalog = messagesFor(locale);
+    const guide = page.match(/<section[^>]*id="ai"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(guide && page.includes('href="#ai"'), locale);
+    assert.ok(guide.includes(catalog["ai.setup"]), locale);
+    for (const topic of ["fleet", "chat", "review", "summary"]) {
+      assert.ok(guide.includes(catalog[`ai.${topic}Body`]), `${locale}: ${topic}`);
+      assert.ok(guide.includes(`/ai-${topic}.webp`), `${locale}: ${topic} preview`);
+    }
+    assert.ok(page.includes(catalog["faq.aiAnswer"]), locale);
+    assert.ok(page.includes(catalog["faq.upgradeAnswer"]), locale);
+  }
+});
+
 test("offers both Mac chips with a Releases fallback in each locale", () => {
   for (const locale of LOCALES) {
     const html = renderLocalePage(template, locale);

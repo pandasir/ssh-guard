@@ -13,7 +13,7 @@ func TestSessionTabSwitchFromInventory(t *testing.T) {
 	if err := terminal.Load(); err != nil {
 		t.Fatal(err)
 	}
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.platform = "darwin/arm64"
 	app.hosts = []store.Host{
 		{ID: 1, Name: "api", Username: "ops", Address: "192.0.2.1"},
@@ -44,7 +44,7 @@ func TestSessionTabSwitchFromInventory(t *testing.T) {
 }
 
 func TestSessionTabsSidebarPreference(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	view := ui.NewTester(app.View, 960, 640)
 	if !view.HasText("搜索主机") {
 		t.Fatal("inventory missing before the first session")
@@ -66,7 +66,7 @@ func TestSessionTabsSidebarPreference(t *testing.T) {
 }
 
 func TestSessionTabsSplitGroupsAndOverflow(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	host := store.Host{ID: 1, Name: "prod-api-01"}
 	addSplit := func(id int) *SessionTab {
 		left := &SessionTab{id: id, host: host}

@@ -84,8 +84,7 @@ func TestMultilinePastePreview(t *testing.T) {
 }
 
 func TestPaneZoom(t *testing.T) {
-	app := newUnlockedTestApp(t)
-	defer app.Shutdown()
+	app := newWorkspaceTestApp(t)
 
 	tc1 := newTabConn(nil)
 	defer tc1.Close()
@@ -130,8 +129,7 @@ func TestPaneZoom(t *testing.T) {
 		t.Fatalf("expected sibling pane preserved while zoomed")
 	}
 
-	tester := ui.NewTester(app.View, 1180, 760)
-	tester.Frame()
+	ui.NewTester(app.View, 1180, 760)
 
 	// Toggle off restores split layout.
 	app.toggleWorkspacePaneZoom()
@@ -158,8 +156,7 @@ func TestHostEnvSafeguard(t *testing.T) {
 		t.Fatalf("expected non-env tags classified as envNone")
 	}
 
-	app := newUnlockedTestApp(t)
-	defer app.Shutdown()
+	app := newWorkspaceTestApp(t)
 	app.hostTags = []store.HostLabel{
 		{ID: 10, Name: "staging"},
 		{ID: 20, Name: "prod"},
@@ -192,8 +189,7 @@ func TestHostEnvSafeguard(t *testing.T) {
 	}
 
 	app.addWorkspaceTab(prodTab)
-	tester := ui.NewTester(app.View, 1180, 760)
-	tester.Frame()
+	ui.NewTester(app.View, 1180, 760)
 }
 
 func TestTerminalOpenLinkURL(t *testing.T) {
@@ -312,8 +308,7 @@ func TestTerminalOpenLinkSFTP(t *testing.T) {
 }
 
 func TestBackgroundCommandNotify(t *testing.T) {
-	app := newUnlockedTestApp(t)
-	defer app.Shutdown()
+	app := newWorkspaceTestApp(t)
 
 	tc1 := newTabConn(nil)
 	defer tc1.Close()
@@ -370,8 +365,7 @@ func TestBackgroundCommandNotify(t *testing.T) {
 		t.Fatalf("expected active tab not to set notifyState, got %q", tab2.notifyState)
 	}
 
-	tester := ui.NewTester(app.View, 1180, 760)
-	tester.Frame()
+	ui.NewTester(app.View, 1180, 760)
 
 	// Switching focus to tab1 clears its indicator dot.
 	app.focusTerminalPane(tab1)

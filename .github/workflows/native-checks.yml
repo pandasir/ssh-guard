@@ -1,0 +1,75 @@
+name: Native checks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 18 * * *'
+  # Populate the default branch caches for new dependencies and toolchains.
+  # Normal changes to main already run the complete Linux race suite.
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - patches/mygo-*.patch
+      - scripts/with-mygo-patch/**
+      - .github/actions/setup-mygo/**
+      - .github/workflows/native-checks.yml
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/mygo/darwin-${{ matrix.arch }}/SSH-Guard.app/Contents/Resources/libghostty-vt.dylib
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mygo
+      - name: Build the native app for testing
+        # The initial build must resolve the library before we point tests at it.
+        run: env -u MYGO_GHOSTTY_VT SKIP_DMG=1 bash scripts/build-macos.sh "${{ matrix.arch }}"
+      - name: Check the bundled terminal and UI
+        run: |
+          CGO_ENABLED=0 go test -count=1 github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
+          go tool mygo vet .
+      - name: Warm native tests and check platform concurrency
+        if: github.event_name == 'push'
+        run: |
+          CGO_ENABLED=0 go test -count=1 -timeout=25m ./...
+          CGO_ENABLED=1 bash scripts/ci/test-race.sh macos
+      - name: Full macOS race suite
+        if: github.event_name != 'push'
+        run: CGO_ENABLED=1 go test -race -count=1 -v -timeout=35m ./...
+
+  warm-native:
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mygo
+      - name: Compile native tests and MyGo
+        shell: bash
+        run: |
+          go test -run '^$' ./...
+          go tool mygo vet .

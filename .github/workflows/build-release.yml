@@ -19,8 +19,35 @@ permissions:
   contents: read
 
 jobs:
+  main-race:
+    name: Check for validated main commit
+    if: github.event_name == 'push'
+    # Any unavailable proof falls back to the tag's own full race check.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.main.outputs.verified }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-main-race.sh
+
+  race:
+    needs: main-race
+    if: >-
+      !cancelled() && !inputs.packages_only && !inputs.macos_only &&
+      needs.main-race.outputs.verified != 'true'
+    uses: ./.github/workflows/race.yml
+
   build-desktop-mac:
-    name: Build and test macOS ${{ matrix.arch }} (.dmg)
+    name: macOS ${{ matrix.arch }}
     if: "!inputs.packages_only"
     strategy:
       fail-fast: false
@@ -30,191 +57,61 @@ jobs:
             runner: macos-latest
           - arch: amd64
             runner: macos-26-intel
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-      - name: Build and verify macOS DMG and update archive
-        env:
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: bash scripts/build-macos-release.sh "${{ matrix.arch }}"
-      - name: Run tests with bundled terminal library and MyGo UI vet
-        env:
-          MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/mygo/darwin-${{ matrix.arch }}/SSH-Guard.app/Contents/Resources/libghostty-vt.dylib
-        run: |
-          go run ./scripts/with-mygo-patch test github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
-          go run ./scripts/with-mygo-patch test -v -race -timeout=25m ./...
-          go run ./scripts/with-mygo-patch tool mygo vet .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ssh-guard-desktop-macos-${{ matrix.arch }}
-          path: release-mac/${{ matrix.arch }}/*
-          if-no-files-found: error
+    uses: ./.github/workflows/build-platform.yml
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
   build-desktop-windows:
-    name: Build Windows Native Desktop (NSIS Installer + Offline Portable EXE)
-    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
-    runs-on: windows-latest
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-      - name: Run Tests & MyGo UI Vet
-        shell: pwsh
-        run: |
-          go run ./scripts/with-mygo-patch test -v ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./scripts/with-mygo-patch tool mygo vet .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Ensure NSIS in PATH
-        shell: pwsh
-        run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            $NsisDir = "C:\Program Files (x86)\NSIS"
-            if (Test-Path (Join-Path $NsisDir "makensis.exe")) {
-              Add-Content -Path $env:GITHUB_PATH -Value $NsisDir
-            }
-          }
-      - name: Build Windows NSIS Installer & Offline Single-File Portable EXE
-        shell: pwsh
-        env:
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: |
-          $env:GOFLAGS = "-tags=mygo_nowebview"
-          go run ./scripts/with-mygo-patch tool mygo build -platform windows/amd64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $setupExe = Get-ChildItem -Path "dist\mygo\windows-amd64" -Filter "ssh-guard-setup-*-amd64.exe" | Select-Object -First 1
-          if (-not $setupExe) {
-            throw "Missing Windows NSIS installer under dist\mygo\windows-amd64"
-          }
-          $dllSrc = "dist\mygo\windows-amd64\ghostty-vt.dll"
-          if (-not (Test-Path $dllSrc)) {
-            throw "Missing bundled ghostty-vt.dll under dist\mygo\windows-amd64"
-          }
-
-          New-Item -ItemType Directory -Force -Path release-win | Out-Null
-          Copy-Item -Force $setupExe.FullName "release-win\SSH-Guard-Windows-amd64-installer.exe"
-
-          Get-ChildItem -Path "dist\mygo\windows-amd64\*" -Include "ssh-guard-*-windows-amd64.tar.gz","update-windows-amd64.json" -File |
-            ForEach-Object { Copy-Item -Force $_.FullName "release-win\" }
-
-          if (($env:GITHUB_REF -like "refs/tags/v*") -and (-not (Test-Path "release-win\update-windows-amd64.json"))) {
-            throw "Missing release-win\update-windows-amd64.json on tag release (ensure MYGO_UPDATER_PRIVATE_KEY secret is set)"
-          }
-
-          $embedDir = "internal\desktopui\nativeembed"
-          $embedDll = Join-Path $embedDir "ghostty-vt.dll"
-          New-Item -ItemType Directory -Force -Path $embedDir | Out-Null
-          try {
-            Copy-Item -Force $dllSrc $embedDll
-            # Clear signing key so portable build does not generate or overwrite Windows NSIS update manifests.
-            Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
-            $env:GOFLAGS = "-tags=mygo_nowebview,portable"
-            go run ./scripts/with-mygo-patch tool mygo build -platform windows/amd64 -skip-installer -o dist/mygo-portable
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Copy-Item -Force "dist\mygo-portable\windows-amd64\SSH-Guard.exe" "release-win\SSH-Guard-Windows-amd64-portable.exe"
-          } finally {
-            Remove-Item -Force -ErrorAction SilentlyContinue $embedDll
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist\mygo-portable"
-          }
-      - name: Smoke test installed and standalone portable applications
-        shell: pwsh
-        run: |
-          ./scripts/verify-windows-package.ps1 -Installer "release-win/SSH-Guard-Windows-amd64-installer.exe" -Portable "release-win/SSH-Guard-Windows-amd64-portable.exe"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ssh-guard-desktop-windows-amd64
-          path: release-win/*
+    name: Windows amd64
+    if: "!inputs.macos_only && !inputs.packages_only"
+    uses: ./.github/workflows/build-platform.yml
+    with:
+      runner: windows-latest
+      arch: amd64
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
   build-desktop-linux:
-    name: Build and smoke test Linux ${{ matrix.arch }} (Ubuntu 24.04 X11)
-    if: github.event_name != 'workflow_dispatch' || (!inputs.macos_only && !inputs.packages_only)
+    name: Linux ${{ matrix.arch }}
+    if: "!inputs.macos_only && !inputs.packages_only"
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    env:
-      ARCH: ${{ matrix.arch }}
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-      - name: Install X11 runtime and smoke test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk desktop-file-utils xvfb xauth binutils dbus-daemon at-spi2-core python3-pyatspi
-      - name: Run tests and MyGo UI vet
-        run: |
-          go run ./scripts/with-mygo-patch test -v ./...
-          go run ./scripts/with-mygo-patch tool mygo vet .
-      - name: Build Linux archive and DEB
-        env:
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: |
-          test "$(jq -r '.linux.webview' mygo.json)" = false
-          go run ./scripts/with-mygo-patch tool mygo build -platform "linux/$ARCH"
-      - name: Verify Linux archive and collect packages
-        run: |
-          target="linux-$ARCH"
-          stage="dist/mygo/$target"
-          version="$(jq -r .version mygo.json)"
-          archive="$stage/ssh-guard-$version-$target.tar.gz"
-          bash scripts/verify-linux-package.sh "$archive" "$ARCH"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            test -s "$stage/update-$target.json"
-          fi
-          shopt -s nullglob
-          debs=("$stage"/ssh-guard_*_"$ARCH".deb)
-          test "${#debs[@]}" -eq 1
-          mkdir release-linux
-          cp "$archive" "${debs[0]}" release-linux/
-          for file in "$stage"/update-*.json; do
-            cp "$file" release-linux/
-          done
-      - name: Install Linux DEB with APT
-        id: install_deb
-        run: sudo apt-get install -y --no-install-recommends ./release-linux/*.deb
-      - name: Verify installed desktop entry and open the local terminal
-        run: bash scripts/verify-linux-package.sh ./release-linux/*.deb "$ARCH"
-      - name: Uninstall Linux DEB and verify removal
-        if: always() && steps.install_deb.outcome == 'success'
-        run: |
-          sudo apt-get purge -y ssh-guard
-          test ! -e /opt/ssh-guard/ssh-guard
-          test ! -L /usr/bin/ssh-guard
-          test ! -e /usr/share/applications/ssh-guard.desktop
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ssh-guard-desktop-linux-${{ matrix.arch }}
-          path: release-linux/*
-          if-no-files-found: error
+    uses: ./.github/workflows/build-platform.yml
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
   verify-manual-artifacts:
     name: Verify signed manifests and checksums without publishing
-    needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: github.event_name == 'workflow_dispatch' && !inputs.macos_only && !inputs.packages_only
+    needs: [race, build-desktop-mac, build-desktop-windows, build-desktop-linux]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.macos_only && !inputs.packages_only &&
+      needs.race.result == 'success' && needs.build-desktop-mac.result == 'success' &&
+      needs.build-desktop-windows.result == 'success' && needs.build-desktop-linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.27"
-      - uses: actions/download-artifact@v4
+          cache: false
+      - uses: actions/download-artifact@v8
         with:
+          pattern: ssh-guard-desktop-${{ github.sha }}-*
           path: release-assets
           merge-multiple: true
+          digest-mismatch: error
       - name: Verify all signatures and checksums
         run: |
           version="$(jq -r .version mygo.json)"
@@ -222,28 +119,38 @@ jobs:
           cd release-assets
           sha256sum -- * > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ssh-guard-manual-validation-checksums
           path: release-assets/SHA256SUMS.txt
+          overwrite: true
 
   release:
     name: Publish GitHub Release
-    needs: [build-desktop-mac, build-desktop-windows, build-desktop-linux]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [main-race, race, build-desktop-mac, build-desktop-windows, build-desktop-linux]
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-desktop-mac.result == 'success' && needs.build-desktop-windows.result == 'success' &&
+      needs.build-desktop-linux.result == 'success' &&
+      (needs.race.result == 'success' || (needs.race.result == 'skipped' &&
+       needs.main-race.result == 'success' && needs.main-race.outputs.verified == 'true'))
+    concurrency: publish-${{ github.ref }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.27"
+          cache: false
       - name: Download All Build Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
+          pattern: ssh-guard-desktop-${{ github.sha }}-*
           path: release-assets
           merge-multiple: true
+          digest-mismatch: error
       - name: Verify release files and generate SHA256 checksums
         env:
           TAG: ${{ github.ref_name }}
@@ -259,6 +166,9 @@ jobs:
         run: |
           set -euo pipefail
           export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
           (cd release-assets && printf '%s\n' *) | sort > expected-assets.txt
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > current-assets.txt
@@ -268,7 +178,7 @@ jobs:
             fi
             gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" release-assets/* --verify-tag \
               --repo "$GITHUB_REPOSITORY" \
               --title "SSH-Guard ${TAG}" \
               --generate-notes
@@ -285,12 +195,13 @@ jobs:
       !cancelled() && (inputs.packages_only || needs.release.result == 'success' || needs.verify-manual-artifacts.result == 'success')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.27"
+          cache: false
       - name: Verify published installers and generate all manifests
         id: generate
         env:
@@ -314,7 +225,7 @@ jobs:
             -checksums published/actual.txt -repo "$GITHUB_REPOSITORY" -out-dir generated-manifests
           awk '$2 == "SSH-Guard-Windows-amd64-installer.exe" { print "installer_sha256=" $1 }' published/actual.txt >> "$GITHUB_OUTPUT"
           echo "Generated Homebrew, Scoop and WinGet manifests for $tag." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ssh-guard-package-manifests
           path: generated-manifests/
@@ -340,7 +251,7 @@ jobs:
             manifest: bucket/ssh-guard.json
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ssh-guard-package-manifests
       - name: Sync latest release or link to the scheduled job
@@ -379,7 +290,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ssh-guard-package-manifests
       - name: Validate the generated WinGet manifest

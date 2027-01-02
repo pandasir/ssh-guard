@@ -9,7 +9,7 @@ import (
 )
 
 func TestWorkspaceRailHostNavigation(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.hosts = []store.Host{{ID: 1, Name: "api"}, {ID: 2, Name: "db"}}
 	pane := &SessionTab{id: 1, host: app.hosts[0]}
 	app.addWorkspaceTab(pane)
@@ -20,7 +20,6 @@ func TestWorkspaceRailHostNavigation(t *testing.T) {
 			pane.remoteFiles = &remoteFilePanel{}
 		}
 		view.SetSize(width, 640)
-		view.Frame()
 		button, ok := view.Find("显示侧边栏")
 		if !ok || button.X < 0 || button.X+button.W > workspaceRailWidth {
 			t.Fatalf("missing host button on the rail at %d: %v", width, button)

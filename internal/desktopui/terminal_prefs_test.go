@@ -122,7 +122,7 @@ func TestTerminalThemePresets(t *testing.T) {
 }
 
 func TestTerminalAppearancePreferences(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	if err := terminal.Load(); err != nil {
 		t.Fatal(err)
 	}

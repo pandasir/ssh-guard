@@ -48,7 +48,6 @@ func TestAISettingsDialogAndPreferences(t *testing.T) {
 	}
 	app.executePaletteItem(items[0])
 	view := ui.NewTester(app.View, 960, 640)
-	view.Frame()
 	d := app.aiSettings
 	if d == nil || app.aiEnabled || app.commandPalette != nil || !view.HasText("AI 设置") {
 		t.Fatal("settings did not open in the disabled state")
@@ -135,7 +134,6 @@ func TestAISettingsModelPicker(t *testing.T) {
 	defer server.Close()
 	app.openAISettings()
 	view := ui.NewTester(app.View, 960, 640)
-	view.Frame()
 	d := app.aiSettings
 	fetch := func(label string) {
 		t.Helper()

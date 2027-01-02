@@ -386,6 +386,20 @@ func TestFleetStopDuringDisconnectAudit(t *testing.T) {
 	// A synchronous polling regression must fail the test without hanging it.
 	watchdog := time.AfterFunc(4*time.Second, release)
 	defer watchdog.Stop()
+	// Cancel the source poll while it is still queued for the only connection.
+	// Releasing it first can interrupt a SQLite read during app shutdown.
+	defer func() {
+		checking := d.checking
+		a.closeFleet()
+		if checking == nil {
+			return
+		}
+		select {
+		case <-checking:
+		case <-time.After(time.Second):
+			t.Error("fleet source poll did not stop before releasing the store")
+		}
+	}()
 	d.nextCheck = time.Time{}
 	a.pollFleet(d)
 	a.stopFleet(d)

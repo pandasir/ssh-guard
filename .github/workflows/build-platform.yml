@@ -1,0 +1,70 @@
+name: Build one desktop platform
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  ARCH: ${{ inputs.arch }}
+  CGO_ENABLED: "0"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      retry: ${{ steps.decision.outputs.retry }}
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - id: package
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/build-desktop
+        with:
+          signing-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      - name: Require a verified artifact or request one fresh runner
+        id: decision
+        if: "!cancelled() && (steps.package.outcome != 'success' || !steps.package.outputs.artifact-id)"
+        shell: bash
+        env:
+          RETRYABLE: ${{ steps.checkout.outcome == 'failure' || steps.package.outputs.retryable == 'true' }}
+        run: |
+          if [[ "$RETRYABLE" != true ]]; then
+            echo '::error::Platform verification failed. See the failed step above.'
+            exit 1
+          fi
+          echo '::warning::Transient platform failure. Retrying on a fresh runner.'
+          echo 'retry=true' >> "$GITHUB_OUTPUT"
+
+  retry:
+    needs: build
+    if: needs.build.outputs.retry == 'true'
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: package
+        uses: ./.github/actions/build-desktop
+        with:
+          signing-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      - name: Require a verified artifact
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.package.outputs.artifact-id }}
+        run: test -n "$ARTIFACT_ID"

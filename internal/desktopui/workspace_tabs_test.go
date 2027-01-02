@@ -19,7 +19,7 @@ import (
 )
 
 func TestWorkspaceTabOwnsIndependentPaneLifecycles(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	first := &SessionTab{id: 1, conn: newTabConn(nil), dialAttempt: 1}
 	second := &SessionTab{id: 2, conn: newTabConn(nil), dialAttempt: 3}
 	unrelated := &SessionTab{id: 3}
@@ -511,7 +511,7 @@ func TestNonBlockingCloseAndReconnectWithFocusRestore(t *testing.T) {
 }
 
 func TestWorkspaceTabShortcutsAndClosePaneVsTab(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.platform = "darwin/arm64"
 	if err := terminal.Load(); err != nil {
 		t.Fatal(err)
@@ -538,7 +538,6 @@ func TestWorkspaceTabShortcutsAndClosePaneVsTab(t *testing.T) {
 	app.activatePane(pane2)
 
 	tester := ui.NewTester(app.View, 1280, 820)
-	tester.Frame()
 
 	// Cmd+2 switches to second workspace tab (tab2).
 	tester.Key(ui.Super, ui.Key2)
@@ -584,7 +583,7 @@ func TestWorkspaceTabShortcutsAndClosePaneVsTab(t *testing.T) {
 }
 
 func TestClosePanePreservesSurvivingTabZeroState(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 
 	followCtx, followCancel := context.WithCancel(context.Background())
 	defer followCancel()
@@ -618,8 +617,7 @@ func TestClosePanePreservesSurvivingTabZeroState(t *testing.T) {
 }
 
 func TestSplitInactivePaneDimming(t *testing.T) {
-	app := newUnlockedTestApp(t)
-	defer app.Shutdown()
+	app := newWorkspaceTestApp(t)
 
 	p1 := &SessionTab{id: 1, kind: tabKindSSH, status: "connected", host: store.Host{ID: 1, Name: "pane-1"}}
 	p2 := &SessionTab{id: 2, kind: tabKindSSH, status: "connected", host: store.Host{ID: 2, Name: "pane-2"}}

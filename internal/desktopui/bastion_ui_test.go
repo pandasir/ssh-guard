@@ -12,14 +12,7 @@ import (
 
 func newUnlockedTestApp(t *testing.T) *App {
 	t.Helper()
-	app, err := NewApp(Options{
-		DataDir:    t.TempDir(),
-		SkipLoadVT: true,
-	})
-	if err != nil {
-		t.Fatalf("NewApp: %v", err)
-	}
-	t.Cleanup(func() { app.Shutdown() })
+	app := newWorkspaceTestApp(t)
 	meta, err := app.vault.Setup("test-master-password")
 	if err != nil {
 		t.Fatalf("vault.Setup: %v", err)
@@ -27,9 +20,9 @@ func newUnlockedTestApp(t *testing.T) *App {
 	if err := app.store.SaveVaultMeta(meta); err != nil {
 		t.Fatalf("SaveVaultMeta: %v", err)
 	}
-	app.initialized = true
-	app.unlocked = true
-	_ = app.loadHosts()
+	if err := app.loadHosts(); err != nil {
+		t.Fatal(err)
+	}
 	return app
 }
 

@@ -1,0 +1,33 @@
+name: Go race checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    name: Race (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [desktop-ai, desktop-other, packages]
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mygo
+        with:
+          # Both UI shards compile the same test binary. Only one needs to save it.
+          profile: ${{ matrix.shard == 'packages' && 'race-packages' || 'race-ui' }}
+          save-cache: ${{ matrix.shard != 'desktop-other' }}
+      - name: Run race shard
+        run: bash scripts/ci/test-race.sh "${{ matrix.shard }}"

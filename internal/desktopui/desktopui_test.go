@@ -31,6 +31,45 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// Snapshot the schema only, before a vault, credentials or audit records exist.
+// Closing the only connection checkpoints SQLite's WAL before we read the file.
+var emptyWorkspaceDB struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
+// newWorkspaceTestApp mounts the workspace for layout and navigation tests.
+// Use newUnlockedTestApp for anything that needs a working vault.
+func newWorkspaceTestApp(t *testing.T) *App {
+	t.Helper()
+	const filename = "ssh_guard.db"
+	emptyWorkspaceDB.once.Do(func() {
+		path := filepath.Join(t.TempDir(), filename)
+		db, err := store.Open(path)
+		if err != nil {
+			emptyWorkspaceDB.err = err
+			return
+		}
+		if err := db.Close(); err != nil {
+			emptyWorkspaceDB.err = err
+			return
+		}
+		emptyWorkspaceDB.data, emptyWorkspaceDB.err = os.ReadFile(path)
+	})
+	if emptyWorkspaceDB.err != nil {
+		t.Fatal(emptyWorkspaceDB.err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, filename), emptyWorkspaceDB.data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := newUnlockedTestAppAtDir(t, dir)
+	t.Cleanup(app.Shutdown)
+	app.initialized = true
+	return app
+}
+
 // --- In-process buffered SSH test server (zero TCP sockets) ---
 
 type testPipeAddr string
@@ -1885,7 +1924,7 @@ func TestUIPrefsPersistenceAndFallback(t *testing.T) {
 }
 
 func TestCloseAllTabsRequiresConfirmation(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.tabs = []*SessionTab{
 		{id: 1, kind: tabKindSSH, status: "connected"},
 		{id: 2, kind: tabKindLocal, status: "connected"},
@@ -1900,7 +1939,6 @@ func TestCloseAllTabsRequiresConfirmation(t *testing.T) {
 		t.Fatalf("expected confirmation prompt before closing tabs: ask=%v tabs=%d", app.closeAllAsk, len(app.tabs))
 	}
 	tester := ui.NewTester(app.View, 1000, 700)
-	tester.Frame()
 	if !tester.HasText("关闭所有会话？") {
 		t.Fatalf("expected confirmation dialog text, got %v", tester.Texts())
 	}

@@ -42,7 +42,6 @@ func TestCommandPaletteSearchExecuteAndGuards(t *testing.T) {
 		t.Fatal("expected command palette open")
 	}
 	tester := ui.NewTester(app.View, 1280, 820)
-	tester.Frame()
 	if !tester.HasText("prod-api-01") {
 		t.Fatalf("expected host in palette, got %v", tester.Texts())
 	}
@@ -97,7 +96,7 @@ func TestCommandPaletteSearchExecuteAndGuards(t *testing.T) {
 }
 
 func TestCommandPaletteSelectionAndStaleTarget(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.platform = "darwin/arm64"
 	host := store.Host{ID: 5, Name: "prod-api-01", Username: "ops", Address: "10.0.0.9", Port: 22}
 	app.hosts = []store.Host{host}
@@ -232,7 +231,7 @@ func TestCommandPaletteRestoresInitiatingControl(t *testing.T) {
 func TestCommandPaletteAndMenuRespectBlockingDialogs(t *testing.T) {
 	for _, platform := range []string{"darwin/arm64", "darwin/amd64", "windows/amd64", "linux/amd64"} {
 		t.Run(platform, func(t *testing.T) {
-			app := newUnlockedTestApp(t)
+			app := newWorkspaceTestApp(t)
 			app.platform = platform
 			app.appMenu = app.buildAppMenu(platform)
 			pane := &SessionTab{id: 1, status: "connected"}

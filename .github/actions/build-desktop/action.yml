@@ -1,0 +1,178 @@
+name: Build and verify one desktop target
+description: Test the checked-out commit, package one native target and upload only verified files.
+inputs:
+  signing-key:
+    description: MyGo update signing key for the packaging step only
+    required: true
+outputs:
+  artifact-id:
+    description: GitHub artifact ID after all platform checks passed
+    value: ${{ steps.upload.outputs.artifact-id }}
+  retryable:
+    description: Only infrastructure and temporary test-environment failures qualify for a retry.
+    value: >-
+      ${{ steps.setup.outcome == 'failure' || steps.dependencies.outcome == 'failure' ||
+          steps.tests.outputs.transient == 'true' || steps.upload.outcome == 'failure' }}
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-mygo
+      id: setup
+    - name: Check runner architecture
+      shell: bash
+      run: test "$(go env GOHOSTARCH)" = "$ARCH"
+    - name: Install X11 runtime and smoke test tools
+      id: dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libgtk-3-0t64 fonts-noto-cjk desktop-file-utils xvfb xauth binutils dbus-daemon at-spi2-core python3-pyatspi
+    - name: Build and verify macOS DMG and update archive
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.signing-key }}
+      run: |
+        bash scripts/build-macos-release.sh "$ARCH"
+        echo "MYGO_GHOSTTY_VT=$GITHUB_WORKSPACE/dist/mygo/darwin-$ARCH/SSH-Guard.app/Contents/Resources/libghostty-vt.dylib" >> "$GITHUB_ENV"
+    - name: Test the patched terminal against the bundled library
+      if: runner.os == 'macOS'
+      shell: bash
+      run: go test -count=1 github.com/egoist/mygo/plugins/terminal -run '^TestSSHGuardSearch'
+    - name: Run all native tests
+      id: tests
+      shell: bash
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/native-tests.log"
+        if ! go test -v -count=1 -timeout=25m ./... 2>&1 | tee "$log"; then
+          # Do not hide an unrelated failing test behind a cleanup retry.
+          if [[ "$RUNNER_OS" == Windows && $(grep -c '^--- FAIL:' "$log") == 1 ]] &&
+              grep -q 'TempDir RemoveAll cleanup:.*being used by another process' "$log"; then
+            echo 'transient=true' >> "$GITHUB_OUTPUT"
+          fi
+          exit 1
+        fi
+    - name: Check macOS-specific races
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+      run: bash scripts/ci/test-race.sh macos
+    - name: Check MyGo UI
+      shell: bash
+      run: go tool mygo vet .
+    - name: Ensure NSIS in PATH
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+          $NsisDir = "C:\Program Files (x86)\NSIS"
+          if (Test-Path (Join-Path $NsisDir "makensis.exe")) {
+            Add-Content -Path $env:GITHUB_PATH -Value $NsisDir
+          }
+        }
+    - name: Build Windows NSIS Installer & Offline Single-File Portable EXE
+      if: runner.os == 'Windows'
+      env:
+        MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.signing-key }}
+      shell: pwsh
+      run: |
+        $env:GOFLAGS = "-tags=mygo_nowebview"
+        go tool mygo build -platform windows/amd64
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        $setupExe = Get-ChildItem -Path "dist\mygo\windows-amd64" -Filter "ssh-guard-setup-*-amd64.exe" | Select-Object -First 1
+        if (-not $setupExe) {
+          throw "Missing Windows NSIS installer under dist\mygo\windows-amd64"
+        }
+        $dllSrc = "dist\mygo\windows-amd64\ghostty-vt.dll"
+        if (-not (Test-Path $dllSrc)) {
+          throw "Missing bundled ghostty-vt.dll under dist\mygo\windows-amd64"
+        }
+
+        New-Item -ItemType Directory -Force -Path release-win | Out-Null
+        Copy-Item -Force $setupExe.FullName "release-win\SSH-Guard-Windows-amd64-installer.exe"
+
+        Get-ChildItem -Path "dist\mygo\windows-amd64\*" -Include "ssh-guard-*-windows-amd64.tar.gz","update-windows-amd64.json" -File |
+          ForEach-Object { Copy-Item -Force $_.FullName "release-win\" }
+
+        if (($env:GITHUB_REF -like "refs/tags/v*") -and (-not (Test-Path "release-win\update-windows-amd64.json"))) {
+          throw "Missing release-win\update-windows-amd64.json on tag release (ensure MYGO_UPDATER_PRIVATE_KEY secret is set)"
+        }
+
+        $embedDir = "internal\desktopui\nativeembed"
+        $embedDll = Join-Path $embedDir "ghostty-vt.dll"
+        New-Item -ItemType Directory -Force -Path $embedDir | Out-Null
+        try {
+          Copy-Item -Force $dllSrc $embedDll
+          # Clear signing key so portable build does not generate or overwrite Windows NSIS update manifests.
+          Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
+          $env:GOFLAGS = "-tags=mygo_nowebview,portable"
+          go tool mygo build -platform windows/amd64 -skip-installer -o dist/mygo-portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Force "dist\mygo-portable\windows-amd64\SSH-Guard.exe" "release-win\SSH-Guard-Windows-amd64-portable.exe"
+        } finally {
+          Remove-Item -Force -ErrorAction SilentlyContinue $embedDll
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "dist\mygo-portable"
+        }
+    - name: Smoke test installed and standalone portable applications
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        ./scripts/verify-windows-package.ps1 -Installer "release-win/SSH-Guard-Windows-amd64-installer.exe" -Portable "release-win/SSH-Guard-Windows-amd64-portable.exe"
+    - name: Build Linux archive and DEB
+      if: runner.os == 'Linux'
+      env:
+        MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.signing-key }}
+      shell: bash
+      run: |
+        test "$(jq -r '.linux.webview' mygo.json)" = false
+        go tool mygo build -platform "linux/$ARCH"
+    - name: Verify Linux archive and collect packages
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        target="linux-$ARCH"
+        stage="dist/mygo/$target"
+        version="$(jq -r .version mygo.json)"
+        archive="$stage/ssh-guard-$version-$target.tar.gz"
+        bash scripts/verify-linux-package.sh "$archive" "$ARCH"
+        if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          test -s "$stage/update-$target.json"
+        fi
+        shopt -s nullglob
+        debs=("$stage"/ssh-guard_*_"$ARCH".deb)
+        test "${#debs[@]}" -eq 1
+        mkdir release-linux
+        cp "$archive" "${debs[0]}" release-linux/
+        for file in "$stage"/update-*.json; do
+          cp "$file" release-linux/
+        done
+    - name: Install Linux DEB with APT
+      if: runner.os == 'Linux'
+      id: install_deb
+      shell: bash
+      run: sudo apt-get install -y --no-install-recommends ./release-linux/*.deb
+    - name: Verify installed desktop entry and open the local terminal
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash scripts/verify-linux-package.sh ./release-linux/*.deb "$ARCH"
+    - name: Uninstall Linux DEB and verify removal
+      if: always() && runner.os == 'Linux' && steps.install_deb.outcome == 'success'
+      shell: bash
+      run: |
+        sudo apt-get purge -y ssh-guard
+        test ! -e /opt/ssh-guard/ssh-guard
+        test ! -L /usr/bin/ssh-guard
+        test ! -e /usr/share/applications/ssh-guard.desktop
+    - name: Upload verified packages
+      id: upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: ssh-guard-desktop-${{ github.sha }}-${{ runner.os }}-${{ env.ARCH }}
+        path: ${{ runner.os == 'macOS' && format('release-mac/{0}/*', env.ARCH) || runner.os == 'Windows' && 'release-win/*' || 'release-linux/*' }}
+        if-no-files-found: error
+        overwrite: true
+        compression-level: 0

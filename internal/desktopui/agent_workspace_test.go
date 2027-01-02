@@ -24,11 +24,9 @@ func TestAgentInlineHandoff(t *testing.T) {
 	enableTestAI(t, app, model.URL)
 	app.platform = "darwin/arm64"
 	view := ui.NewTester(app.View, 1280, 820)
-	view.Frame()
 	view.Key(ui.Super, ui.KeyI)
 	view.Type("check space")
 	clickNavigation(t, view, "展开对话")
-	view.Frame()
 	if app.aiTerminal != nil || app.aiChat == nil || app.aiChat.question != "check space" || requests.Load() != 0 {
 		t.Fatal("draft lost or sent", view.Texts())
 	}
@@ -40,7 +38,6 @@ func TestAgentInlineHandoff(t *testing.T) {
 	clickNavigation(t, view, "发送")
 	waitCond(t, 4*time.Second, func() bool { view.Frame(); return app.aiTerminal.candidate != "" }, "command suggestion")
 	clickNavigation(t, view, "排查")
-	view.Frame()
 	if app.aiTerminal != nil || app.aiChat == nil || !app.aiChat.diagnose || !app.aiChat.useTurn[0] || len(pane.conversation.turns) != 1 || requests.Load() != 1 || pane.conversation.turns[0].command != "df -i ." {
 		t.Fatal("lost selected turn", view.Texts())
 	}
@@ -102,7 +99,6 @@ func TestAgentWorkspaceModesAndFallback(t *testing.T) {
 	} {
 		app.platform, app.lang = tc.platform, tc.lang
 		view.SetSize(tc.width, 640)
-		view.Frame()
 		it := app.buildAppMenu(app.platform).ItemByID(menuIDAgent)
 		if it == nil || it.Label != tc.title {
 			t.Fatal(tc.platform, "missing menu item")
@@ -118,12 +114,10 @@ func TestAgentWorkspaceModesAndFallback(t *testing.T) {
 			t.Fatal("did not return focus")
 		}
 		view.Key(tc.mods, ui.KeyI)
-		view.Frame()
 		if app.aiTerminal == nil {
 			t.Fatal(tc.platform, "inline shortcut unavailable")
 		}
 		view.Key(0, ui.KeyEscape)
-		view.Frame()
 	}
 	clickNavigation(t, view, "Command Palette")
 	view.Frame()
@@ -157,7 +151,6 @@ func TestAgentEvidenceFollowUp(t *testing.T) {
 	task := beginAgentTest(t, app, pane, sshproxy.AgentScope{Path: "/"}, true)
 	waitAgentState(t, task, agentFinished)
 	view := ui.NewTester(app.View, 1280, 820)
-	view.Frame()
 	clickNavigation(t, view, "E1 · 容量和 inode")
 	view.Frame()
 	if _, ok := view.Find("检查依据 E1"); !ok {
@@ -202,7 +195,6 @@ func TestAgentWorkspaceWithDrawerAndMonitor(t *testing.T) {
 	monitor := app.monitor
 	app.runUI(func() { app.lang = LangEn })
 	view.SetSize(1280, 820)
-	view.Frame()
 	clickNavigation(t, view, "AI Diagnosis")
 	view.Frame()
 	if app.monitor != monitor || pane.remoteFiles != files || app.chatDocked() || pane.agent != task || task.snapshot().rounds != 1 || !view.HasText("Which service?") {

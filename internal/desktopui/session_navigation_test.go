@@ -23,7 +23,7 @@ func clickNavigation(t *testing.T, view *ui.Tester, action string) {
 }
 
 func TestSessionNavigationIdentityAndPosition(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	host := store.Host{ID: 1, Name: "api", Address: "10.0.0.1", Username: "ops", Port: 22}
 	prior := &SessionTab{id: 1, host: host}
 	left := &SessionTab{id: 2, host: host}
@@ -85,7 +85,7 @@ func TestSessionNavigationIdentityAndPosition(t *testing.T) {
 }
 
 func TestSessionNavigationEditedHostReconnect(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	old := &SessionTab{id: 1, host: store.Host{ID: 17, Name: "api", Address: "192.0.2.3", Username: "ops", Port: 22}}
 	app.addWorkspaceTab(old)
 	edited := old.host
@@ -120,7 +120,7 @@ func TestSessionNavigationEditedHostReconnect(t *testing.T) {
 }
 
 func TestSessionNavigationDuplicateBastions(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	app.hosts = []store.Host{
 		{ID: 1, Name: "jump", Address: "192.0.2.1", IsBastion: true},
 		{ID: 2, Name: "jump", Address: "192.0.2.2", IsBastion: true},
@@ -151,7 +151,7 @@ func TestSessionNavigationDuplicateBastions(t *testing.T) {
 }
 
 func TestSessionNavigationWeakSelection(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	pane := &SessionTab{id: 1, host: store.Host{ID: 1, Name: "api"}}
 	app.addWorkspaceTab(pane)
 	app.toggleSidebar()
@@ -177,7 +177,7 @@ func TestSessionNavigationWeakSelection(t *testing.T) {
 }
 
 func TestSessionNavigationFocusAndVisibility(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	host := store.Host{ID: 1, Name: "prod-api", Address: "10.0.0.1", TagIDs: []int64{1}}
 	app.hosts = []store.Host{host, {ID: 2, Name: "other"}}
 	app.hostTags = []store.HostLabel{{ID: 1, Name: "prod"}, {ID: 2, Name: "stage"}}
@@ -191,7 +191,6 @@ func TestSessionNavigationFocusAndVisibility(t *testing.T) {
 	app.addWorkspaceTab(local)
 	app.toggleSidebar()
 	view := ui.NewTester(app.View, 960, 640)
-	view.Frame()
 	clickNavigation(t, view, "切换窗格 2 prod-api")
 	if app.activeSessionTab() != second || app.selectorLabel(second) != "" {
 		t.Fatalf("expanded group target: %q %v", app.selectorLabel(second), view.Texts())
@@ -253,7 +252,7 @@ func TestSessionNavigationFocusAndVisibility(t *testing.T) {
 }
 
 func TestSessionNavigationBackgroundSignals(t *testing.T) {
-	app := newUnlockedTestApp(t)
+	app := newWorkspaceTestApp(t)
 	first := &SessionTab{id: 1, host: store.Host{ID: 1, Name: "api"}}
 	app.addWorkspaceTab(first)
 	group := first.workspace

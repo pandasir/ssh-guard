@@ -112,7 +112,7 @@ func (s *LiveSession) uploadFile(ctx context.Context, local localSFTPPath, remot
 		if err != nil {
 			return err
 		}
-		return a.publishRemoteFile(ctx, remote, overwrite, verify, src, info.Size(), progress, 0o600)
+		return a.publishRemoteFile(ctx, remote, overwrite, verify, src, info.Size(), progress, 0o600, nil)
 	})
 }
 
@@ -127,7 +127,7 @@ func (a *sftpAccess) requireSafePublication(remote string, overwrite bool) error
 	return nil
 }
 
-func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress *transferMeter, mode fs.FileMode) (result error) {
+func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overwrite bool, verify remoteTransferCheck, src io.Reader, size int64, progress *transferMeter, mode fs.FileMode, review *reviewedUpload) (result error) {
 	staging := path.Join(path.Dir(remote), newStagingName())
 	if err := ctx.Err(); err != nil {
 		return err
@@ -142,14 +142,21 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 		return err
 	}
 	removeStaging := true
+	meta, err := dst.Stat()
 	defer func() {
 		if removeStaging {
-			result = cleanupStaging(result, staging, a.client.remove)
+			remove := a.client.remove
+			if review != nil {
+				remove = reviewedStageRemoval(a.client, meta, review.data)
+			}
+			result = cleanupStaging(result, staging, remove)
 		}
 	}()
-	meta, err := dst.Stat()
 	if err == nil && !privateRemoteStage(meta) {
 		err = errors.New("服务器未按要求创建私有临时文件")
+	}
+	if err == nil && review != nil {
+		err = review.checkOwner(meta)
 	}
 	if err == nil {
 		err = dst.upload(ctx, src, size, progress)
@@ -165,6 +172,11 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if review != nil {
+		if err := review.checkStaging(ctx, a.client, staging); err != nil {
+			return err
+		}
+	}
 	if verify != nil {
 		if err := verify(a.client); err != nil {
 			return err
@@ -172,6 +184,11 @@ func (a *sftpAccess) publishRemoteFile(ctx context.Context, remote string, overw
 	}
 	if err := checkTarget(a.client.lstat, remote, overwrite); err != nil {
 		return transferError(ctx, err)
+	}
+	if review != nil {
+		if err := review.validate(); err != nil {
+			return err
+		}
 	}
 	if err := a.commitUpload(ctx, staging, remote, overwrite); err != nil {
 		return err
@@ -206,7 +223,7 @@ func (a *sftpAccess) commitUpload(ctx context.Context, staging, remote string, o
 	if err != nil {
 		var status *sshfx.StatusPacket
 		if !errors.As(err, &status) || status.StatusCode == sshfx.StatusConnectionLost || status.StatusCode == sshfx.StatusNoConnection {
-			return &UnknownPublicationError{Destination: remote, Cause: err}
+			return &UnknownPublicationError{Destination: remote, Staging: staging, Cause: err}
 		}
 		a.operation.finishPublish(false)
 		if !overwrite && ctx.Err() == nil {

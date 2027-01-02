@@ -515,8 +515,11 @@ func (a *App) renderSessionRow(c *ui.Context, pane *SessionTab, members []*Sessi
 
 func (a *App) renderPaneSignals(c *ui.Context, panes []*SessionTab) {
 	palette := colors(c)
-	var auth, guard, signing, notification *SessionTab
+	var auth, guard, signing, notification, diagnosis *SessionTab
 	for _, p := range panes {
+		if p != a.activeSessionTab() && diagnosis == nil && p.waitingForAgent() {
+			diagnosis = p
+		}
 		if p.authPrompt != nil && auth == nil {
 			auth = p
 		}
@@ -542,12 +545,16 @@ func (a *App) renderPaneSignals(c *ui.Context, panes []*SessionTab) {
 			if !source.closing && !a.hasOtherBlockingModal(a.activeSessionTab()) {
 				a.touchActivity()
 				a.focusTerminalPane(source)
+				if icon == iconAgent && source.waitingForAgent() && (a.aiChat == nil || !a.aiChat.diagnose) {
+					a.openAgent()
+				}
 			}
 		}).Children(func() { ui.Icon(c, icon).Size(14, 14).TextColor(palette.Warn) })
 	}
 	signal(auth, iconKeySVG, a.tr("待认证", "Authentication required"))
 	signal(signing, iconFingerprintSVG, a.tr("等待硬件签名", "Waiting for hardware signature"))
 	signal(guard, iconShieldLockSVG, a.tr("待确认", "Confirmation required"))
+	signal(diagnosis, iconAgent, a.tr("排查等待确认", "Diagnosis needs input"))
 	if notification != nil {
 		color, tip := palette.AccentText, a.tr("后台有新提醒", "New background notification")
 		switch notification.notifyState {

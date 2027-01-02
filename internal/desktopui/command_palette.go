@@ -393,6 +393,10 @@ func (a *App) collectPaletteItems() []paletteItem {
 	}
 
 	items = a.appendAIPaletteItems(items, active)
+	items = a.appendDiagnosisHints(items, active, actionCat)
+	if a.canDiagnose(active) {
+		items = append(items, paletteItem{id: "action:agent", category: actionCat, title: a.tr("AI 排查", "AI Diagnosis"), keywords: "ai agent diagnose troubleshoot 单机 排障 任务", run: a.openAgent})
+	}
 	if a.canUseTerminalAI(active) {
 		items = append(items, paletteItem{id: "action:ai_chat", category: actionCat, title: a.tr("AI 对话", "AI Chat"), keywords: "ai chat conversation 上下文 追问", run: a.toggleAIChat})
 	}
@@ -571,7 +575,7 @@ func (a *App) executePaletteItem(item paletteItem) {
 	if d := a.aiTerminal; d != nil && d.pane == p.source {
 		d.fromHostSearch, d.fromFiles = p.fromHostSearch, p.fromFiles
 	}
-	if d := a.aiChat; d != nil && d.pane == p.source && item.id == "action:ai_chat" {
+	if d := a.aiChat; d != nil && d.pane == p.source && (item.id == "action:ai_chat" || item.id == "action:agent" || strings.HasPrefix(item.id, "action:diagnose_")) {
 		d.fromHostSearch, d.fromFiles = p.fromHostSearch, p.fromFiles
 	}
 	if active := a.activeSessionTab(); active != nil && a.terminalShouldAutoFocus(active) {

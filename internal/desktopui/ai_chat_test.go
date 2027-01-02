@@ -466,3 +466,91 @@ func TestChatMetadataAndHistory(t *testing.T) {
 		t.Fatal("stale policy or unsolicited input")
 	}
 }
+
+func TestChatCommandOutputSnapshot(t *testing.T) {
+	server := newTestSSHServer(t, "fixture")
+	channel := make(chan ssh.Channel, 1)
+	server.shellHandler = func(ch ssh.Channel) {
+		channel <- ch
+		io.Copy(io.Discard, ch)
+	}
+	app, pane := connectedFixture(t, server)
+	grid, ok := any(pane.term).(commandGrid)
+	if !ok {
+		t.Skip("requires repository MyGo patch")
+	}
+	enableTestAI(t, app, "http://127.0.0.1:11434/v1")
+	view := ui.NewTester(app.View, 1200, 740)
+	view.Frame()
+	live := pane.conn.liveSession()
+	ch := <-channel
+	write := func(text string) {
+		t.Helper()
+		if _, err := io.WriteString(ch, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const prompt = "\x1b]133;A\aops$ \x1b]133;B\a"
+	write("\r\n" + prompt)
+	// The same history text must still resolve to two different executions.
+	for i, output := range []string{"\x1b[31mfirst failed\x1b[0m\r\n第二行", "next successful"} {
+		waitForDrawer(t, app, "primary prompt", live.SnippetReady)
+		if _, err := live.Write([]byte("uptime\r")); err != nil {
+			t.Fatal(err)
+		}
+		write("uptime\r\n\x1b]133;")
+		write("C\a" + output + "\r\n\x1b]133;D;" + fmt.Sprint(1-i) + "\x1b\\" + prompt)
+		waitForDrawer(t, app, "identified command", func() bool {
+			return len(live.RecentCommands()) == i+1 && len(app.history.entries) >= i+1 && strings.Contains(pane.term.Text(), []string{"第二行", "next successful"}[i])
+		})
+	}
+	records := live.RecentCommands()
+	if records[0].HistoryID == records[1].HistoryID || records[0].ID == records[1].ID {
+		t.Fatal("identical commands collapsed")
+	}
+	if _, text, _, err := grid.CommandOutputContext(records[1].ID, 4, func(string) {}); err == nil || text != "" {
+		t.Fatal("over-limit command output was truncated")
+	}
+	for i, want := range []string{"next successful", "first failed\n第二行"} {
+		text, err := ai.ReadTerminalOutput(commandOutput{grid, records[i].ID}, 0)
+		if err != nil || text != want {
+			t.Fatalf("command %d: got %q, %v, screen %q", i, text, err, pane.term.Text())
+		}
+	}
+	app.runUI(app.openAgent)
+	view.Frame()
+	clickNavigation(t, view, "添加上下文")
+	label := records[1].CompletedAt.Format("15:04:05") + "  uptime · 退出码 1"
+	if err := view.ChooseMenuItem("命令输出", label); err != nil {
+		t.Fatal(err, view.Menu())
+	}
+	view.Frame()
+	d := app.aiChat
+	if len(d.attachments.items) != 1 || d.attachments.items[0].historyID != records[1].HistoryID {
+		t.Fatalf("missing selected output %v %q", d.attachments.items, d.attachments.err)
+	}
+	write("unrelated later output\r\n")
+	waitForDrawer(t, app, "later output", func() bool { return strings.Contains(pane.term.Text(), "unrelated later output") })
+	app.runUI(func() {
+		d.question = "why did this fail?"
+		app.previewChat(d)
+	})
+	if !strings.Contains(d.preview, "uptime\n耗时 ") || !strings.Contains(d.preview, "退出码 1\nfirst failed\n第二行") || strings.Contains(d.preview, "successful") || strings.Contains(d.preview, "later") {
+		t.Fatalf("wrong output attached %q, %s", d.preview, d.err)
+	}
+	pane.term.ClearScrollback()
+	if text, err := ai.ReadTerminalOutput(commandOutput{grid, records[1].ID}, 0); err == nil || text != "" {
+		t.Fatal("old bounds survived a clear")
+	}
+	if err := app.store.DeleteCommandHistory(t.Context(), app.vault, pane.host, records[1].HistoryID); err != nil {
+		t.Fatal(err)
+	}
+	if app.validAIAttachments(pane, &d.attachments) {
+		t.Fatal("deleted history attachment still authorized")
+	}
+	live.SetHistoryEnabled(false)
+	live.SetHistoryEnabled(true)
+	if len(live.RecentCommands()) != 0 {
+		t.Fatal("history preference retained command associations")
+	}
+}

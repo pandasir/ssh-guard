@@ -19,12 +19,15 @@ var (
 )
 
 type monitorPanel struct {
-	pane    *SessionTab
-	cancel  context.CancelFunc
-	paused  atomic.Bool
-	sample  sshproxy.ServerStats
-	history []monitorPoint
-	err     error
+	pane       *SessionTab
+	live       *sshproxy.LiveSession
+	cancel     context.CancelFunc
+	paused     atomic.Bool
+	generation atomic.Uint64
+	alerts     [2]monitorAlert
+	sample     sshproxy.ServerStats
+	history    []monitorPoint
+	err        error
 }
 
 func canMonitor(pane *SessionTab) bool {
@@ -87,13 +90,15 @@ func (a *App) toggleMonitor(pane *SessionTab) {
 		pane.remoteFiles.editingPath = false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	panel := &monitorPanel{pane: pane, cancel: cancel}
+	panel := &monitorPanel{pane: pane, live: live, cancel: cancel}
 	a.monitor = panel
 	a.terminalFocus = pane.term
 	epoch := a.unlockEpoch.Load()
+	hostID := pane.host.ID
 	go func() {
 		defer cancel()
 		var prev sshproxy.ServerStats
+		var previousGeneration uint64
 		var delay time.Duration
 		for {
 			select {
@@ -104,26 +109,58 @@ func (a *App) toggleMonitor(pane *SessionTab) {
 			case <-time.After(delay):
 			}
 			delay = monitorInterval
-			if panel.paused.Load() {
+			generation := panel.generation.Load()
+			if previousGeneration != generation {
+				previousGeneration = generation
 				// Do not average CPU or throughput over a gap in collection.
 				prev = sshproxy.ServerStats{}
+			}
+			if panel.paused.Load() {
 				continue
 			}
 			readCtx, stop := context.WithTimeout(ctx, 8*time.Second)
+			release, err := a.acquireSample(readCtx, hostID)
+			if err != nil {
+				stop()
+				if ctx.Err() != nil {
+					return
+				}
+				prev = sshproxy.ServerStats{}
+				a.runUIEpoch(epoch, func() {
+					if a.monitor == panel {
+						panel.alerts = [2]monitorAlert{}
+					}
+				})
+				continue
+			}
+			if panel.paused.Load() || generation != panel.generation.Load() {
+				release()
+				stop()
+				continue
+			}
+			if time.Since(prev.Time) > 2*monitorInterval {
+				prev = sshproxy.ServerStats{}
+			}
 			sample, err := live.SampleServer(readCtx, prev)
+			release()
 			stop()
 			if ctx.Err() != nil {
 				return
 			}
 			a.runUIEpoch(epoch, func() {
-				if a.monitor != panel || a.activeSessionTab() != pane || pane.conn == nil || pane.conn.liveSession() != live {
+				if a.monitor != panel || a.activeSessionTab() != pane || pane.conn == nil || pane.conn.liveSession() != live || panel.generation.Load() != generation {
 					return
 				}
 				panel.err = err
-				if err == nil && !panel.paused.Load() {
+				if err != nil {
+					panel.alerts = [2]monitorAlert{}
+				} else if !panel.paused.Load() {
 					panel.record(sample)
 				}
 			})
+			if panel.generation.Load() != generation {
+				continue
+			}
 			if err != nil {
 				return
 			}
@@ -182,6 +219,8 @@ func (a *App) renderMonitor(c *ui.Context) {
 				iconToolButton(c.Key("monitor-pause"), icon, label, paused).OnClick(func() {
 					a.touchActivity()
 					panel.paused.Store(!paused)
+					panel.generation.Add(1)
+					panel.alerts = [2]monitorAlert{}
 				})
 			}
 			iconToolButton(c.Key("monitor-close"), iconCloseSVG, a.monitorLabel(), false).OnClick(a.dismissMonitor)
@@ -208,6 +247,7 @@ func (a *App) renderMonitor(c *ui.Context) {
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "CPU").FontSize(13).FontWeight(600).TextColor(palette.TextPrimary).Grow(1)
+					a.renderMonitorAlert(c, panel, alertCPU)
 					ui.Text(c, cpu).Font("monospace").FontSize(16).FontWeight(600).TextColor(palette.AccentText)
 				})
 				monitorChart(c, panel.history, false)
@@ -215,7 +255,12 @@ func (a *App) renderMonitor(c *ui.Context) {
 				metricRow(c, a.tr("运行时间", "Uptime"), s.Uptime.Truncate(time.Second).String())
 			})
 			ui.Column(c).FillWidth().Gap(11).Padding(14, 0).BorderWidth(0, 0, 1, 0).BorderColor(palette.Divider).Children(func() {
-				capacityBar(c, a.tr("内存", "Memory"), s.MemoryUsed, s.MemoryTotal)
+				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						capacityBar(c, a.tr("内存", "Memory"), s.MemoryUsed, s.MemoryTotal)
+					})
+					a.renderMonitorAlert(c, panel, alertMemory)
+				})
 				capacityBar(c, "Swap", s.SwapUsed, s.SwapTotal)
 				if len(s.Disks) > 0 {
 					ui.Text(c, a.tr("磁盘", "Disks")).FontSize(13).FontWeight(600).TextColor(palette.TextPrimary)

@@ -4,14 +4,71 @@ import (
 	"bytes"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // CommandCompletion describes an OSC 133 command execution lifecycle completion.
 type CommandCompletion struct {
+	Sequence uint64 // Monotonic within this connection, including commands excluded from history.
 	Duration time.Duration
 	ExitCode int
 	HasCode  bool
+}
+
+// A record identifies one acknowledged, history-eligible command. Its output
+// stays on the terminal grid. The ID is never reused after a reconnect.
+type CommandRecord struct {
+	ID          uint64
+	HistoryID   int64
+	CompletedAt time.Time
+	CommandCompletion
+}
+
+const commandRecordLimit = 8
+
+var nextCommandID atomic.Uint64
+
+// Offsets refer to bytes in the merged terminal stream, including any stderr
+// and local warnings. Only the original terminal reader consumes these marks.
+type commandMarker struct {
+	id, offset uint64
+	end        bool
+}
+
+// CommandBoundary shortens a read to the next known OSC terminator. No
+// control bytes are inserted, removed or passed to the recording pipeline.
+func (s *LiveSession) CommandBoundary(offset uint64, size int) (count int, id uint64, end bool) {
+	if s.history == nil || s.out == nil {
+		return size, 0, false
+	}
+	s.out.mu.Lock()
+	defer s.out.mu.Unlock()
+	for _, mark := range s.out.markers {
+		if mark.offset > offset && mark.offset-offset <= uint64(size) {
+			return int(mark.offset - offset), mark.id, mark.end
+		}
+	}
+	return size, 0, false
+}
+
+func (s *LiveSession) RecentCommands() []CommandRecord {
+	h := s.history
+	if h == nil || !s.snippetInShell() || s.ptyJumpMode {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.disabled {
+		return nil
+	}
+	var records []CommandRecord
+	for _, record := range h.recent {
+		if record.HistoryID > 0 {
+			records = append(records, *record)
+		}
+	}
+	return records
 }
 
 type oscCommandTracker struct {
@@ -63,7 +120,7 @@ func (t *oscCommandTracker) observe(payload []byte) (CommandCompletion, bool) {
 		if dur < 0 {
 			dur = 0
 		}
-		ev := CommandCompletion{Duration: dur}
+		ev := CommandCompletion{Sequence: t.last.Sequence + 1, Duration: dur}
 		if hasRest {
 			codeToken, _, _ := bytes.Cut(rest, []byte(";"))
 			if len(codeToken) > 0 && len(codeToken) <= 12 {
@@ -86,6 +143,7 @@ type terminalOSC struct {
 	state    uint8
 	payload  []byte
 	overflow bool
+	offset   int // first byte after this marker in the current read
 }
 
 func (o *terminalOSC) feed(data []byte, emit func([]byte)) {
@@ -96,7 +154,7 @@ func (o *terminalOSC) feed(data []byte, emit func([]byte)) {
 		oscEscape
 		maxOSCBytes = 4096
 	)
-	for _, b := range data {
+	for i, b := range data {
 		switch o.state {
 		case text:
 			if b == 0x1b {
@@ -114,6 +172,7 @@ func (o *terminalOSC) feed(data []byte, emit func([]byte)) {
 			switch b {
 			case 0x07:
 				if !o.overflow {
+					o.offset = i + 1
 					emit(o.payload)
 				}
 				o.state = text
@@ -133,6 +192,7 @@ func (o *terminalOSC) feed(data []byte, emit func([]byte)) {
 		case oscEscape:
 			if b == '\\' {
 				if !o.overflow {
+					o.offset = i + 1
 					emit(o.payload)
 				}
 				o.state = text

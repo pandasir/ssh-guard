@@ -51,6 +51,7 @@ type hostFormState struct {
 	isJumpServer        bool
 	wasJumpServer       bool
 	clearBookmarks      bool
+	hasMemory           bool
 	forwardAgent        bool
 	ptyTemplate         string
 	ptyPromptRegex      string
@@ -234,6 +235,7 @@ func (a *App) openEditHostModal(h store.Host) {
 	a.hostModal.isJumpServer = h.IsJumpServer
 	a.hostModal.wasJumpServer = h.IsJumpServer
 	a.hostModal.clearBookmarks = false
+	a.hostModal.hasMemory = a.hasStoredHostMemory(h.ID)
 	a.hostModal.forwardAgent = h.ForwardAgent
 	if cfg, err := sshproxy.ParsePTYJumpConfig(h.PTYJumpConfig); err == nil && h.PTYJumpConfig != "" {
 		a.hostModal.ptyTemplate = cfg.Template
@@ -572,7 +574,7 @@ func (a *App) triggerPickPrivateKey() {
 }
 
 func (a *App) renderHostModal(c *ui.Context) {
-	if !a.hostOpen {
+	if !a.hostOpen || a.hostMemory != nil {
 		return
 	}
 	f := &a.hostModal
@@ -644,9 +646,30 @@ func (a *App) renderHostModal(c *ui.Context) {
 		} else {
 			f.clearBookmarks = false
 		}
+		var saved *store.Host
+		if f.editingID > 0 {
+			for i := range a.hosts {
+				if a.hosts[i].ID == f.editingID {
+					saved = &a.hosts[i]
+					break
+				}
+			}
+		}
+		if saved != nil && f.hasMemory {
+			port, _ := f.portNumber()
+			if strings.TrimSpace(f.address) != saved.Address || port != saved.Port || strings.TrimSpace(f.username) != saved.Username {
+				ui.Text(c, a.tr("保存后将清除此主机的记忆和流程。", "Saving will clear this host’s memory and runbooks.")).TextColor(palette.Warn).FontSize(13)
+			}
+		}
 		errorBanner(c, f.errMsg)
 
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if saved != nil && (f.hasMemory || a.aiEnabled && saved.KnownHostFP != "") {
+				if subtleButton(c, a.tr("主机记忆", "Host memory"), 6, 12).Clicked() {
+					a.openHostMemory(*saved, nil, nil)
+				}
+				ui.Spacer(c)
+			}
 			if subtleButton(c, a.tr("取消", "Cancel"), 6, 14).Clicked() {
 				a.closeHostModal()
 			}
@@ -1013,6 +1036,9 @@ func (a *App) renderDeleteHostDialog(c *ui.Context) {
 	message := a.tr("确认删除该主机及其加密凭据？该主机已打开的终端会话将被同步关闭。", "Delete this host and its encrypted credentials? Active sessions will be closed.")
 	if target.IsJumpServer && a.hasJumpServerBookmarks(target.ID) {
 		message = a.tr("同时删除加密凭据、本地收藏、别名和手动资产，并关闭关联会话。", "This will remove the credentials, local favorites, aliases and manual assets, and close related sessions.")
+	}
+	if a.hasStoredHostMemory(target.ID) {
+		message += a.tr("同时清除此主机的记忆和流程。", " This also clears the host’s memory and runbooks.")
 	}
 	res := ui.AlertDialog(c, &a.deleteAsk,
 		a.trf("删除主机 %s？", "Delete Host %s?", target.Name),

@@ -189,7 +189,7 @@ func ListModels(ctx context.Context, baseURL string, key []byte) ([]string, erro
 // TestConnection sends only a fixed probe, never terminal context.
 func TestConnection(ctx context.Context, baseURL, model string, key []byte) error {
 	probe := chatRequest{Model: model, Messages: []chatMessage{{Role: "user", Content: "Reply with OK."}}}
-	return probe.send(ctx, baseURL, key, nil)
+	return sendCompletion(ctx, baseURL, model, key, probe, nil)
 }
 
 // Stream delivers text synchronously. Only a nil return marks the result as
@@ -203,7 +203,9 @@ func Stream(ctx context.Context, baseURL, model string, key []byte, system, prom
 		request.Messages = append(request.Messages, chatMessage{Role: "system", Content: system})
 	}
 	request.Messages = append(request.Messages, chatMessage{Role: "user", Content: prompt})
-	return request.send(ctx, baseURL, key, onDelta)
+	return sendCompletion(ctx, baseURL, model, key, request, func(ctx context.Context, body *io.LimitedReader) error {
+		return readStream(ctx, body, onDelta)
+	})
 }
 
 func newTransport(local bool) *http.Transport {
@@ -248,13 +250,13 @@ func newModelRequest(ctx context.Context, baseURL string, key []byte, method, pa
 	return req, newTransport(local), nil
 }
 
-func (r chatRequest) send(ctx context.Context, baseURL string, key []byte, onDelta func(string)) error {
-	if strings.TrimSpace(r.Model) == "" || !utf8.ValidString(r.Model) || strings.ContainsFunc(r.Model, unicode.IsControl) {
+func sendCompletion(ctx context.Context, baseURL, model string, key []byte, payload any, stream func(context.Context, *io.LimitedReader) error) error {
+	if strings.TrimSpace(model) == "" || !utf8.ValidString(model) || strings.ContainsFunc(model, unicode.IsControl) {
 		return errSettings
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	body, err := json.Marshal(r)
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return errPrompt
 	}
@@ -263,12 +265,12 @@ func (r chatRequest) send(ctx context.Context, baseURL string, key []byte, onDel
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if !r.Stream {
+	if stream == nil {
 		return exchange(transport, req, checkProbe)
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	return exchange(transport, req, func(body *io.LimitedReader) error {
-		return readStream(ctx, body, onDelta)
+		return stream(ctx, body)
 	})
 }
 
@@ -370,12 +372,39 @@ func decodeDelta(data []byte, stopped bool) (string, bool, error) {
 }
 
 func readStream(ctx context.Context, body *io.LimitedReader, onDelta func(string)) error {
+	var total int
+	var stopped bool
+	err := readEvents(ctx, body, func(data []byte) error {
+		content, finished, err := decodeDelta(data, stopped)
+		if err != nil {
+			return err
+		}
+		stopped = finished
+		total += len(content)
+		if total > MaxTextBytes {
+			return errResponseLimit
+		}
+		if content != "" {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			onDelta(content)
+		}
+		return nil
+	})
+	if err == nil && (!stopped || total == 0) {
+		return errResponse
+	}
+	return err
+}
+
+// A clean SSE end is necessary but not sufficient. Each consumer also
+// verifies its own finish reason and the complete, assembled message.
+func readEvents(ctx context.Context, body *io.LimitedReader, consume func([]byte) error) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(nil, maxResponseBytes+1)
 	var event []byte
 	defer func() { clear(event[:cap(event)]) }()
-	var total int
-	var stopped bool
 	for scanner.Scan() {
 		if body.N == 0 {
 			return errResponseLimit
@@ -409,25 +438,10 @@ func readStream(ctx context.Context, body *io.LimitedReader, onDelta func(string
 		data := bytes.TrimSpace(event)
 		event = event[:0]
 		if bytes.Equal(data, []byte("[DONE]")) {
-			if stopped && total > 0 {
-				return nil
-			}
-			return errResponse
+			return nil
 		}
-		content, finished, err := decodeDelta(data, stopped)
-		if err != nil {
+		if err := consume(data); err != nil {
 			return err
-		}
-		stopped = finished
-		total += len(content)
-		if total > MaxTextBytes {
-			return errResponseLimit
-		}
-		if content != "" {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			onDelta(content)
 		}
 	}
 	return errResponse

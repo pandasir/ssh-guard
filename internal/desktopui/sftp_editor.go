@@ -174,6 +174,7 @@ func (a *App) saveRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, edit
 		return
 	}
 	data, revision := buffer.Bytes(), editor.revision
+	a.agentFileChanged(tab, editor.path)
 	a.touchActivity()
 	editor.saving, editor.message = true, ""
 	go func() {
@@ -204,6 +205,7 @@ func (a *App) saveRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, edit
 			a.closeRemoteTextEditor(panel)
 			a.terminalFocus = tab.term
 			a.pushToast(a.tr("文件已保存", "File Saved"), editor.path, "success")
+			a.repairAfterManualSave(tab, editor.path)
 			a.loadRemoteFiles(tab, panel, panel.list.Path)
 		})
 	}()
@@ -263,12 +265,16 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 					}
 				})
 			curSize := editor.size()
+			if e := tab.agentExcerpt; e != nil && e.path == editor.path && e.version != editor.content.Version() {
+				tab.agentExcerpt = nil
+			}
 			sizeCol := palette.TextSecondary
 			if curSize > sshproxy.MaxRemoteTextBytes {
 				sizeCol = palette.Danger
 			}
 			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				ui.Text(c, formatByteSize(int64(curSize))+" / "+formatByteSize(sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(sizeCol)
+				a.renderEditorRemediation(c, tab, panel, editor)
 				if a.aiEnabled && !editor.saving && !editor.needsReopen && !editor.confirmDiscard {
 					ready := !editor.view.Selection().Empty() && curSize <= sshproxy.MaxRemoteTextBytes
 					button := subtleButton(c, a.tr("AI 审阅", "AI Review"), 4, 10).KeepFocus().
@@ -278,6 +284,9 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 					}
 				}
 			})
+		}
+		if panel.editor != editor {
+			return
 		}
 		if editor.confirmDiscard && editor.dirty() {
 			ui.Row(c).Padding(8, 10).Radius(7).Background(palette.WarnBg).Border(1, palette.WarnBorder).

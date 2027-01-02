@@ -97,6 +97,7 @@ func checkVaultEmpty(ctx context.Context, db interface {
 		OR EXISTS(SELECT 1 FROM snippets)
 		OR EXISTS(SELECT 1 FROM workspaces) OR EXISTS(SELECT 1 FROM command_history)
 		OR EXISTS(SELECT 1 FROM ai_settings WHERE revision > 0) OR EXISTS(SELECT 1 FROM ai_source_policies)
+		OR EXISTS(SELECT 1 FROM ai_host_memory)
 		OR EXISTS(SELECT 1 FROM highlight_rules) OR EXISTS(SELECT 1 FROM tag_highlight_schemes)
 		OR EXISTS(SELECT 1 FROM audit_logs) OR EXISTS(SELECT 1 FROM recordings)`).Scan(&occupied)
 	if err == nil && occupied {
@@ -322,13 +323,8 @@ func restoreCredentials(source, destination *crypto.Vault, secret, pass *crypto.
 }
 
 func restorePin(ctx context.Context, tx sqlExecutor, pin KnownHost) error {
-	wire, err := base64.StdEncoding.DecodeString(pin.PublicKeyBase64)
-	if err != nil {
-		return crypto.ErrInvalidBackup
-	}
-	key, err := ssh.ParsePublicKey(wire)
-	if err != nil || key.Type() != pin.KeyType || ssh.FingerprintSHA256(key) != pin.Fingerprint || pin.TrustedAt.IsZero() {
-		return errors.New("主机指纹与公钥不一致")
+	if err := checkPinnedKey(pin); err != nil {
+		return err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO known_hosts (host_id, address, port, key_type, fingerprint, public_key_b64, trusted_at)
 		SELECT id, address, port, ?, ?, ?, ? FROM hosts WHERE id = ? AND address = ? AND port = ?`,
@@ -341,6 +337,18 @@ func restorePin(ctx context.Context, tx sqlExecutor, pin KnownHost) error {
 		return errors.New("主机指纹与端点不一致")
 	}
 	return err
+}
+
+func checkPinnedKey(pin KnownHost) error {
+	wire, err := base64.StdEncoding.DecodeString(pin.PublicKeyBase64)
+	if err != nil {
+		return crypto.ErrInvalidBackup
+	}
+	key, err := ssh.ParsePublicKey(wire)
+	if err != nil || key.Type() != pin.KeyType || ssh.FingerprintSHA256(key) != pin.Fingerprint || pin.TrustedAt.IsZero() {
+		return errors.New("主机指纹与公钥不一致")
+	}
+	return nil
 }
 
 func restoreHostRelations(tx sqlExecutor, hosts map[int64]Host) error {

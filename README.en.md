@@ -140,6 +140,51 @@ Open **Terminal → AI Chat**. Each pane keeps up to eight completed turns in me
 
 The configuration, key and policies are encrypted locally. Configure them again after restoring an offline backup.
 
+### Single-host AI diagnosis
+
+Connect to a saved Linux host and open **Terminal → AI Diagnosis** or select the sparkle icon on the left. Diagnosis requires a Chat Completions model with streaming tool calls. For a text-only model, switch to **Ask**.
+
+1. Enter your goal and select **Review checks**. Under **Resources to inspect**, confirm the systemd service, Docker container or absolute paths. Clear unwanted checks, expand a check to see the operation and adjust **Limits** to reduce the time or number of checks.
+2. Review the host, model, endpoint and redacted first request. By default, each follow-up waits for you to select **Send**. Optionally enable **Auto-send selected metrics** and choose which checks can share metrics before selecting **Approve and send**. Automatic requests reuse only the redacted goal, check IDs, statuses and approved numbers. Raw logs, configuration and terminal text require separate review.
+3. Read-only checks use separate channels on the current connection. Collapsing the panel keeps the task running. Command Guard can pause a check for approval. You can pause the task, revoke automatic sending or stop the task.
+
+- **Failed command**. When the shell reports a nonzero exit code via OSC 133, click the icon beside the command or choose **Diagnose failed command** in the command palette. Review the exit code, duration and output. If history is off or output boundaries are missing, select the text and use **Add Context → Terminal Selection**.
+- **Resource pressure**. With **Resource Monitor** open, two consecutive CPU or memory readings at or above 90% show an icon beside that metric. Click it or choose **Diagnose high CPU usage** or **Diagnose high memory usage** in the command palette. The draft includes both readings and timestamps. Hints and drafts stay local until you approve the checks and request.
+- **Disk space**. Set **Directory** to `/var` to check capacity and inodes on its mount. Totals use apparent file sizes across up to three levels and 512 entries on that filesystem. Expand the result to see gaps.
+- **Intermittent Nginx 502s**. Set **Service** to `api-b.service` and select the access log and upstream configuration. For errors tagged `service=api-b upstream=127.0.0.1:8002` in the last ten minutes, a `# service=api-b` comment on the matching `server` line identifies the instance. The app checks log coverage, service start time and the main process listener. If it listens on `8102`, confirm the intended port.
+
+Each diagnosis is limited to five minutes, eight checks and ten model requests. The log reader uses the last 32 KiB. Configuration files are limited to 32 KiB. Use **Add Context → Command Output** to select recent commands or choose a recent line count. Select **Follow up** to review evidence and authorize a new task.
+
+### Single-host remediation
+
+Select **Agent** in the 502 diagnosis above. **Expected port 8102** previews a change to the `api-b` upstream from `8002` to `8102`. Choose `8002` to check the application listener instead. In the SFTP editor, select text for **Agent revision** and review individual changes, or send a hand-edited draft via **Review in Agent**.
+
+1. Choose an existing remote `0700` backup folder owned by the file owner, outside the service’s configuration search path. Confirm the proxy service and active Nginx main configuration. Select **Preview plan**, review the full diff and commands, then select the backup and save, `nginx -t`, reload and verification steps in order. Choose **Approve selected**. Failure stops the plan. Restart requires separate approval.
+2. For **Verify traffic**, specify the access log, route (e.g. `/api/orders`), instance and port. By default, at least three real requests must reach the target in 60 seconds, all returning 2xx. Insufficient samples show **Unverified**. After manual changes, choose **Verify current state**.
+3. For an **Unknown outcome**, reconnect and choose **History → Inspect**. An active service alone cannot confirm a reload. Review the reverse diff and approve rollback separately. The app backs up the current version before restoring. Remote `0600` backups remain until you separately approve **Delete backup**.
+
+This release supports one UTF-8 text file up to 1 MiB and Nginx operations with a verified main configuration. Handle installations, upgrades, other deployments and general cleanup manually.
+
+### Host memory and runbooks
+
+Host memory is off by default. After enabling AI and verifying the host key, right-click a saved host, choose **Host memory** and select **Enable host memory**.
+
+1. After the 502 task, choose **Memory and runbooks → Remember…** in the sidebar. Enter the project, review the symptom, hypothesis and verification result, choose what to keep and click **Save selected**. Select the project directory separately. In **Host memory → Tasks**, open a record with checks and choose **Save as runbook** to edit their order, conditions and stopping rules.
+2. Reconnect to the same host and ask “Same issue again”. The app searches locally. Each time you reuse records, select the entries you need by project and date and review the redacted preview. The strictest model access policy across the original sources and the current connection applies.
+3. With no task open, go to **Memory and runbooks → Host memory… → Runbooks** in the AI sidebar. Choose **Diagnose** or **Agent** and enter the current service, log path and configuration path. By default, select **Approve checks**, then review each request and click **Send**. Matching ports rule out the earlier mismatch. In **Agent** mode, if the ports still differ, click **Agent** again after the checks to confirm the intended port and approve the change separately.
+
+In **Host memory**, open an entry and choose **Delete**, or use **Clear memory** for all entries. Uncheck **Enable host memory** to stop using the encrypted local records while keeping them available to view or delete. Deleting a host, changing its address, port or username, or removing or replacing its trusted host key clears its memory. Restoring an offline backup starts with empty host memory.
+
+### Timed observation
+
+The default is a sample every 30 seconds for 10 minutes, with a maximum window of 30 minutes. A service can report its version via systemd `StatusText=version=1.2.3`. For upstream port comparisons, tag the `server` line with `# service=api-b`. Access logs need identifiable timestamps, status codes, routes and services, e.g. `2027-01-02T10:00:00Z status=502 route=/api/orders upstream=127.0.0.1:8002 service=api-b`.
+
+1. In **AI Diagnosis**, enter “Observe for 10 minutes after release. Watch error rate, service status and memory” and choose **Review checks**, or select **Observe** directly. In **History**, choose **Observe** next to a successful reload or restart to reuse the confirmed release time. You can also open a runbook under **Memory and runbooks → Host memory… → Runbooks** and choose **Observe**.
+2. Select **Service and version** and **HTTP error rate**. Enter the service (e.g. `api-b`), access log, route (e.g. `/api/orders`) and optional port. To compare configuration, select **Nginx upstream port** and specify the config path. Choose **Wait for release** or **Start now**, then **Review plan** to check the interval, limits and alerts. Select **Approve observation**. If waiting, select **Mark release** when you deploy to separate the baseline from later samples.
+3. A final HTTP log read and incident-only alerts are on by default. Choose **Hide** and return via **Observations** in the sidebar. Use **Stop observation** to end sampling and open **Summary and export**. **Close task** clears the task data. With no valid requests the error rate stays unverified.
+
+For model analysis, choose **Interpret**, review the redacted preview and select **Send**. During a single-host observation, **Auto-interpret new incidents** lets you limit the fields and request count. Multi-host analysis requires approval for each request.
+
 ### Multi-host AI diagnostics
 
 Enable AI, select saved hosts or results from a completed batch, and open **AI Diagnostics**. Compare disk and inode usage by mount point or group hosts by kernel release. Select a measurement to see the source line. Failed and truncated results are marked separately.
@@ -147,6 +192,8 @@ Enable AI, select saved hosts or results from a completed batch, and open **AI D
 Enter a question, choose **Create Plan**, then review the aliases and redacted content before sending. The strictest policy across all targets and jump hosts applies. Review the commands and conditions, then authorize individual checks. The preview expires in one minute. Revised plans and retries require fresh approval.
 
 Choose **Analyze Results** for proposed changes, verification and rollback steps. Open **Report** to review and export Markdown. Closing the task or locking the vault clears the task data.
+
+Select hosts, open **AI Diagnostics → Compare over time** and approve the shared time window, service and log scope. If only C returns 502s, select C and a reference host (A or B) for the metric. Open the evidence to compare the first affected interval, request counts, service versions and upstream ports. Hosts with no requests stay unverified. Choose **Investigate** to review a new single-host scope and permissions.
 
 ### Default Data Directory
 

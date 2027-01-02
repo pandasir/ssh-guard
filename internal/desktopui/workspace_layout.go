@@ -147,7 +147,9 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		}
 	}
 	active := a.activeSessionTab()
-	if d := a.aiChat; d != nil && (!a.chatCurrent(d) || a.hasBlockingDialog(active) || a.terminalFind != nil) {
+	a.checkAgentViews(c)
+	a.resumeMemoryDraft(active)
+	if d := a.aiChat; d != nil && (!a.chatCurrent(d) || a.hasBlockingDialog(active) && a.observation == nil && (a.hostMemory == nil || a.hostMemory.pane != d.pane) || a.terminalFind != nil) {
 		a.closeAIChat()
 	}
 	if d := a.aiTerminal; d != nil && !a.currentAI(d) {

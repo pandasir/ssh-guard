@@ -5,10 +5,16 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"time"
 
 	"ssh-guard/internal/store"
+)
+
+var (
+	errBeginSFTPAudit  = errors.New("无法保存 SFTP 审计")
+	errFinishSFTPAudit = errors.New("SFTP 审计结果未保存")
 )
 
 func (s *LiveSession) auditIntent(event, remote, target, mode string) store.SFTPAuditIntent {
@@ -71,12 +77,27 @@ func (m *transferMeter) add(ctx context.Context, n int, total int64) {
 }
 
 func (s *LiveSession) auditSFTP(ctx context.Context, event, remote, target, mode string, progress TransferProgress, action func(*transferMeter) error) error {
+	if event == "SFTP_DOWNLOAD" || event == "SFTP_LIST" {
+		return s.auditSFTPOperation(ctx, event, remote, target, mode, progress, action)
+	}
+	return s.withRemoteWrites([]string{remote, target}, func() error {
+		return s.auditSFTPOperation(ctx, event, remote, target, mode, progress, action)
+	})
+}
+
+// The caller owns any required path reservations. A remediation holds both
+// the backup and the destination across two separate, audited operations.
+func (s *LiveSession) auditSFTPOperation(ctx context.Context, event, remote, target, mode string, progress TransferProgress, action func(*transferMeter) error) error {
 	if s.store == nil || s.host == nil {
-		return errors.New("无法保存 SFTP 审计")
+		return errBeginSFTPAudit
 	}
 	intent := s.auditIntent(event, remote, target, mode)
+	if change, ok := ctx.Value(remediationAuditKey{}).(store.RemediationAudit); ok {
+		intent.OperationID = change.OperationID + ":sftp:" + intent.OperationID
+		intent.BatchID, intent.ItemID = change.TaskID, strconv.Itoa(change.Step)
+	}
 	if err := s.store.BeginSFTPAudits(ctx, []store.SFTPAuditIntent{intent}); err != nil {
-		return fmt.Errorf("无法保存 SFTP 审计: %w", err)
+		return fmt.Errorf("%w: %w", errBeginSFTPAudit, err)
 	}
 	meter := &transferMeter{notify: progress}
 	err := action(meter)
@@ -86,7 +107,7 @@ func (s *LiveSession) auditSFTP(ctx context.Context, event, remote, target, mode
 		cleanup = s.activeSFTPCleanup()
 	}
 	if auditErr := s.store.FinishSFTPAudit(intent.OperationID, result, reason, meter.copied.Load(), cleanup); auditErr != nil {
-		return errors.Join(err, fmt.Errorf("SFTP 审计结果未保存: %w", auditErr))
+		return errors.Join(err, fmt.Errorf("%w: %w", errFinishSFTPAudit, auditErr))
 	}
 	return err
 }

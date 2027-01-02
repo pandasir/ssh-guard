@@ -153,6 +153,10 @@ func (a *App) currentFleetRoutes(targets []fleetTarget, inv *store.RouteInventor
 // inventory changes require re-reading other hosts. The SSH layer still checks
 // the exact selected route, credentials and guard before each submission.
 type fleetSources struct {
+	revoked         atomic.Bool
+	comparisons     []*fleetSources
+	memory          *store.HostMemory // Set only for a reviewed single-host reference.
+	origins         []ai.MemoryMeta
 	targets         []fleetTarget
 	ids             []int64
 	live            []*fleetTarget
@@ -196,8 +200,16 @@ func (a *App) verifyFleetSources(ctx context.Context, s *fleetSources) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s == nil || len(s.targets) == 0 || a.unlockEpoch.Load() != s.targets[0].epoch {
+	if s == nil || s.revoked.Load() || len(s.targets) == 0 || a.unlockEpoch.Load() != s.targets[0].epoch {
 		return sshproxy.ErrDiagnosticInvalid
+	}
+	for _, source := range s.comparisons {
+		if err := a.verifyFleetSources(ctx, source); err != nil {
+			return err
+		}
+		if err := a.validateFleetPolicy(ctx, source); err != nil {
+			return err
+		}
 	}
 	cached := s.inventory.Load()
 	current, err := a.store.InventoryRevision(ctx)
@@ -214,12 +226,23 @@ func (a *App) verifyFleetSources(ctx context.Context, s *fleetSources) error {
 				return err
 			}
 		}
+		if s.memory != nil && !a.memoryOriginsCurrent(ctx, s) {
+			return store.ErrHostMemoryChanged
+		}
 		// Do not acknowledge a change committed during the full check.
 		current, err = a.store.InventoryRevision(ctx)
 		if err != nil || current != inv.Revision {
 			return sshproxy.ErrDiagnosticInvalid
 		}
 		s.inventory.CompareAndSwap(cached, inv.Revision)
+	}
+	if s.memory != nil {
+		if len(s.live) != 1 || len(s.targets) != 1 || s.memory.HostID != s.live[0].host.ID {
+			return store.ErrHostMemoryChanged
+		}
+		if err := a.store.CheckHostMemory(ctx, a.vault, *s.memory); err != nil {
+			return err
+		}
 	}
 	if err := a.store.CheckAIRevision(ctx, a.vault, s.revision); err != nil {
 		return err

@@ -54,34 +54,78 @@ type ServerStats struct {
 
 var ErrMonitorUnavailable = errors.New("Linux resource monitoring unavailable")
 
-// SampleServer uses a bounded reply. If the peer stalls while opening the
-// channel, let the caller cancel without closing unrelated terminal traffic.
+// A foreground monitor and a diagnostic on the same session can share one
+// in-flight read. They keep separate baselines, cancellation and permissions.
+type monitorRead struct {
+	done      chan struct{}
+	agent     bool
+	command   CommandResult
+	submitted bool
+	at        time.Time
+}
+
 func (s *LiveSession) SampleServer(ctx context.Context, previous ServerStats) (ServerStats, error) {
-	if s.ptyJumpMode || s.client == nil || !s.monitorBusy.CompareAndSwap(false, true) {
+	if s.ptyJumpMode || s.client == nil {
 		return ServerStats{}, ErrMonitorUnavailable
 	}
-	type result struct {
-		sample ServerStats
-		err    error
+	read, err := s.collectServerStats(ctx, nil)
+	if err != nil {
+		return ServerStats{}, err
 	}
-	resultCh := make(chan result, 1)
-	go func() {
-		data, err := s.readServerStats(ctx)
-		var stats ServerStats
-		if err == nil {
-			stats, err = parseServerStats(string(data), previous, time.Now())
+	if read.command.Err != nil {
+		return ServerStats{}, read.command.Err
+	}
+	if read.command.Truncated {
+		return ServerStats{}, ErrMonitorUnavailable
+	}
+	return parseServerStats(read.command.Output, previous, read.at)
+}
+
+func (s *LiveSession) collectServerStats(ctx context.Context, validate func() error) (*monitorRead, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		s.monitorBusy.Store(false)
-		resultCh <- result{stats, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return ServerStats{}, ctx.Err()
-	case <-s.done:
-		return ServerStats{}, io.ErrClosedPipe
-	case r := <-resultCh:
-		return r.sample, r.err
+		read := s.monitorRead.Load()
+		if read == nil {
+			read = &monitorRead{done: make(chan struct{}), agent: validate != nil}
+			if !s.monitorRead.CompareAndSwap(nil, read) {
+				continue
+			}
+			if read.agent {
+				read.command, read.submitted = s.runCheckedCommand(ctx, linuxStatsCommand, ctx, validate)
+				s.finishMonitorRead(read)
+				return read, nil
+			}
+			// Opening an SSH channel can outlive cancellation. Keep the slot
+			// until it drains and let the caller return without closing the PTY.
+			go func() {
+				data, err := s.readServerStats(ctx)
+				read.command = CommandResult{Output: string(data), Err: err}
+				s.finishMonitorRead(read)
+			}()
+		} else if read.agent && validate != nil {
+			return nil, ErrMonitorUnavailable
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.done:
+			return nil, io.ErrClosedPipe
+		case <-read.done:
+			if read.agent && (read.command.Err != nil || read.command.Truncated) {
+				// A stopped task cannot terminate an independent open monitor.
+				continue
+			}
+			return read, nil
+		}
 	}
+}
+
+func (s *LiveSession) finishMonitorRead(read *monitorRead) {
+	read.at = time.Now()
+	s.monitorRead.Store(nil)
+	close(read.done)
 }
 
 func (s *LiveSession) readServerStats(ctx context.Context) ([]byte, error) {
@@ -122,22 +166,32 @@ func (s *LiveSession) readServerStats(ctx context.Context) ([]byte, error) {
 func statNumber(raw string) int64 {
 	v, err := strconv.ParseUint(raw, 10, 63)
 	if err != nil {
-		return 0
+		return -1
 	}
 	return int64(v)
+}
+
+func statBytes(raw string) int64 {
+	kib := statNumber(raw)
+	if kib < 0 || kib > math.MaxInt64/1024 {
+		return -1
+	}
+	return kib * 1024
 }
 
 func statFloat(raw string) float64 {
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		return 0
+		return -1
 	}
 	return v
 }
 
 func parseServerStats(data string, prev ServerStats, now time.Time) (ServerStats, error) {
 	s := ServerStats{Time: now, CPU: -1, ReceivedPerSecond: -1, SentPerSecond: -1}
-	var available, free, swapFree int64
+	available, swapFree := int64(-1), int64(-1)
+	var free int64
+	var networkPresent, hasMemFree bool
 	section := ""
 	for line := range strings.SplitSeq(data, "\n") {
 		if line == "@network" || line == "@mounts" || line == "@processes" {
@@ -151,27 +205,41 @@ func parseServerStats(data string, prev ServerStats, now time.Time) (ServerStats
 		switch section {
 		case "@network":
 			if len(fields) >= 17 && fields[0] != "lo:" && strings.HasSuffix(fields[0], ":") {
-				s.received += statNumber(fields[1])
-				s.sent += statNumber(fields[9])
+				rx, tx := statNumber(fields[1]), statNumber(fields[9])
+				if rx < 0 || tx < 0 || rx > math.MaxInt64-s.received || tx > math.MaxInt64-s.sent {
+					return ServerStats{}, ErrMonitorUnavailable
+				}
+				networkPresent = true
+				s.received += rx
+				s.sent += tx
 			}
 		case "@mounts":
 			if len(fields) < 6 || fields[0] == "tmpfs" || fields[0] == "devtmpfs" || !strings.HasPrefix(fields[5], "/") {
 				continue
 			}
-			total, used := statNumber(fields[1])*1024, statNumber(fields[2])*1024
-			if total > 0 && used >= 0 && len(s.Disks) < 24 {
+			total, used := statBytes(fields[1]), statBytes(fields[2])
+			if total > 0 && used >= 0 && used <= total && len(s.Disks) < 24 {
 				s.Disks = append(s.Disks, DiskUsage{Mount: strings.Join(fields[5:], " "), Total: total, Used: used})
 			}
 		case "@processes":
-			if len(fields) >= 4 && len(s.Processes) < 8 && statNumber(fields[0]) > 0 {
-				s.Processes = append(s.Processes, ProcessUsage{PID: int(statNumber(fields[0])), Name: strings.Join(fields[3:], " "), CPU: statFloat(fields[1]), Memory: statNumber(fields[2]) * 1024})
+			if len(fields) >= 4 && len(s.Processes) < 8 {
+				pid, cpu, memory := statNumber(fields[0]), statFloat(fields[1]), statBytes(fields[2])
+				if pid > 0 && pid <= math.MaxInt32 && cpu >= 0 && memory >= 0 {
+					s.Processes = append(s.Processes, ProcessUsage{PID: int(pid), Name: strings.Join(fields[3:], " "), CPU: cpu, Memory: memory})
+				}
 			}
 		default:
 			switch fields[0] {
 			case "cpu":
+				if len(fields) < 5 || s.cpuTotal != 0 {
+					return ServerStats{}, ErrMonitorUnavailable
+				}
 				// Linux guest times are already included in user/nice.
 				for i, raw := range fields[1:min(len(fields), 9)] {
 					ticks := statNumber(raw)
+					if ticks < 0 || ticks > math.MaxInt64-s.cpuTotal {
+						return ServerStats{}, ErrMonitorUnavailable
+					}
 					s.cpuTotal += ticks
 					if i == 3 || i == 4 {
 						s.cpuIdle += ticks
@@ -181,36 +249,47 @@ func parseServerStats(data string, prev ServerStats, now time.Time) (ServerStats
 				s.Uptime = time.Duration(statFloat(fields[1]) * float64(time.Second))
 			case "load":
 				for i, raw := range fields[1:min(len(fields), 4)] {
-					s.Load[i] = statFloat(raw)
+					s.Load[i] = max(statFloat(raw), 0)
 				}
 			case "MemTotal:":
-				s.MemoryTotal = statNumber(fields[1]) * 1024
+				s.MemoryTotal = statBytes(fields[1])
 			case "MemAvailable:":
-				available = statNumber(fields[1]) * 1024
+				available = statBytes(fields[1])
 			case "MemFree:", "Buffers:", "Cached:":
-				free += statNumber(fields[1]) * 1024
+				hasMemFree = hasMemFree || fields[0] == "MemFree:"
+				value := statBytes(fields[1])
+				if value < 0 || value > math.MaxInt64-free {
+					return ServerStats{}, ErrMonitorUnavailable
+				}
+				free += value
 			case "SwapTotal:":
-				s.SwapTotal = statNumber(fields[1]) * 1024
+				s.SwapTotal = statBytes(fields[1])
 			case "SwapFree:":
-				swapFree = statNumber(fields[1]) * 1024
+				swapFree = statBytes(fields[1])
 			}
 		}
 	}
-	if s.cpuTotal <= 0 || s.MemoryTotal <= 0 {
+	if s.cpuTotal <= 0 || s.MemoryTotal <= 0 || s.Uptime < 0 || (available < 0 && !hasMemFree) {
 		return ServerStats{}, ErrMonitorUnavailable
 	}
-	if available == 0 {
+	if available < 0 {
 		available = free
+	}
+	if swapFree < 0 || swapFree > s.SwapTotal {
+		swapFree, s.SwapTotal = 0, 0
+	}
+	if !networkPresent {
+		s.received, s.sent = -1, -1
 	}
 	s.MemoryUsed = max(s.MemoryTotal-available, 0)
 	s.SwapUsed = max(s.SwapTotal-swapFree, 0)
-	if !prev.Time.IsZero() && now.After(prev.Time) && s.Uptime >= prev.Uptime {
+	if !prev.Time.IsZero() && now.After(prev.Time) && prev.Uptime > 0 && s.Uptime >= prev.Uptime {
 		total, idle := s.cpuTotal-prev.cpuTotal, s.cpuIdle-prev.cpuIdle
 		if total > 0 && idle >= 0 && idle <= total {
 			s.CPU = 100 * float64(total-idle) / float64(total)
 		}
 		seconds := now.Sub(prev.Time).Seconds()
-		if s.sent >= prev.sent && s.received >= prev.received {
+		if prev.sent >= 0 && prev.received >= 0 && s.sent >= prev.sent && s.received >= prev.received {
 			s.ReceivedPerSecond = int64(float64(s.received-prev.received) / seconds)
 			s.SentPerSecond = int64(float64(s.sent-prev.sent) / seconds)
 		}

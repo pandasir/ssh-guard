@@ -245,6 +245,9 @@ func (a *App) renderTofuModal(c *ui.Context) {
 			})
 		})
 		ui.Text(c, item.message).FontSize(13).LineHeight(1.5).TextColor(palette.TextSecondary)
+		if item.isMismatch && *ui.Local(panel, item, func() bool { return a.hasStoredHostMemory(item.endpoint.ID) }) {
+			ui.Text(c, a.tr("更换信任指纹将清除此主机的记忆和流程。", "Replacing this key will clear the host’s memory and runbooks.")).FontSize(13).TextColor(palette.Warn)
+		}
 
 		cardBg, cardBorder := palette.InputBg, palette.Border
 		if item.isMismatch {

@@ -234,7 +234,12 @@ func (a *App) closeTerminalAI() {
 }
 
 func (a *App) closePaneAI(pane *SessionTab) {
+	a.closePaneObservations(pane)
+	if a.hostMemory != nil && a.hostMemory.pane == pane {
+		a.closeHostMemory()
+	}
 	a.leaveAIPane(pane)
+	pane.closeAgent()
 	pane.forgetConversation()
 }
 
@@ -319,25 +324,57 @@ func (a *App) sendAI(d *terminalAI) {
 }
 
 func (a *App) startModelRequest(s store.AISettings, system, prompt string) (*aiRequest, error) {
+	return a.startReviewedRequest(s, system, prompt, nil)
+}
+
+func (a *App) startReviewedRequest(s store.AISettings, system, prompt string, source *fleetSources) (*aiRequest, error) {
+	return a.startScopedRequest(context.Background(), s, system, prompt, source, true)
+}
+
+// Background interpretations inherit the task's cancellation and send lease.
+// They must not postpone the vault's idle lock.
+func (a *App) startScopedRequest(parent context.Context, s store.AISettings, system, prompt string, source *fleetSources, activity bool) (*aiRequest, error) {
 	if !a.unlocked || !a.aiEnabled || s.Policy == ai.Disabled || system == "" {
 		return nil, store.ErrAISettingsChanged
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	key, err := a.store.AIKey(ctx, a.vault, s)
 	if err != nil {
 		cancel()
 		return nil, store.ErrAISettingsChanged
 	}
-	a.touchActivity()
+	if activity {
+		a.touchActivity()
+	}
 	req := &aiRequest{cancel: cancel}
 	url, model := s.BaseURL, s.Model
 	a.trackTeardown(func() {
 		defer cancel()
-		err := ai.Stream(ctx, url, model, key, system, prompt, func(delta string) {
-			req.mu.Lock()
-			req.output.WriteString(delta)
-			req.mu.Unlock()
-		})
+		var err error
+		if source != nil {
+			err = a.verifyFleetSources(ctx, source)
+			if err == nil && source.localComparison {
+				// Local statistics may involve hosts with stricter model policies.
+				err = a.validateFleetPolicy(ctx, source)
+			}
+			// Closing a window or changing a record elsewhere must also stop
+			// a streaming reply while this window is not drawing frames.
+			if err == nil {
+				watchDone := make(chan struct{})
+				go func() {
+					defer close(watchDone)
+					a.watchMemory(ctx, source, cancel)
+				}()
+				defer func() { cancel(); <-watchDone }()
+			}
+		}
+		if err == nil {
+			err = ai.Stream(ctx, url, model, key, system, prompt, func(delta string) {
+				req.mu.Lock()
+				req.output.WriteString(delta)
+				req.mu.Unlock()
+			})
+		}
 		crypto.Zeroize(key)
 		req.mu.Lock()
 		req.err, req.done = err, true

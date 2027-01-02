@@ -21,8 +21,16 @@ type shellHistory struct {
 	editor            CommandGuard
 	echo, pending     []byte
 	promptTail        []byte
-	writes            chan []byte
+	markedPrompt      bool
+	active            *CommandRecord
+	recent            []*CommandRecord
+	writes            chan historyWrite
 	done              chan struct{}
+}
+
+type historyWrite struct {
+	command []byte
+	record  *CommandRecord
 }
 
 // Use a bounded writer independent of the SSH output pump. Closing the
@@ -31,7 +39,7 @@ func newShellHistory(cfg BridgeConfig) *shellHistory {
 	if cfg.OnHistoryChange == nil || cfg.Host.ID <= 0 || cfg.Host.RouteMode == store.RoutePTYJump {
 		return nil
 	}
-	h := &shellHistory{writes: make(chan []byte, 16), done: make(chan struct{}), disabled: cfg.HistoryDisabled}
+	h := &shellHistory{writes: make(chan historyWrite, 16), done: make(chan struct{}), disabled: cfg.HistoryDisabled}
 	// Avoid retaining optional handshake callbacks and temporary credentials
 	// for the full lifetime of the writer.
 	st, vault, report := cfg.Store, cfg.Vault, cfg.OnHistoryChange
@@ -39,11 +47,16 @@ func newShellHistory(cfg BridgeConfig) *shellHistory {
 	h.editor.enabled = true
 	go func() {
 		defer close(h.done)
-		for cmd := range h.writes {
+		for item := range h.writes {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			err := st.AppendCommand(ctx, vault, host, cmd)
+			id, err := st.AppendCommandWithID(ctx, vault, host, item.command)
 			cancel()
-			clear(cmd)
+			clear(item.command)
+			if item.record != nil {
+				h.mu.Lock()
+				item.record.HistoryID = id
+				h.mu.Unlock()
+			}
 			report(err)
 		}
 	}()
@@ -52,6 +65,8 @@ func newShellHistory(cfg BridgeConfig) *shellHistory {
 
 func (h *shellHistory) reset() {
 	h.generation++
+	h.active = nil
+	h.markedPrompt = false
 	h.ready = false
 	h.editor.resetLocked()
 	clear(h.echo)
@@ -69,6 +84,8 @@ func (h *shellHistory) close() {
 	h.mu.Lock()
 	h.closed = true
 	h.reset()
+	clear(h.recent)
+	h.recent = nil
 	close(h.writes)
 	h.mu.Unlock()
 	<-h.done
@@ -81,46 +98,79 @@ func (s *LiveSession) SetHistoryEnabled(enabled bool) {
 		if h.disabled != disabled {
 			h.disabled = disabled
 			h.reset()
+			clear(h.recent)
+			h.recent = nil
 		}
 		h.mu.Unlock()
 	}
 }
 
-func (h *shellHistory) confirm() {
+func (h *shellHistory) confirm() *CommandRecord {
+	var record *CommandRecord
 	if len(h.pending) > 0 && store.HistoryEligible(h.pending) {
+		if h.markedPrompt {
+			record = &CommandRecord{ID: nextCommandID.Add(1)}
+		}
 		select {
-		case h.writes <- h.pending:
+		case h.writes <- historyWrite{command: h.pending, record: record}:
 			h.pending = nil
 		default: // History is best effort. Never stall the terminal.
+			record = nil
 		}
 	}
 	h.reset()
+	return record
 }
 
-func (h *shellHistory) observeMarker(payload []byte, primary bool) {
+func (h *shellHistory) observeMarker(payload []byte, primary bool, completion *CommandCompletion) commandMarker {
 	if h == nil || len(payload) < 5 || !bytes.HasPrefix(payload, []byte("133;")) || len(payload) > 5 && payload[5] != ';' {
-		return
+		return commandMarker{}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.disabled || h.closed {
-		return
+		return commandMarker{}
 	}
 	switch payload[4] {
-	case 'A', 'D':
+	case 'A':
 		h.integrated = true
 		h.reset()
+		h.markedPrompt = true
+	case 'D':
+		h.integrated = true
+		record := h.active
+		h.reset()
+		if record == nil || completion == nil || len(payload) > 6 && payload[6] != ';' && !completion.HasCode {
+			return commandMarker{}
+		}
+		record.CommandCompletion = *completion
+		record.CompletedAt = time.Now()
+		if len(h.recent) < commandRecordLimit {
+			h.recent = append(h.recent, nil)
+		}
+		copy(h.recent[1:], h.recent)
+		h.recent[0] = record
+		return commandMarker{id: record.ID, end: true}
 	case 'B':
 		if primary {
 			h.integrated = true
+			marked := h.markedPrompt && !h.ready
 			h.reset()
+			h.markedPrompt = marked
 			h.ready = true
+		} else {
+			h.markedPrompt = false
+			h.active = nil
 		}
 	case 'C':
 		if h.integrated {
-			h.confirm()
+			h.active = h.confirm()
+			if h.active != nil {
+				return commandMarker{id: h.active.ID}
+			}
 		}
 	}
+	return commandMarker{}
 }
 
 func (h *shellHistory) observeOutput(data []byte, alt bool) {
@@ -178,6 +228,13 @@ func (h *shellHistory) input(p []byte, blocked bool) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// Input outside the prompt may be answering an authentication challenge. Discard
+	// the entire command association without examining that input.
+	if h.active != nil || h.pending != nil {
+		h.active = nil
+		h.markedPrompt = false
+		return
+	}
 	if h.closed || h.disabled || !h.ready {
 		return
 	}

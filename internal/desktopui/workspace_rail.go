@@ -5,6 +5,7 @@ import "github.com/egoist/mygo/ui"
 const workspaceRailWidth float32 = 48
 
 var (
+	iconAgent              = workspaceIcon(`<path d="M10 3c1.2 5.6 2 6.8 7 8-5 1.2-5.8 2.4-7 8-1.2-5.6-2-6.8-7-8 5-1.2 5.8-2.4 7-8ZM19 2v5m-2.5-2.5h5M18 16v5m-2.5-2.5h5"/>`)
 	iconRailHostsSVG       = workspaceIcon(`<rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M6.5 6.5h1m-1 11h1"/>`)
 	iconRailTerminalSVG    = workspaceIcon(`<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 9l3 3-3 3m6 0h4"/>`)
 	iconRailHistorySVG     = workspaceIcon(`<path d="M3 5v5h5M3.6 10a8.5 8.5 0 1 1 1 7M12 7.5V12l3.2 2.2"/>`)
@@ -42,6 +43,14 @@ func (a *App) renderWorkspaceRail(c *ui.Context, active *SessionTab) {
 		}
 		if active != nil {
 			ui.Box(c).Size(20, 1).Background(colors(c).Divider)
+			if a.canDiagnose(active) {
+				label := a.tr("AI 排查", "AI Diagnosis")
+				selected := a.aiChat != nil && a.aiChat.diagnose
+				tool := button("ai-diagnose", iconAgent, label, label, selected).OnClick(a.openAgent)
+				if !selected && active.waitingForAgent() {
+					tool.Background(colors(c).WarnBg).Tooltip(a.tr("排查等待确认", "Diagnosis needs input"))
+				}
+			}
 			label := a.tr("命令片段", "Snippets")
 			tip := label + " (" + a.paletteShortcut("⌘⇧P", "Ctrl+Shift+P") + ")"
 			button("snippets", iconRailTerminalSVG, label, tip, a.snippets != nil).OnClick(a.openSnippetPanel)
@@ -49,6 +58,10 @@ func (a *App) renderWorkspaceRail(c *ui.Context, active *SessionTab) {
 		if supportsHistory(active) {
 			label := a.tr("命令历史", "Command History")
 			button("history", iconRailHistorySVG, label, label, a.history.dialog != nil).OnClick(a.openHistory)
+		}
+		if len(a.observations) > 0 {
+			label := a.tr("观察任务", "Observations")
+			button("observations", iconObservation, label, label, a.observation != nil).OnClick(a.showObservations)
 		}
 
 		ui.Spacer(c)

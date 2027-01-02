@@ -4,9 +4,56 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAgentDiagnosticAuditRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := Host{ID: 1, Name: "host", Address: "private-endpoint", Username: "private-login"}
+	d := DiagnosticAudit{TaskID: "task", Check: "service", Step: 3, Attempt: 1, Version: 2}
+	for _, outcome := range []string{"timeout", "cancelled", "interrupted"} {
+		d.OperationID = "op-" + outcome
+		if err := s.BeginDiagnostic(t.Context(), host, d, "session", false); err != nil {
+			t.Fatal(err)
+		}
+		if outcome == "interrupted" {
+			continue
+		}
+		if err := s.FinishDiagnostic(t.Context(), d.OperationID, outcome, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FinishDiagnostic(t.Context(), d.OperationID, "success", false); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("late result replaced %s: %v", outcome, err)
+		}
+	}
+	if err := s.RecordDiagnosticSkip(t.Context(), host, d.TaskID, "op-skip", "config", 4, 1, d.Version, "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	rows, err := reopened.ListAuditLogs(10)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	want := map[string]string{"op-timeout": "timeout", "op-cancelled": "cancelled", "op-interrupted": "unknown", "op-skip": "blocked"}
+	for _, row := range rows {
+		if row.Result != want[row.OperationID] || row.BatchID != d.TaskID || !strings.Contains(row.Detail, `"mode":"diagnose"`) || strings.Contains(row.Detail, "private-") {
+			t.Errorf("incorrect diagnostic outcome: %+v", row)
+		}
+	}
+}
 
 func TestDiagnosticAuditIsSingleUseAndMetadataOnly(t *testing.T) {
 	s := backupTestStore(t)

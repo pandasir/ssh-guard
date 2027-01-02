@@ -44,6 +44,12 @@ func validRemoteText(data []byte) bool {
 
 // OpenRemoteText returns owned bytes that the caller must clear on dismissal.
 func (s *LiveSession) OpenRemoteText(ctx context.Context, remote string) ([]byte, *RemoteTextRevision, error) {
+	return s.openRemoteText(ctx, remote, nil)
+}
+
+// A reviewed change can require stronger path and ownership checks than the
+// manual editor. Keep the same byte bounds and cancellation lifecycle.
+func (s *LiveSession) openRemoteText(ctx context.Context, remote string, check remoteReadCheck) ([]byte, *RemoteTextRevision, error) {
 	if !path.IsAbs(remote) || path.Clean(remote) != remote || strings.IndexFunc(remote, unicode.IsControl) >= 0 {
 		return nil, nil, ErrRemoteTextUnsupported
 	}
@@ -55,6 +61,11 @@ func (s *LiveSession) OpenRemoteText(ctx context.Context, remote string) ([]byte
 	)
 	err := s.auditSFTP(ctx, "SFTP_DOWNLOAD", remote, "", "", nil, func(progress *transferMeter) error {
 		return s.withSFTP(ctx, func(ctx context.Context, access *sftpAccess) error {
+			if check != nil {
+				if err := verifyRemoteDirPath(access.client, path.Dir(remote)); err != nil {
+					return err
+				}
+			}
 			base, err := access.client.lstat(remote)
 			if err != nil {
 				return err
@@ -64,7 +75,7 @@ func (s *LiveSession) OpenRemoteText(ctx context.Context, remote string) ([]byte
 			}
 			// The tracked size bounds allocation even if the remote file grows.
 			data := make([]byte, base.Size())
-			read, err := readRemoteText(ctx, access.client, remote, base, bytes.NewBuffer(data[:0]), progress)
+			read, err := readRemoteText(ctx, access.client, remote, base, bytes.NewBuffer(data[:0]), progress, check)
 			if err == nil && (read != len(data) || !validRemoteText(data)) {
 				err = ErrRemoteTextUnsupported
 			}
@@ -106,7 +117,7 @@ func (s *LiveSession) SaveRemoteText(ctx context.Context, revision *RemoteTextRe
 		return s.withSFTPRelease(ctx, func(ctx context.Context, access *sftpAccess) error {
 			verify := func(client *sftpProtocol) error {
 				digest := sha256.New()
-				if _, err := readRemoteText(ctx, client, remote, revision.info, digest, nil); err != nil {
+				if _, err := readRemoteText(ctx, client, remote, revision.info, digest, nil, nil); err != nil {
 					return err
 				}
 				if !bytes.Equal(digest.Sum(nil), revision.digest[:]) {
@@ -120,13 +131,19 @@ func (s *LiveSession) SaveRemoteText(ctx context.Context, revision *RemoteTextRe
 			if err := verify(access.client); err != nil {
 				return err
 			}
-			return access.publishRemoteFile(ctx, remote, true, verify, bytes.NewReader(owned), int64(len(owned)), progress, revision.info.Mode().Perm())
+			return access.publishRemoteFile(ctx, remote, true, verify, bytes.NewReader(owned), int64(len(owned)), progress, revision.info.Mode().Perm(), nil)
 		}, func() { clear(owned) })
 	})
 }
 
-func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, expected fs.FileInfo, dst io.Writer, progress *transferMeter) (_ int, result error) {
-	if err := verifyRemoteEntry(client, remote, expected); err != nil {
+type remoteReadCheck func(*sftpProtocol, string, fs.FileInfo) error
+
+func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, expected fs.FileInfo, dst io.Writer, progress *transferMeter, check remoteReadCheck) (_ int, result error) {
+	strict := check != nil
+	if check == nil {
+		check = verifyRemoteEntry
+	}
+	if err := check(client, remote, expected); err != nil {
 		return 0, errors.Join(ErrRemoteTextChanged, err)
 	}
 	src, err := client.open(remote, false)
@@ -138,7 +155,7 @@ func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, ex
 	if err != nil {
 		return 0, err
 	}
-	if !sameRemoteEntry(expected, info) {
+	if !sameRemoteEntry(expected, info) || strict && !sameReviewedPermissions(expected, info) {
 		return 0, ErrRemoteTextChanged
 	}
 	size := info.Size()
@@ -151,7 +168,7 @@ func readRemoteText(ctx context.Context, client *sftpProtocol, remote string, ex
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := verifyRemoteEntry(client, remote, expected); err != nil {
+	if err := check(client, remote, expected); err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrRemoteTextChanged, err)
 	}
 	return int(size), nil

@@ -107,7 +107,7 @@ func (s *LiveSession) copyRemoteItem(ctx context.Context, destination *LiveSessi
 			}
 			_ = writer.CloseWithError(err)
 		}()
-		err := dst.publishRemoteFile(ctx, item.Target, item.Conflict, verify, reader, item.sourceMeta.Size(), meter, 0o600)
+		err := dst.publishRemoteFile(ctx, item.Target, item.Conflict, verify, reader, item.sourceMeta.Size(), meter, 0o600, nil)
 		cancel()
 		_ = reader.Close()
 		<-done

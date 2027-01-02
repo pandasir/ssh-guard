@@ -40,37 +40,51 @@ func ClearHistoryBuffers(entries []HistoryEntry) {
 // Link writes to the identity the user was actually connected to. An edit in
 // another window may already have repointed this host ID at a different user.
 func (s *Store) AppendCommand(ctx context.Context, vault *crypto.Vault, host Host, cmd []byte) error {
+	_, err := s.AppendCommandWithID(ctx, vault, host, cmd)
+	return err
+}
+
+// AppendCommandWithID returns the committed row for one submission. An
+// ineligible command or changed host has no associated history row.
+func (s *Store) AppendCommandWithID(ctx context.Context, vault *crypto.Vault, host Host, cmd []byte) (int64, error) {
 	if host.ID <= 0 || !HistoryEligible(cmd) {
-		return nil
+		return 0, nil
 	}
 	revision, err := vault.Revision()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	env, err := vault.EncryptSecret(cmd)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO command_history(host_id,created_at,enc_cmd_dek,enc_cmd_data)
 		SELECT id,?,?,? FROM hosts WHERE id=? AND address=? AND port=? AND username=?`,
 		time.Now().Unix(), env.EncDEK, env.EncSecret, host.ID, host.Address, host.Port, host.Username)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		return err
+		return 0, err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM command_history WHERE host_id=? AND id IN
 		(SELECT id FROM command_history WHERE host_id=? ORDER BY id DESC LIMIT -1 OFFSET ?)`, host.ID, host.ID, HistoryLimit)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return commitVaultWrite(ctx, tx, vault, revision)
+	if err := commitVaultWrite(ctx, tx, vault, revision); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // The caller owns the plaintext and must clear it on focus change or lock.

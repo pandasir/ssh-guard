@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,49 @@ const (
 	fleetItemLimit   = sshproxy.MaxDiagnosticOutputBytes
 	fleetParallelism = 4
 )
+
+// The monitor, one-shot fleet checks and scheduled observations share a
+// four-host limit. Waiting for a busy host never occupies another slot.
+type sampleSlots struct {
+	mu      sync.Mutex
+	active  map[int64]bool
+	changed chan struct{}
+}
+
+func (a *App) acquireSample(ctx context.Context, hostID int64) (func(), error) {
+	if hostID <= 0 {
+		return func() {}, ctx.Err()
+	}
+	s := &a.sampleSlots
+	s.mu.Lock()
+	if s.active == nil {
+		s.active = make(map[int64]bool)
+		s.changed = make(chan struct{})
+	}
+	for s.active[hostID] || len(s.active) >= fleetParallelism {
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+		s.mu.Lock()
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.active[hostID] = true
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.active, hostID)
+		close(s.changed)
+		s.changed = make(chan struct{})
+		s.mu.Unlock()
+	}, nil
+}
 
 type fleetRun struct {
 	fleetExecution
@@ -305,6 +349,12 @@ func (a *App) executeFleetItem(parent, auditCtx context.Context, run fleetExecut
 		result.Status = "invalid"
 	default:
 		result.Status = ai.FleetEligible(item.step, item.prior)
+	}
+	if result.Status == "" {
+		release, err := a.acquireSample(ctx, target.host.ID)
+		if err == nil {
+			defer release()
+		}
 	}
 	if result.Status == "" && validate(ctx) != nil {
 		result.Status = "invalid"

@@ -23,7 +23,8 @@ var (
 	errDiagnosticAudit       = errors.New("诊断连接审计未完成")
 )
 
-// DiagnosticCommand is the entire catalog. A model may select an ID only.
+// DiagnosticCommand is the entire static fleet catalog. Agent checks have
+// their own scope and must never become valid batch plan steps.
 func DiagnosticCommand(check string) string {
 	switch check {
 	case "disk":
@@ -41,6 +42,7 @@ const MaxDiagnosticOutputBytes = 64 << 10
 
 type DiagnosticApproval struct {
 	TaskID, OperationID    string
+	SessionID              string // Required for a check bound to an interactive agent task.
 	Step, Attempt, Version int
 	MaxOutputBytes         int // A positive task allowance can lower the per-check limit.
 	Expires                time.Time
@@ -52,16 +54,20 @@ type DiagnosticResult struct {
 	CommandResult
 	Status     string
 	AuditError bool
+	Facts      map[string]int64 // Validated fields eligible for separate sharing approval.
 }
 
 type diagnosticBinding struct {
-	check      string
-	store      *store.Store
-	vault      *crypto.Vault
-	revision   uint64
-	route      []store.Host
-	identities [][32]byte
-	patterns   []string
+	check       string
+	agent       *AgentScope
+	remediation *remediationCommand
+	observation *ObservationScope
+	store       *store.Store
+	vault       *crypto.Vault
+	revision    uint64
+	route       []store.Host
+	identities  [][32]byte
+	patterns    []string
 }
 
 // The digest stays in memory. It also covers a shared credential replaced
@@ -153,7 +159,14 @@ func matchesDiagnosticSource(host, current store.Host) bool {
 
 func PrepareDiagnostic(ctx context.Context, st *store.Store, vault *crypto.Vault, host store.Host, check string) (*ScriptPlan, error) {
 	command := DiagnosticCommand(check)
-	if command == "" || !diagnosticHost(host) || st == nil || vault == nil {
+	if command == "" {
+		return nil, ErrDiagnosticUnavailable
+	}
+	return prepareDiagnostic(ctx, st, vault, host, check, command, nil)
+}
+
+func prepareDiagnostic(ctx context.Context, st *store.Store, vault *crypto.Vault, host store.Host, check, command string, agent *AgentScope) (*ScriptPlan, error) {
+	if !diagnosticHost(host) || st == nil || vault == nil {
 		return nil, ErrDiagnosticUnavailable
 	}
 	revision, err := vault.Revision()
@@ -168,7 +181,7 @@ func PrepareDiagnostic(ctx context.Context, st *store.Store, vault *crypto.Vault
 	if err != nil {
 		return nil, ErrDiagnosticInvalid
 	}
-	binding := &diagnosticBinding{check: check, store: st, vault: vault, revision: revision, route: route}
+	binding := &diagnosticBinding{check: check, agent: agent, store: st, vault: vault, revision: revision, route: route}
 	for _, h := range route {
 		if !diagnosticHost(h) || h.KnownHostFP == "" {
 			return nil, ErrDiagnosticUnavailable
@@ -178,6 +191,10 @@ func PrepareDiagnostic(ctx context.Context, st *store.Store, vault *crypto.Vault
 			return nil, ErrDiagnosticInvalid
 		}
 		binding.identities = append(binding.identities, identity)
+	}
+	if command == "" {
+		// Pure SFTP operations have no shell command to match against a guard.
+		return &ScriptPlan{host: *current, expires: time.Now().Add(time.Minute), diagnostic: binding}, nil
 	}
 	return prepareScript(ctx, st, vault, *current, command, binding)
 }
@@ -190,11 +207,27 @@ func (p *ScriptPlan) validateDiagnostic(ctx context.Context, approval Diagnostic
 	if approval.Validate == nil || approval.Validate(ctx) != nil {
 		return ErrDiagnosticInvalid
 	}
-	fresh, err := PrepareDiagnostic(ctx, b.store, b.vault, p.host, b.check)
+	var fresh *ScriptPlan
+	var err error
+	if b.agent != nil || b.remediation != nil {
+		if live == nil || live.session == nil || approval.SessionID == "" || live.SessionID() != approval.SessionID {
+			return ErrDiagnosticInvalid
+		}
+	}
+	switch {
+	case b.observation != nil:
+		fresh, err = PrepareObservation(ctx, b.store, b.vault, p.host, *b.observation, b.check)
+	case b.remediation != nil:
+		fresh, err = PrepareRemediationCommand(ctx, b.store, b.vault, p.host, b.check, b.remediation.service, b.remediation.config)
+	case b.agent != nil:
+		fresh, err = PrepareAgentCheck(ctx, b.store, b.vault, p.host, *b.agent, b.check)
+	default:
+		fresh, err = PrepareDiagnostic(ctx, b.store, b.vault, p.host, b.check)
+	}
 	if err != nil {
 		return err
 	}
-	if fresh.diagnostic.revision != b.revision || !slices.Equal(fresh.diagnostic.identities, b.identities) ||
+	if fresh.command != p.command || fresh.diagnostic.revision != b.revision || !slices.Equal(fresh.diagnostic.identities, b.identities) ||
 		!slices.Equal(fresh.diagnostic.patterns, b.patterns) ||
 		!slices.Equal(fresh.rules, p.rules) || fresh.confirm != p.confirm {
 		return ErrDiagnosticInvalid
@@ -240,7 +273,7 @@ func diagnosticBeforeExec(ctx context.Context, deadline time.Time, err error) Di
 }
 
 func (p *ScriptPlan) RunDiagnostic(ctx context.Context, cfg BridgeConfig, live *LiveSession, approval DiagnosticApproval) (result DiagnosticResult) {
-	if p == nil || p.diagnostic == nil || !p.used.CompareAndSwap(false, true) {
+	if p == nil || p.diagnostic == nil || p.diagnostic.remediation != nil || p.diagnostic.observation != nil || !p.used.CompareAndSwap(false, true) {
 		return diagnosticFailure("invalid", ErrDiagnosticInvalid)
 	}
 	b := p.diagnostic
@@ -271,12 +304,17 @@ func (p *ScriptPlan) RunDiagnostic(ctx context.Context, cfg BridgeConfig, live *
 		result.AuditError = result.AuditError || transportAuditError || err != nil
 	}()
 	if cfg.Store != b.store || cfg.Vault != b.vault || cfg.Host == nil || !matchesDiagnosticSource(*cfg.Host, p.host) ||
-		p.command != DiagnosticCommand(b.check) || cfg.EphemeralTrust != nil || len(cfg.EphemeralPassword) != 0 {
+		cfg.EphemeralTrust != nil || len(cfg.EphemeralPassword) != 0 {
 		return diagnosticFailure("invalid", ErrDiagnosticInvalid)
 	}
 	deadline := approval.Expires
 	if p.expires.Before(deadline) {
 		deadline = p.expires
+	}
+	if b.agent != nil {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
 	}
 	pre, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -314,12 +352,44 @@ func (p *ScriptPlan) RunDiagnostic(ctx context.Context, cfg BridgeConfig, live *
 		}
 		override = true
 	}
-	result.CommandResult, submitted = live.runCheckedCommand(ctx, p.command, pre, func() error {
+	validate := func() error {
 		return p.validateDiagnostic(pre, approval, live)
-	})
-	if !submitted {
-		return diagnosticBeforeExec(ctx, deadline, result.Err)
 	}
+	if b.agent != nil {
+		result, submitted = live.runAgentCheck(pre, *b.agent, b.check, p.command, validate)
+		for key, value := range result.Facts {
+			if !AgentFactAllowed(b.check, key, value) {
+				result.Status, result.Err = "unavailable", ErrDiagnosticUnavailable
+				break
+			}
+		}
+	} else {
+		var command CommandResult
+		command, submitted = live.runCheckedCommand(ctx, p.command, pre, validate)
+		result = diagnosticOutcome(ctx, deadline, command, submitted)
+	}
+	limit := MaxDiagnosticOutputBytes
+	if approval.MaxOutputBytes > 0 {
+		limit = min(limit, approval.MaxOutputBytes)
+	}
+	if len(result.Output) > limit {
+		for limit > 0 && !utf8.RuneStart(result.Output[limit]) {
+			limit--
+		}
+		result.Output = strings.Clone(result.Output[:limit])
+		result.Truncated = true
+	}
+	if result.Truncated || result.Status != "success" {
+		result.Facts = nil
+	}
+	return result
+}
+
+func diagnosticOutcome(ctx context.Context, deadline time.Time, command CommandResult, submitted bool) DiagnosticResult {
+	if !submitted {
+		return diagnosticBeforeExec(ctx, deadline, command.Err)
+	}
+	result := DiagnosticResult{CommandResult: command}
 	var exit *ssh.ExitError
 	switch {
 	case result.Err == nil:
@@ -334,18 +404,6 @@ func (p *ScriptPlan) RunDiagnostic(ctx context.Context, cfg BridgeConfig, live *
 		result.Status, result.Err = "unavailable", ErrDiagnosticUnavailable
 	default:
 		result.Status, result.Err = "unknown", io.ErrUnexpectedEOF
-	}
-	// Limit the normalized UTF-8 output before the deferred audit records it.
-	limit := MaxDiagnosticOutputBytes
-	if approval.MaxOutputBytes > 0 {
-		limit = min(limit, approval.MaxOutputBytes)
-	}
-	if len(result.Output) > limit {
-		for limit > 0 && !utf8.RuneStart(result.Output[limit]) {
-			limit--
-		}
-		result.Output = strings.Clone(result.Output[:limit])
-		result.Truncated = true
 	}
 	return result
 }

@@ -222,6 +222,11 @@ func (t *immediateTx) Commit() error {
 	}
 	t.closed = true
 	_, err := t.conn.ExecContext(context.Background(), "COMMIT")
+	if err != nil {
+		// A failed SQLite COMMIT can leave the transaction active. Roll it
+		// back before the connection returns to the store's single slot.
+		_, _ = t.conn.ExecContext(context.Background(), "ROLLBACK")
+	}
 	_ = t.conn.Close()
 	return err
 }

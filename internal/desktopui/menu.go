@@ -29,6 +29,7 @@ const (
 	menuIDCommandPalette    = "view.command_palette"
 	menuIDGenerateCommand   = "terminal.ai_generate"
 	menuIDAIChat            = "terminal.ai_chat"
+	menuIDAgent             = "terminal.agent"
 	menuIDAIComplete        = "terminal.ai_complete"
 	menuIDAISettings        = "terminal.ai_settings"
 	menuIDSnippets          = "terminal.snippets"
@@ -82,6 +83,7 @@ type menuState struct {
 	canFind         bool
 	canSnippets     bool
 	canGenerate     bool
+	canDiagnose     bool
 	canCompleteAI   bool
 	canClear        bool
 	canSplit        bool
@@ -283,6 +285,11 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Label:       a.tr("AI 生成命令…", "Generate Command with AI…"),
 			Accelerator: menuShortcut(goos, "Cmd+I", "Ctrl+Alt+I"),
 			Click:       func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.generateCommand) },
+		},
+		{
+			ID:    menuIDAgent,
+			Label: a.tr("AI 排查", "AI Diagnosis"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.openAgent) },
 		},
 		{
 			ID:    menuIDAIChat,
@@ -820,6 +827,7 @@ func (a *App) computeMenuState() menuState {
 		canFind:         a.canFindTerminal(active),
 		canSnippets:     unlocked && !a.hasSecurityPromptOpen(active),
 		canGenerate:     unlocked && !blocking && a.canUseTerminalAI(active),
+		canDiagnose:     unlocked && !blocking && a.canDiagnose(active),
 		canCompleteAI:   unlocked && !blocking && a.canCompleteCommand(active),
 		canClear:        hasTabs && !blocking,
 		canSplit:        unlocked && !blocking && a.canSplitActiveSSH(),
@@ -878,6 +886,7 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDTerminalFind, next.canFind)
 	setEnabled(menuIDGenerateCommand, next.canGenerate)
 	setEnabled(menuIDAIChat, next.canGenerate)
+	setEnabled(menuIDAgent, next.canDiagnose)
 	setEnabled(menuIDAIComplete, next.canCompleteAI)
 	setEnabled(menuIDAISettings, next.unlocked)
 	setEnabled(menuIDSnippets, next.canSnippets)

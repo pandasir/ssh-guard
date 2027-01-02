@@ -8,7 +8,48 @@ import (
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema, jumpServerSchema, tunnelStartupSchema, aiSettingsSchema, inventoryRevisionSchema(), recordingSourceSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema, jumpServerSchema, tunnelStartupSchema, aiSettingsSchema, inventoryRevisionSchema(), recordingSourceSchema, hostMemorySchema}
+
+// Keep a generation even when the encrypted row is absent. An old enable
+// dialog cannot recreate memory after a clear or a trust removal/re-add.
+const hostMemorySchema = `
+ALTER TABLE hosts ADD COLUMN memory_generation INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE ai_host_memory (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	host_id INTEGER NOT NULL UNIQUE REFERENCES hosts(id) ON DELETE CASCADE,
+	revision INTEGER NOT NULL CHECK (revision > 0),
+	enc_memory_dek TEXT NOT NULL CHECK (enc_memory_dek <> ''),
+	enc_memory_data TEXT NOT NULL CHECK (enc_memory_data <> '')
+);
+-- A data-only replacement must invalidate lightweight reference checks too.
+-- Master password rotation touches only the wrapper and keeps the revision.
+CREATE TRIGGER invalidate_replaced_memory AFTER UPDATE OF enc_memory_data ON ai_host_memory
+WHEN OLD.revision = NEW.revision AND OLD.enc_memory_data <> NEW.enc_memory_data
+BEGIN
+	UPDATE ai_host_memory SET revision = revision + 1 WHERE id = NEW.id;
+END;
+CREATE TRIGGER clear_memory_after_identity_edit
+AFTER UPDATE OF address, port, username ON hosts
+WHEN OLD.address <> NEW.address OR OLD.port <> NEW.port OR OLD.username <> NEW.username
+BEGIN
+	DELETE FROM ai_host_memory WHERE host_id = OLD.id;
+	UPDATE hosts SET memory_generation = memory_generation + 1 WHERE id = OLD.id;
+END;
+CREATE TRIGGER clear_memory_after_trust_removal
+AFTER DELETE ON known_hosts
+BEGIN
+	DELETE FROM ai_host_memory WHERE host_id = OLD.host_id;
+	UPDATE hosts SET memory_generation = memory_generation + 1 WHERE id = OLD.host_id;
+END;
+CREATE TRIGGER clear_memory_after_trust_change
+AFTER UPDATE ON known_hosts
+WHEN OLD.host_id <> NEW.host_id OR OLD.address <> NEW.address OR OLD.port <> NEW.port
+	OR OLD.key_type <> NEW.key_type OR OLD.fingerprint <> NEW.fingerprint OR OLD.public_key_b64 <> NEW.public_key_b64
+BEGIN
+	DELETE FROM ai_host_memory WHERE host_id = OLD.host_id;
+	UPDATE hosts SET memory_generation = memory_generation + 1 WHERE id = OLD.host_id;
+END;
+`
 
 // Existing recordings cannot be attributed to today's route retroactively.
 const recordingSourceSchema = `

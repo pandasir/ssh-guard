@@ -1615,11 +1615,147 @@ new file mode 100644
 +	}
 +	return x0, y0, x1, y1, !s.rectangle || y0 == y1, startOK && endOK
 +}
+diff --git a/plugins/terminal/command_rows.go b/plugins/terminal/command_rows.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/command_rows.go
+@@ -0,0 +1,131 @@
++package terminal
++
++import "github.com/egoist/mygo/plugins/terminal/internal/vt"
++
++// A source can terminate reads exactly at acknowledged OSC 133 C and D
++// markers. Anchor the grid at that instant, without copying any PTY text.
++type commandSource interface {
++	TerminalCommandMarker() (id uint64, end bool)
++}
++
++type commandRows struct {
++	id         uint64
++	start, end vt.TrackedCell
++}
++
++func (r *commandRows) free() {
++	r.start.Free()
++	r.end.Free()
++	*r = commandRows{}
++}
++
++func (t *Terminal) forgetCommandRows() {
++	for i := range t.output.commands {
++		t.output.commands[i].free()
++	}
++	t.output.commands = nil
++}
++
++func (t *Terminal) trackCommandRows() {
++	source, ok := t.src.(commandSource)
++	if !ok {
++		return
++	}
++	id, end := source.TerminalCommandMarker()
++	if id == 0 || !t.outputReady() {
++		return
++	}
++	// Only whole rows on the main screen are stable. A prompt could redraw
++	// a partial final line in place before the user requests the snapshot.
++	x, y := t.term.Cursor()
++	if x != 0 {
++		return
++	}
++	y += t.term.ScrollbackRows()
++	commands := t.output.commands
++	if end {
++		if len(commands) > 0 && commands[len(commands)-1].id == id {
++			commands[len(commands)-1].end = t.term.TrackScreenCell(0, y)
++		}
++		return
++	}
++	cols, _ := t.term.Size()
++	if _, blank := t.term.CopyScreenRow(nil, y, cols, true); !blank {
++		return
++	}
++	start := t.term.TrackScreenCell(0, y)
++	if start == 0 {
++		return
++	}
++	if len(commands) == 8 {
++		commands[0].free()
++		commands = commands[1:]
++	}
++	t.output.commands = append(commands, commandRows{id: id, start: start})
++}
++
++// CommandRow locates the command immediately before its first output row.
++// Called by the UI thread after View. No history or text is copied. A valid
++// off-screen location is returned as-is so it never points to a different row.
++func (t *Terminal) CommandRow(id uint64) (top, height float32, ok bool) {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	v := t.v
++	if id == 0 || v == nil || v.scale <= 0 || v.cellH <= 0 || !t.outputReady() {
++		return 0, 0, false
++	}
++	for _, r := range t.output.commands {
++		if r.id != id || r.end == 0 {
++			continue
++		}
++		x, y, err := r.start.ScreenPoint()
++		first, valid := t.outputStart()
++		if err != nil || x != 0 || !valid || y <= first {
++			break
++		}
++		row := y - 1 - int(t.term.Scrollbar().Offset)
++		return float32(v.oy + row*v.cellH) / v.scale, float32(v.cellH) / v.scale, true
++	}
++	return 0, 0, false
++}
++
++// Resolve both anchors under the same lock used by OutputContext. The row
++// at the end anchor belongs to the following prompt and is always excluded.
++func (t *Terminal) commandOutput(id uint64, first, maxBytes int) (string, int, error) {
++	for _, r := range t.output.commands {
++		if r.id != id || r.end == 0 {
++			continue
++		}
++		x0, y0, err0 := r.start.ScreenPoint()
++		x1, y1, err1 := r.end.ScreenPoint()
++		if err0 != nil || err1 != nil || x0 != 0 || x1 != 0 || y0 < first || y0 >= y1 {
++			break
++		}
++		if y0 > 0 {
++			if wrap, valid := t.term.ScreenWrap(y0 - 1); !valid || wrap {
++				break
++			}
++		}
++		cols, _ := t.term.Size()
++		buf := make([]byte, min(maxBytes, 64<<10))
++		defer clear(buf)
++		offset := len(buf)
++		for y := y1 - 1; y >= y0; y-- {
++			wrap, valid := t.term.ScreenWrap(y)
++			if !valid || y == y1-1 && wrap || offset == 0 {
++				return "", 0, errOutputUnavailable
++			}
++			if y < y1-1 && !wrap {
++				offset--
++				buf[offset] = '\n'
++			}
++			n, valid := t.term.CopyScreenRow(buf[:offset], y, cols, !wrap)
++			if !valid {
++				return "", 0, errOutputUnavailable
++			}
++			offset -= n
++		}
++		return string(buf[offset:]), y0, nil
++	}
++	return "", 0, errOutputUnavailable
++}
 diff --git a/plugins/terminal/recent_lines.go b/plugins/terminal/recent_lines.go
 new file mode 100644
 --- /dev/null
 +++ b/plugins/terminal/recent_lines.go
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,380 @@
 +package terminal
 +
 +import (
@@ -1643,6 +1779,7 @@ new file mode 100644
 +	after     bool           // anchor is the last excluded row on a full screen
 +	uncertain bool           // wait for a verified clear
 +	control   outputControl
++	commands  []commandRows
 +}
 +
 +// Only classify commands which can move old rows down or reset the boundary.
@@ -1651,11 +1788,13 @@ new file mode 100644
 +type outputControl struct {
 +	escape        byte
 +	continuations int
++	mode          int
 +}
 +
 +const (
 +	outputMove = iota + 1
 +	outputErase
++	outputRedraw
 +)
 +
 +func (s *outputControl) feed(b byte) int {
@@ -1673,6 +1812,7 @@ new file mode 100644
 +		s.continuations = 1
 +	case b == 0x1b || b == 0x9b:
 +		s.escape = b
++		s.mode = 0
 +	case b == 0x8d: // C1 reverse index
 +		return outputMove
 +	case b == 0x18 || b == 0x1a: // CAN / SUB
@@ -1688,7 +1828,13 @@ new file mode 100644
 +			return outputMove
 +		case 'c': // RIS
 +			return outputErase
++		case '8': // DECRC
++			return outputRedraw
 +		}
++	case s.escape == 0x9b && b >= '0' && b <= '9':
++		s.mode = (s.mode*10 + int(b-'0')) % 100000
++	case s.escape == 0x9b && b == ';':
++		s.mode = 0
 +	case s.escape == 0x9b && b >= 0x40:
 +		s.escape = 0
 +		switch b {
@@ -1696,6 +1842,12 @@ new file mode 100644
 +			return outputMove
 +		case 'J': // ED, including erase-scrollback
 +			return outputErase
++		case 'A', 'F', 'H', 'M', 'S', 'd', 'f', 'r', 'u':
++			return outputRedraw
++		case 'h', 'l':
++			if s.mode == 47 || s.mode == 1047 || s.mode == 1049 {
++				return outputRedraw
++			}
 +		}
 +	}
 +	return 0
@@ -1721,6 +1873,12 @@ new file mode 100644
 +			continue
 +		}
 +		event := t.output.control.feed(b)
++		if event != 0 && len(t.output.commands) != 0 {
++			t.forgetCommandRows()
++		}
++		if event == outputRedraw {
++			continue
++		}
 +		if event == 0 || current == 0 || read != current || t.output.anchor == 0 && !t.output.uncertain {
 +			continue
 +		}
@@ -1764,6 +1922,7 @@ new file mode 100644
 +}
 +
 +func (t *Terminal) markOutput(epoch uint64) {
++	t.forgetCommandRows()
 +	t.output.epoch = epoch
 +	if t.term.AltScreen() {
 +		t.setOutputBoundary(-1)
@@ -1840,6 +1999,7 @@ new file mode 100644
 +// tracked cell on the active screen can stay at its old row. Re-establish
 +// the boundary and keep a previously eligible prompt only if it survived.
 +func (t *Terminal) clearScreenOutput(seq []byte, cursor int) {
++	t.forgetCommandRows()
 +	if t.output.anchor == 0 && !t.output.uncertain {
 +		t.term.Write(seq)
 +		return
@@ -2285,7 +2445,7 @@ diff --git a/plugins/terminal/selection.go b/plugins/terminal/selection.go
 new file mode 100644
 --- /dev/null
 +++ b/plugins/terminal/selection.go
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,132 @@
 +package terminal
 +
 +import "github.com/egoist/mygo/ui"
@@ -2319,6 +2479,17 @@ new file mode 100644
 +// lines and the two partial lines locally to detect a cut through a value.
 +// beforeLine runs under the terminal lock and must not re-enter the terminal.
 +func (t *Terminal) OutputContext(lines, maxBytes int, beforeLine func(string)) (prefix, text, suffix string, err error) {
++	return t.outputContext(lines, 0, maxBytes, beforeLine)
++}
++
++func (t *Terminal) CommandOutputContext(id uint64, maxBytes int, beforeLine func(string)) (prefix, text, suffix string, err error) {
++	if id == 0 {
++		return "", "", "", errOutputUnavailable
++	}
++	return t.outputContext(0, id, maxBytes, beforeLine)
++}
++
++func (t *Terminal) outputContext(lines int, id uint64, maxBytes int, beforeLine func(string)) (prefix, text, suffix string, err error) {
 +	t.mu.Lock()
 +	defer t.mu.Unlock()
 +	first, ok := t.firstOutputRow()
@@ -2326,7 +2497,12 @@ new file mode 100644
 +		return "", "", "", errOutputUnavailable
 +	}
 +	var x0, y0, x1, y1 int
-+	if lines > 0 {
++	if id != 0 {
++		text, y0, err = t.commandOutput(id, first, maxBytes)
++		if err != nil {
++			return "", "", "", err
++		}
++	} else if lines > 0 {
 +		text, y0, err = t.recentLines(first, lines, maxBytes)
 +		if err != nil {
 +			return "", "", "", err
@@ -2364,7 +2540,7 @@ new file mode 100644
 +		beforeLine(string(buf[len(buf)-n:]))
 +		start = y + 1
 +	}
-+	if lines > 0 {
++	if lines > 0 || id != 0 {
 +		return "", text, "", nil
 +	}
 +	if start < y0 || x0 > 0 {
@@ -2546,8 +2722,32 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
  	// src is the program's pseudo-terminal, or Conn: nil until the
  	// program starts, from launch, its options.
  	src    io.ReadWriteCloser
-@@ -850,19 +855,19 @@
+@@ -838,10 +843,10 @@
+-		n, err := t.src.Read(buf)
+-		if n > 0 {
+-			t.write(buf[:n])
+-		}
+-		if err != nil {
+-			break
+-		}
+-	}
+-	t.ended()
++		n, err := t.src.Read(buf)
++		if n > 0 {
++			t.writeFrom(buf[:n], true)
++		}
++		if err != nil {
++			break
++		}
++	}
++	t.ended()
+ }
+@@ -850,19 +855,26 @@
  func (t *Terminal) write(p []byte) {
++	t.writeFrom(p, false)
++}
++
++func (t *Terminal) writeFrom(p []byte, fromSource bool) {
 -	t.mu.Lock()
 -	var ev events
 -	var title string
@@ -2574,6 +2774,9 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 +		}
 +		t.resetLeftModes()
 +		t.writeOutput(p)
++		if fromSource {
++			t.trackCommandRows()
++		}
 +		ev, t.events = t.events, events{}
 +		if ev.title {
 +			title = t.term.Title()
@@ -2583,7 +2786,7 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 +	t.fire(ev, title)
 +	t.redraw()
  }
-@@ -1138,4 +1143,10 @@
+@@ -1138,4 +1150,10 @@
  }
 -
 +
@@ -2595,7 +2798,7 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 +
  // Feed shows data as if the program wrote it: text and escape sequences.
  func (t *Terminal) Feed(data []byte) { t.write(data) }
-@@ -1167,11 +1178,11 @@
+@@ -1167,11 +1185,11 @@
 -	t.term.Write([]byte(seq))
 -	proc := t.proc
 -	t.mu.Unlock()
@@ -2617,7 +2820,7 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 +	t.redraw()
 +	return true
  }
-@@ -1224,10 +1229,11 @@
+@@ -1224,10 +1242,12 @@
 -	t.endSearch()
 -	t.term.Free()
 -	t.term = nil
@@ -2628,6 +2831,7 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 -	t.redraw()
 -	return err
 +	t.endSearch()
++	t.forgetCommandRows()
 +	t.output.anchor.Free()
 +	t.term.Free()
 +	t.term = nil
@@ -2638,7 +2842,7 @@ diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
 +	t.redraw()
 +	return err
  }
-@@ -1340,10 +1346,10 @@
+@@ -1340,10 +1360,10 @@
 -	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
 -	switch src := t.src.(type) {
 -	case *pty.PTY:

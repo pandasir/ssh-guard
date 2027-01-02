@@ -119,9 +119,15 @@ func (s *LiveSession) RunSFTPBatch(ctx context.Context, plan *SFTPBatchPlan, app
 			}
 			var err error
 			if plan.destination != nil {
-				err = s.copyRemoteItem(ctx, plan.destination, item, &meter)
+				err = plan.destination.withRemoteWrites([]string{item.Target}, func() error {
+					return s.copyRemoteItem(ctx, plan.destination, item, &meter)
+				})
+			} else if plan.Upload {
+				err = s.withRemoteWrites([]string{item.Target}, func() error {
+					return s.applyBatchItem(ctx, true, item, &meter)
+				})
 			} else {
-				err = s.applyBatchItem(ctx, plan.Upload, item, &meter)
+				err = s.applyBatchItem(ctx, false, item, &meter)
 			}
 			if err != nil {
 				result.Detail, result.State = err.Error(), classifyBatchFailure(ctx, err)

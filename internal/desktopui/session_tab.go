@@ -52,6 +52,9 @@ type TabConn struct {
 	outEpoch, readEpoch uint64
 	outSkip             int
 	outSource           *sshproxy.LiveSession
+	liveOffset          uint64
+	readCommand         uint64
+	readCommandEnd      bool
 
 	mu     sync.Mutex
 	cols   int
@@ -83,6 +86,7 @@ func (tc *TabConn) WriteLocal(text string) {
 	}
 	tc.outMu.Lock()
 	if !tc.outClosed {
+		tc.liveOffset += uint64(tc.outBuf.Len() - tc.outSkip)
 		_, _ = tc.outBuf.WriteString(text)
 		tc.outEpoch++
 		tc.outSkip = tc.outBuf.Len()
@@ -118,6 +122,7 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 	old := tc.live
 	tc.outMu.Lock()
 	tc.outSource = live
+	tc.liveOffset = 0
 	tc.outEpoch++
 	tc.outSkip = tc.outBuf.Len()
 	tc.outCond.Broadcast()
@@ -205,6 +210,17 @@ func (tc *TabConn) TerminalOutputEpoch() (current, lastRead uint64) {
 	return tc.outEpoch, tc.readEpoch
 }
 
+// TerminalCommandMarker describes the end of the terminal's last read. The
+// renderer resolves it against the cursor after processing those exact bytes.
+func (tc *TabConn) TerminalCommandMarker() (id uint64, end bool) {
+	tc.outMu.Lock()
+	defer tc.outMu.Unlock()
+	if tc.outSource == nil || tc.outClosed || tc.outEpoch != tc.readEpoch {
+		return 0, false
+	}
+	return tc.readCommand, tc.readCommandEnd
+}
+
 func (tc *TabConn) Read(p []byte) (int, error) {
 	tc.outMu.Lock()
 	defer tc.outMu.Unlock()
@@ -215,9 +231,15 @@ func (tc *TabConn) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	tc.readEpoch = tc.outEpoch
+	tc.readCommand, tc.readCommandEnd = 0, false
 	if tc.outSkip > 0 {
 		tc.readEpoch = 0
 		p = p[:min(len(p), tc.outSkip)]
+	} else if tc.outSource != nil {
+		var count int
+		count, tc.readCommand, tc.readCommandEnd = tc.outSource.CommandBoundary(tc.liveOffset, min(len(p), tc.outBuf.Len()))
+		p = p[:count]
+		tc.liveOffset += uint64(count)
 	}
 	n, err := tc.outBuf.Read(p)
 	tc.outSkip = max(0, tc.outSkip-n)
@@ -336,6 +358,7 @@ type SessionTab struct {
 	status          string // "connecting", "connected", "error", "idle"
 	statusText      string
 	notifyState     string // "", "ok", "err", "info"
+	failedCommand   *failedCommandHint
 	hardwareWaiting bool
 
 	dialCancel       context.CancelFunc
@@ -348,10 +371,14 @@ type SessionTab struct {
 	guardPrompt    *guardConfirmationDialog
 	closing         bool
 	remoteFiles     *remoteFilePanel
+	returnedDrafts  []returnedMemoryDraft
 	transfers       []*queuedTransfer
 	remoteForwardOK bool
 	snippet         *paneSnippetOperation
 	conversation    *paneConversation
+	agent           *agentTask
+	repair          *remediationSession
+	agentExcerpt    *agentExcerpt
 	failureClass    string
 	snippetDone    <-chan struct{}
 	ephemeral      bool
@@ -906,6 +933,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 	a.closeFindForTab(tab)
 	a.cancelPaneSnippet(tab)
 	a.closeRemoteTextEditor(tab.remoteFiles)
+	tab.discardMemoryDrafts()
 	a.leaveFilePane(tab.remoteFiles)
 	a.cancelSFTPFollow(tab.remoteFiles)
 	a.removeTofuForTab(tab.id)
@@ -930,6 +958,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 	dialDone := make(chan struct{})
 	tab.dialDone = dialDone
 	tab.dialAttempt++
+	tab.failedCommand = nil
 	attempt := tab.dialAttempt
 	epoch := a.unlockEpoch.Load()
 	hostCopy := tab.host
@@ -1044,10 +1073,10 @@ func (a *App) startTabDial(tab *SessionTab) {
 				})
 			},
 			OnCommandDone: func(ev sshproxy.CommandCompletion) {
-				if ev.Duration < longCommandNotifyThreshold {
+				if ev.Duration < longCommandNotifyThreshold && (!ev.HasCode || ev.ExitCode == 0) {
 					return
 				}
-				go a.runUI(func() {
+				go a.runUIEpoch(epoch, func() {
 					pane := a.findTabByID(tabID)
 					if pane != nil && pane.dialAttempt == attempt && ctx.Err() == nil {
 						a.handleCommandCompletion(pane, ev)
@@ -1140,6 +1169,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				a.closePaneAI(cur)
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
+				cur.discardMemoryDrafts()
 				a.leaveFilePane(cur.remoteFiles)
 				a.cancelSFTPFollow(cur.remoteFiles)
 				cur.dialCancel = nil
@@ -1238,6 +1268,7 @@ func (a *App) selectSessionTab(index int) {
 			a.leaveAIPane(previous)
 			a.cancelPaneSnippet(previous)
 			a.closeRemoteTextEditor(previous.remoteFiles)
+			previous.discardMemoryDrafts()
 			a.leaveFilePane(previous.remoteFiles)
 			a.cancelSFTPFollow(previous.remoteFiles)
 		}
@@ -1261,10 +1292,11 @@ func (a *App) selectSessionTab(index int) {
 }
 
 func (a *App) handleCommandCompletion(tab *SessionTab, ev sshproxy.CommandCompletion) {
-	if !a.unlocked || tab == nil || tab.closing || ev.Duration < longCommandNotifyThreshold {
+	if !a.unlocked || tab == nil || tab.closing {
 		return
 	}
-	if tab == a.activeSessionTab() {
+	a.rememberFailedCommand(tab, ev)
+	if ev.Duration < longCommandNotifyThreshold || tab == a.activeSessionTab() {
 		return
 	}
 	state := "ok"
@@ -1323,6 +1355,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		a.closePaneAI(pane)
 		a.cancelPaneSnippet(pane)
 		a.closeRemoteTextEditor(pane.remoteFiles)
+		pane.discardMemoryDrafts()
 		a.leaveFilePane(pane.remoteFiles)
 		a.cancelSFTPFollow(pane.remoteFiles)
 		a.closeFindForTab(pane)

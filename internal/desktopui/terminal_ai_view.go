@@ -151,6 +151,16 @@ func (a *App) renderTerminalAI(c *ui.Context, pane ui.Rect) {
 			} else {
 				ui.Box(c).Grow(1)
 			}
+			if d.completion == nil && d.request == nil {
+				if a.canDiagnose(d.pane) && d.pane.agent == nil && subtleButton(c, a.tr("排查", "Diagnose"), 3, 8).Clicked() {
+					a.expandInline(d, true)
+					return
+				}
+				if subtleButton(c, a.tr("展开对话", "Expand chat"), 3, 8).Clicked() {
+					a.expandInline(d, false)
+					return
+				}
+			}
 			if subtleButton(c, "×", 1, 7).Label(a.tr("关闭 AI 助手", "Close AI Assistant")).Clicked() {
 				a.dismissTerminalAI(d)
 			}

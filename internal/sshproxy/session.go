@@ -33,10 +33,12 @@ const (
 // writers (stdout, stderr, inline guard warnings) and preserves unread tail
 // bytes before returning io.EOF after Close.
 type memStream struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	buf    bytes.Buffer
-	closed bool
+	mu      sync.Mutex
+	cond    *sync.Cond
+	buf     bytes.Buffer
+	closed  bool
+	written uint64
+	markers []commandMarker
 }
 
 func newMemStream() *memStream {
@@ -46,6 +48,10 @@ func newMemStream() *memStream {
 }
 
 func (s *memStream) Write(p []byte) (int, error) {
+	return s.writeMarked(p, nil)
+}
+
+func (s *memStream) writeMarked(p []byte, markers []commandMarker) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -58,6 +64,14 @@ func (s *memStream) Write(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	n, err := s.buf.Write(p)
+	for _, mark := range markers {
+		mark.offset += s.written
+		if len(s.markers) == 2*commandRecordLimit {
+			s.markers = s.markers[1:]
+		}
+		s.markers = append(s.markers, mark)
+	}
+	s.written += uint64(n)
 	s.cond.Broadcast()
 	return n, err
 }
@@ -181,7 +195,7 @@ type LiveSession struct {
 	workingDirectory   atomic.Pointer[WorkingDirectoryHint]
 	onCommandDone      func(CommandCompletion)
 	cmdTracker         oscCommandTracker
-	monitorBusy        atomic.Bool
+	monitorRead        atomic.Pointer[monitorRead]
 	execBusy           atomic.Bool
 
 	done             chan struct{}
@@ -368,10 +382,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 		}
 		buf := make([]byte, 4096)
 		var osc terminalOSC
+		var markers []commandMarker
 		for {
 			n, rerr := r.Read(buf)
 			if n > 0 {
 				slice := buf[:n]
+				markers = markers[:0]
 				// The tap can complete PTY login and enable recording. Decide
 				// whether this chunk is eligible before delivering it to the tap.
 				record := ls.recordingLive()
@@ -390,7 +406,12 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 						if cfg.TmuxSession == "" {
 							ls.guard.ObserveOutput(slice)
 						}
-						osc.feed(slice, ls.observeTerminalOSC)
+						osc.feed(slice, func(payload []byte) {
+							if mark := ls.observeCommandMarker(payload); mark.id != 0 {
+								mark.offset = uint64(osc.offset)
+								markers = append(markers, mark)
+							}
+						})
 						if ls.history != nil {
 							ls.guard.mu.Lock()
 							alt := ls.guard.altScreen
@@ -404,7 +425,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 				if record {
 					ls.recorder.recordOutput(stream, slice)
 				}
-				if _, werr := ls.out.Write(slice); werr != nil {
+				if _, werr := ls.out.writeMarked(slice, markers); werr != nil {
 					return
 				}
 			}

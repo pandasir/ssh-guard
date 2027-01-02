@@ -190,6 +190,7 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 		if active == a.activeSessionTab() {
 			a.renderSnippetDraft(c, active)
 			a.renderCompletion(c, active)
+			a.renderFailedCommand(c, active, tv.Bounds())
 			if a.aiTerminal != nil {
 				a.renderTerminalAI(c, tv.Bounds())
 			}
@@ -206,7 +207,7 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasBlockingDialog(active *SessionTab) bool {
-	if a.aiTerminal != nil || a.aiSettings != nil || a.aiFailure != nil || a.fleet != nil {
+	if a.aiTerminal != nil || a.aiSettings != nil || a.aiFailure != nil || a.fleet != nil || a.hostMemory != nil || a.observation != nil {
 		return true
 	}
 	if a.tmux != nil || a.tunnelManager != nil {

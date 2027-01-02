@@ -123,6 +123,7 @@ type App struct {
 	sshKeys         []store.HostLabel
 	sshKeyEditor    *sshKeyEditor
 	hostModal       hostFormState
+	hostMemory      *hostMemoryDialog
 	hostOpen        bool
 	quickJump       quickJumpState
 	routeDiag       *routeDiagState
@@ -155,6 +156,10 @@ type App struct {
 	aiChat         *aiChatPanel
 	aiFailure      *aiFailureReview
 	fleet          *fleetDialog
+	sampleSlots    sampleSlots
+	observation    *observationView
+	observations   []*observationView
+	observationToasts []string
 	recordingSummary *recordingSummaryDialog
 	terminalFocus *terminal.Terminal
 	snippets      *snippetPanel
@@ -609,6 +614,7 @@ func (a *App) View(c *ui.Context) {
 	}
 	c.SetTheme(a.theme)
 	a.drainRecordingMaintenance()
+	a.pollObservations(c)
 
 	if len(a.pendingToasts) > 0 {
 		for _, toast := range a.pendingToasts {
@@ -631,7 +637,11 @@ func (a *App) View(c *ui.Context) {
 		a.renderVaultDialog(c)
 		return
 	}
-	a.renderHostModal(c)
+	if a.hostMemory != nil {
+		a.renderHostMemory(c)
+	} else {
+		a.renderHostModal(c)
+	}
 	a.renderJumpAssetEditor(c)
 	a.renderQuickJumpModal(c)
 	a.renderWorkspaceDialog(c)
@@ -649,6 +659,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderGuardRules(c)
 	a.renderSnippetPanel(c)
 	a.renderFleetDialog(c)
+	a.renderObservation(c)
 	a.renderForwardPanel(c)
 	a.renderTmuxDialog(c)
 	a.renderTunnelManager(c)
@@ -671,6 +682,8 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) closeSiblingModals() {
+	a.hideObservation()
+	a.closeHostMemory()
 	a.closeFleet()
 	a.closeAIFailure()
 	a.closeAIChat()

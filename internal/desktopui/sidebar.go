@@ -650,6 +650,11 @@ func (a *App) hostRowMenu(m *ui.Menu, h store.Host, canConnect bool, details str
 		a.touchActivity()
 		a.openEditHostModal(h)
 	}
+	if h.KnownHostFP != "" && (a.aiEnabled || a.hasStoredHostMemory(h.ID)) {
+		if m.Item(a.tr("主机记忆", "Host memory")).Chosen() {
+			a.openHostMemory(h, nil, nil)
+		}
+	}
 	if m.Item(a.tr("多选主机", "Select Multiple Hosts")).Checked(a.sidebar.selectedHosts[h.ID]).Chosen() {
 		a.toggleHostSelection(h.ID)
 	}

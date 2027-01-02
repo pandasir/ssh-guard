@@ -125,18 +125,29 @@ type snippetInput struct {
 }
 
 func (s *LiveSession) observeTerminalOSC(payload []byte) {
+	s.observeCommandMarker(payload)
+}
+
+func (s *LiveSession) observeCommandMarker(payload []byte) commandMarker {
 	if s.ptyJumpMode && (!s.ptyTargetReady.Load() || s.ptyManualTakeover.Load()) {
-		return
+		return commandMarker{}
 	}
 	s.prompt.observe(payload)
+	ev, done := s.cmdTracker.observe(payload)
+	var mark commandMarker
 	if s.history != nil && bytes.HasPrefix(payload, []byte("133;")) {
 		_, ready, dirty := s.prompt.current()
-		s.history.observeMarker(payload, ready && !dirty)
+		var completed *CommandCompletion
+		if done {
+			completed = &ev
+		}
+		mark = s.history.observeMarker(payload, ready && !dirty, completed)
 	}
 	s.observeWorkingDirectory(payload)
-	if ev, ok := s.cmdTracker.observe(payload); ok && s.onCommandDone != nil {
+	if done && s.onCommandDone != nil {
 		s.onCommandDone(ev)
 	}
+	return mark
 }
 
 func (s *LiveSession) snippetInShell() bool {

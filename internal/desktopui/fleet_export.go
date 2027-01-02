@@ -54,14 +54,20 @@ func (a *App) fleetPathChosen(d *fleetDialog, export *fleetExport, path string, 
 		}
 		return
 	}
-	path, err = filepath.Abs(path)
-	info, statErr := os.Lstat(path)
-	if err != nil || (statErr != nil && !errors.Is(statErr, os.ErrNotExist)) || (info != nil && !info.Mode().IsRegular()) {
+	if !export.setPath(path) {
 		d.cancelExport()
 		d.err = a.tr("请选择其他文件。", "Choose a different file.")
-		return
+	}
+}
+
+func (export *fleetExport) setPath(path string) bool {
+	path, err := filepath.Abs(path)
+	info, statErr := os.Lstat(path)
+	if err != nil || (statErr != nil && !errors.Is(statErr, os.ErrNotExist)) || (info != nil && !info.Mode().IsRegular()) {
+		return false
 	}
 	export.path, export.original = path, info
+	return true
 }
 
 func (a *App) startFleetExport(d *fleetDialog) {

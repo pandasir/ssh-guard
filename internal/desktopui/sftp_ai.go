@@ -16,6 +16,7 @@ import (
 // The path and revisions bind local actions. Only the reviewed text and task
 // are included in the model request.
 type sftpAIReview struct {
+	forRemediation       bool
 	open                 bool
 	settings             store.AISettings
 	sources              []aiSource
@@ -224,10 +225,15 @@ func (a *App) renderSFTPAIReview(c *ui.Context, tab *SessionTab, panel *remoteFi
 				}
 			case d.diff != nil:
 				disabled := !slices.Contains(d.diff.selected, true)
-				if applyDisabledButton(glowPrimaryButton(c, a.tr("应用所选", "Apply Selected"), 5, 12), disabled).Clicked() && !disabled &&
+				handoff := d.forRemediation && applyDisabledButton(subtleButton(c, a.tr("采纳并交给任务", "Accept in Agent"), 5, 9), disabled).Clicked()
+				apply := applyDisabledButton(glowPrimaryButton(c, a.tr("应用所选", "Apply Selected"), 5, 12), disabled).Clicked()
+				if (handoff || apply) && !disabled &&
 					a.checkSFTPAIReview(tab, panel, editor, d, true) {
 					if d.diff.apply(editor.content, d.selection, d.version) {
 						editor.closeAIReview()
+						if handoff {
+							a.handOffRepairEditor(tab, panel, editor)
+						}
 					} else {
 						d.err = a.tr("请检查所选修改，文件须为不超过 1 MiB 的 UTF-8 文本。", "Check the changes. The file must be UTF-8 text up to 1 MiB.")
 					}
@@ -237,6 +243,10 @@ func (a *App) renderSFTPAIReview(c *ui.Context, tab *SessionTab, panel *remoteFi
 					d.reply = ""
 				}
 			default:
+				if tab.agent == nil && supportsBackground(tab.host) && subtleButton(c, a.tr("引用到排查", "Use in diagnosis"), 5, 10).Clicked() && a.checkSFTPAIReview(tab, panel, editor, d, true) {
+					a.attachAgentExcerpt(tab, panel, editor, d)
+					return
+				}
 				if glowPrimaryButton(c, a.tr("发送", "Send"), 5, 12).Clicked() {
 					a.sendSFTPAIReview(tab, panel, editor, d)
 					c.Invalidate()

@@ -22,9 +22,21 @@ type DiagnosticAudit struct {
 var diagnosticID = regexp.MustCompile("^[A-Za-z0-9_.:-]{1,128}$")
 
 func (d DiagnosticAudit) Valid() bool {
-	return diagnosticID.MatchString(d.TaskID) && diagnosticID.MatchString(d.OperationID) &&
-		d.Step >= 1 && d.Step <= 8 && d.Attempt > 0 && d.Version > 0 &&
-		(d.Check == "disk" || d.Check == "inode" || d.Check == "kernel")
+	return d.mode() != "" && diagnosticID.MatchString(d.TaskID) && diagnosticID.MatchString(d.OperationID) &&
+		d.Step >= 1 && d.Step <= 8 && d.Attempt > 0 && d.Version > 0
+}
+
+// Catalog names are disjoint. Derive the mode locally so neither the agent
+// nor a remote error can add arbitrary metadata to an audit record.
+func (d DiagnosticAudit) mode() string {
+	switch d.Check {
+	case "disk", "inode", "kernel":
+		return "fleet"
+	case "resources", "processes", "service", "container", "filesystem", "directory", "log", "config":
+		return "diagnose"
+	default:
+		return ""
+	}
 }
 
 func (s *Store) RecordDiagnosticSkip(ctx context.Context, host Host, taskID, operationID, check string, step, attempt, version int, status string) error {
@@ -48,7 +60,10 @@ func (s *Store) recordDiagnostic(ctx context.Context, host Host, d DiagnosticAud
 	if host.ID <= 0 || !d.Valid() || sessionID != "" && !diagnosticID.MatchString(sessionID) {
 		return errors.New("invalid diagnostic identity")
 	}
-	detail, err := json.Marshal(d)
+	detail, err := json.Marshal(struct {
+		DiagnosticAudit
+		Mode string `json:"mode"`
+	}{d, d.mode()})
 	if err != nil {
 		return err
 	}

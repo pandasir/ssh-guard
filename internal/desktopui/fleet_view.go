@@ -31,7 +31,7 @@ func (a *App) fleetTitle(page fleetPage) string {
 
 func (a *App) renderFleetDialog(c *ui.Context) {
 	d := a.fleet
-	if d == nil {
+	if d == nil || a.observation != nil {
 		return
 	}
 	if !a.aiEnabled || !a.unlocked || d.epoch != a.unlockEpoch.Load() {
@@ -165,6 +165,10 @@ func (a *App) renderFleetOverview(c *ui.Context, d *fleetDialog) {
 		}
 		if len(d.advice) > 0 && subtleButton(c, a.tr("查看建议", "Suggestions"), 6, 11).Clicked() {
 			d.page, d.err = fleetSuggestions, ""
+		}
+		if d.script == nil && subtleButton(c, a.tr("同期观察", "Compare over time"), 6, 10).Clicked() {
+			a.openFleetObservation(d)
+			return
 		}
 		ui.Spacer(c)
 		if d.restricted != "" {

@@ -338,6 +338,11 @@ func TestBackgroundCommandNotify(t *testing.T) {
 	if tab1.notifyState != "" {
 		t.Fatalf("expected no notifyState for short command, got %q", tab1.notifyState)
 	}
+	app.pendingToasts = nil
+	app.handleCommandCompletion(tab1, sshproxy.CommandCompletion{Duration: 2 * time.Second, HasCode: true, ExitCode: 2})
+	if tab1.notifyState != "" || len(app.pendingToasts) != 0 {
+		t.Fatal("short failures must not trigger long-command notifications")
+	}
 
 	// Long command (>=10s) on inactive tab sets "ok" dot and emits toast.
 	app.pendingToasts = nil
@@ -351,6 +356,13 @@ func TestBackgroundCommandNotify(t *testing.T) {
 	if tab1.notifyState != "err" {
 		t.Fatalf("expected err notifyState, got %q", tab1.notifyState)
 	}
+	app.termPrefs.NotifyLongCmd = false
+	app.pendingToasts = nil
+	app.handleCommandCompletion(tab1, sshproxy.CommandCompletion{Duration: 20 * time.Second, HasCode: true, ExitCode: 2})
+	if len(app.pendingToasts) != 0 {
+		t.Fatal("notification preference ignored")
+	}
+	app.termPrefs.NotifyLongCmd = true
 
 	// Active tab completion does not set dot.
 	app.handleCommandCompletion(tab2, sshproxy.CommandCompletion{Duration: 20 * time.Second, ExitCode: 1, HasCode: true})

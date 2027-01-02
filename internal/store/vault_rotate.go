@@ -33,7 +33,10 @@ func (w *CredentialWriter) commit(ctx context.Context, tx *sql.Tx) error {
 
 // commitVaultWrite must run after the transaction has acquired the SQLite
 // write lock so a different process cannot rotate the key before commit.
-func commitVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revision uint64) error {
+func commitVaultWrite(ctx context.Context, tx interface {
+	sqlExecutor
+	Commit() error
+}, vault *crypto.Vault, revision uint64) error {
 	if err := checkVaultWrite(ctx, tx, vault, revision); err != nil {
 		return err
 	}
@@ -45,7 +48,7 @@ func commitVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revi
 	})
 }
 
-func checkVaultWrite(ctx context.Context, tx *sql.Tx, vault *crypto.Vault, revision uint64) error {
+func checkVaultWrite(ctx context.Context, tx sqlExecutor, vault *crypto.Vault, revision uint64) error {
 	stored, err := readVaultMeta(tx.QueryRowContext(ctx, vaultMetaQuery))
 	if errors.Is(err, ErrNotFound) {
 		return ErrVaultChanged
@@ -149,6 +152,9 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 		if err := rotateSecretWrappers(ctx, tx, table, "enc_cmd", old, fresh); err != nil {
 			return err
 		}
+	}
+	if err := rotateSecretWrappers(ctx, tx, "ai_host_memory", "enc_memory", old, fresh); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vault_meta SET salt_b64 = ?, verifier_b64 = ? WHERE id = 1",
 		replacement.SaltBase64, replacement.VerifierBase64); err != nil {

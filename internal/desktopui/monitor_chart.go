@@ -19,9 +19,20 @@ type monitorPoint struct {
 }
 
 func (panel *monitorPanel) record(s sshproxy.ServerStats) {
-	if s.Uptime < panel.sample.Uptime || !s.Time.After(panel.sample.Time) {
-		panel.history = nil
+	if panel.paused.Load() || !s.Time.After(panel.sample.Time) {
+		panel.alerts = [2]monitorAlert{}
+		return
 	}
+	if s.Uptime < panel.sample.Uptime {
+		panel.history = nil
+		panel.alerts = [2]monitorAlert{}
+	}
+	panel.alerts[alertCPU].record(s.Time, s.CPU)
+	memory := -1.0
+	if s.MemoryTotal > 0 {
+		memory = 100 * float64(s.MemoryUsed) / float64(s.MemoryTotal)
+	}
+	panel.alerts[alertMemory].record(s.Time, memory)
 	panel.sample = s
 	for len(panel.history) > 0 && s.Time.Sub(panel.history[0].at) > monitorWindow {
 		panel.history = panel.history[1:]

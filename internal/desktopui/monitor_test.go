@@ -1,9 +1,11 @@
 package desktopui
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,18 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 )
+
+// Release the simulated SSH response once the foreground reader is actually
+// waiting on the in-flight request. This avoids a timing-dependent sleep.
+type monitorWaitContext struct {
+	context.Context
+	release func()
+}
+
+func (ctx monitorWaitContext) Done() <-chan struct{} {
+	ctx.release()
+	return ctx.Context.Done()
+}
 
 func connectedFixture(t *testing.T, server *testSSHServer) (*App, *SessionTab) {
 	t.Helper()
@@ -70,11 +84,19 @@ func TestMonitorFileDrawerFocus(t *testing.T) {
 func TestMonitorReadsActiveLinuxChannelOnly(t *testing.T) {
 	server := newTestSSHServer(t, "fixture")
 	var polls atomic.Int32
+	var holdNext atomic.Bool
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	server.execOutput = func(command string) string {
 		if !strings.Contains(command, "/proc/stat") || strings.Contains(command, "fixture") {
 			t.Error("unexpected monitor request")
 		}
 		n := polls.Add(1)
+		if holdNext.CompareAndSwap(true, false) {
+			close(started)
+			<-release
+		}
 		return fmt.Sprintf(`cpu %d 0 0 %d 0 0 0 0 100 100
 MemTotal: 8000 kB
 MemAvailable: 3000 kB
@@ -91,6 +113,7 @@ load 0.7 0.5 0.2 1/322 123
 `, n*20, n*80, n*8000, n*2000)
 	}
 	app, tab := connectedFixture(t, server)
+	enableTestAI(t, app, "http://127.0.0.1:11434/v1")
 	if polls.Load() != 0 {
 		t.Fatal("monitor started without request")
 	}
@@ -113,18 +136,73 @@ load 0.7 0.5 0.2 1/322 123
 		t.Fatalf("missing metrics: %v", view.Texts())
 	}
 	saveWorkspaceFrame(t, view, "monitor.png")
+	// Reuse the active display without waiting for additional network polls.
+	app.runUI(func() {
+		sample := app.monitor.sample
+		sample.CPU = 98
+		for range 2 {
+			sample.Time = sample.Time.Add(time.Nanosecond)
+			app.monitor.record(sample)
+		}
+	})
+	view.Frame()
+	if !view.HasText("排查 CPU 高占用") || !view.Focused("Terminal") || app.aiChat != nil {
+		t.Fatal("missing local monitor action or stolen focus", view.Texts())
+	}
+	clickNavigation(t, view, "排查 CPU 高占用")
+	view.Frame()
+	if d := app.aiChat; d == nil || !d.diagnose || !view.Focused("输入问题") || len(d.attachments.items) != 1 || strings.Count(d.attachments.items[0].text, "98.0%") != 2 || d.request != nil || tab.agent != nil || polls.Load() != 2 {
+		t.Fatal("wrong monitor evidence or a new request on opening", view.Texts())
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if view.HasText("排查 CPU 高占用") || app.monitor == nil || !view.Focused("Terminal") {
+		t.Fatal("duplicate hint or lost monitor", view.Texts())
+	}
 	clickNavigation(t, view, "暂停采样")
+	if app.monitor.alerts != [2]monitorAlert{} {
+		t.Fatal("pause retained monitor hints")
+	}
+	priorCount := len(app.monitor.history)
 	before := polls.Load()
 	time.Sleep(monitorInterval + 100*time.Millisecond)
 	if polls.Load() != before {
 		t.Fatal("monitor requested data while paused")
 	}
+	// An explicitly approved sample series remains independent of the paused
+	// panel. A concurrent foreground read shares its sample and detects reboot.
+	live := tab.conn.liveSession()
+	cfg := sshproxy.BridgeConfig{Store: app.store, Vault: app.vault, Host: &tab.host}
+	plan, err := sshproxy.PrepareAgentCheck(t.Context(), cfg.Store, cfg.Vault, tab.host, sshproxy.AgentScope{}, "processes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := sshproxy.DiagnosticApproval{TaskID: "monitor-test", OperationID: "process-ranking", SessionID: live.SessionID(),
+		Step: 1, Attempt: 1, Version: 1, Expires: time.Now().Add(10 * time.Second), Validate: func(ctx context.Context) error { return ctx.Err() }}
+	holdNext.Store(true)
+	done := make(chan sshproxy.DiagnosticResult, 1)
+	go func() { done <- plan.RunDiagnostic(t.Context(), cfg, live, approval) }()
+	select {
+	case <-started:
+	case result := <-done:
+		t.Fatalf("no agent sample: %+v", result)
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent sample did not start")
+	}
+	previous := sshproxy.ServerStats{Time: time.Now().Add(-time.Minute), Uptime: 2 * time.Hour}
+	sample, err := live.SampleServer(monitorWaitContext{t.Context(), unblock}, previous)
+	if err != nil || sample.CPU >= 0 || sample.ReceivedPerSecond >= 0 || sample.SentPerSecond >= 0 {
+		t.Fatalf("reboot did not reset shared counters: %+v, %v", sample, err)
+	}
+	if result := <-done; result.Status != "success" || result.Facts["top_repeated"] != 1 || polls.Load() != before+2 {
+		t.Fatalf("invalid concurrent ranking: %+v (polls=%d)", result, polls.Load()-before)
+	}
 	clickNavigation(t, view, "恢复采样")
 	waitForDrawer(t, app, "new baseline after resume", func() bool {
-		return app.monitor != nil && len(app.monitor.history) > 2
+		return app.monitor != nil && len(app.monitor.history) > priorCount
 	})
 	app.runUI(func() {
-		if point := app.monitor.history[2]; point.cpu >= 0 || point.received >= 0 || point.sent >= 0 {
+		if point := app.monitor.history[priorCount]; point.cpu >= 0 || point.received >= 0 || point.sent >= 0 {
 			t.Errorf("chart bridged a pause with stale counter deltas: %+v", point)
 		}
 		app.addWorkspaceTab(&SessionTab{id: 100, kind: tabKindLocal})

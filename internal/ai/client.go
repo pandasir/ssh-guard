@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,8 @@ var (
 	errSettings      = &clientError{"请检查模型名称和 API Key。", "Check the model name and API key."}
 	errPrompt        = &clientError{"请检查输入内容，最多 64 KiB。", "Check the input text. The limit is 64 KiB."}
 	errConnect       = &clientError{"连接模型服务失败，请检查地址和网络。", "Could not connect to the model service. Check the URL and network."}
+	errModelList     = &clientError{"无法读取模型列表，请检查服务地址是否需要 /v1，或手动输入模型名称。", "Could not load models. Check whether the base URL needs /v1 or enter a model name manually."}
+	errNoModels      = &clientError{"服务未返回可用模型，可手动输入模型名称。", "The service returned no models. You can enter a model name manually."}
 	errResponse      = &clientError{"模型响应无效或未完成。", "Invalid or incomplete model response."}
 	errResponseLimit = &clientError{"模型响应超过大小限制。", "Model response exceeds the size limit."}
 )
@@ -61,13 +64,15 @@ func ErrorText(err error, english bool) string {
 	return message.zh
 }
 
-func statusError(code int) error {
+func statusError(method string, code int) error {
 	var message clientError
 	switch {
 	case code >= 300 && code < 400:
 		message = clientError{"服务要求重定向，请核对地址。", "Redirect blocked. Check the base URL."}
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		message = clientError{"请检查 API Key 和模型访问权限。", "Check the API key and model access."}
+	case method == http.MethodGet && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed):
+		message = *errModelList
 	case code == http.StatusTooManyRequests:
 		message = clientError{"服务已限流，请稍后重试。", "Rate limited. Try again later."}
 	default:
@@ -144,6 +149,43 @@ type chatRequest struct {
 	Stream   bool          `json:"stream"`
 }
 
+// ListModels queries the same OpenAI-compatible base path as Chat Completions.
+func ListModels(ctx context.Context, baseURL string, key []byte) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, transport, err := newModelRequest(ctx, baseURL, key, http.MethodGet, "/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	var response struct {
+		Error *json.RawMessage
+		Data  []struct{ ID string }
+	}
+	err = exchange(transport, req, func(body *io.LimitedReader) error {
+		if !readJSON(body, &response) || response.Error != nil || response.Data == nil {
+			return errModelList
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var models []string
+	for _, model := range response.Data {
+		id := strings.TrimSpace(model.ID)
+		if id == "" || len(id) > MaxTextBytes || strings.ContainsFunc(model.ID, unsafeRune) {
+			continue
+		}
+		models = append(models, id)
+	}
+	if len(models) == 0 {
+		return nil, errNoModels
+	}
+	slices.Sort(models)
+	return slices.Compact(models), nil
+}
+
 // TestConnection sends only a fixed probe, never terminal context.
 func TestConnection(ctx context.Context, baseURL, model string, key []byte) error {
 	probe := chatRequest{Model: model, Messages: []chatMessage{{Role: "user", Content: "Reply with OK."}}}
@@ -188,13 +230,26 @@ func newTransport(local bool) *http.Transport {
 	return tr
 }
 
-func (r chatRequest) send(ctx context.Context, baseURL string, key []byte, onDelta func(string)) error {
+func newModelRequest(ctx context.Context, baseURL string, key []byte, method, path string, body io.Reader) (*http.Request, *http.Transport, error) {
 	canonical, local, err := NormalizeBaseURL(baseURL)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if strings.TrimSpace(r.Model) == "" || !utf8.ValidString(r.Model) || !utf8.Valid(key) || strings.IndexFunc(r.Model, unicode.IsControl) >= 0 ||
-		bytes.IndexFunc(key, unicode.IsControl) >= 0 || bytes.IndexFunc(key, unicode.IsSpace) >= 0 {
+	if !utf8.Valid(key) || bytes.IndexFunc(key, unicode.IsControl) >= 0 || bytes.IndexFunc(key, unicode.IsSpace) >= 0 {
+		return nil, nil, errSettings
+	}
+	req, err := http.NewRequestWithContext(ctx, method, canonical+path, body)
+	if err != nil {
+		return nil, nil, errAddress
+	}
+	if len(key) != 0 {
+		req.Header.Set("Authorization", "Bearer "+string(key))
+	}
+	return req, newTransport(local), nil
+}
+
+func (r chatRequest) send(ctx context.Context, baseURL string, key []byte, onDelta func(string)) error {
+	if strings.TrimSpace(r.Model) == "" || !utf8.ValidString(r.Model) || strings.ContainsFunc(r.Model, unicode.IsControl) {
 		return errSettings
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
@@ -203,21 +258,21 @@ func (r chatRequest) send(ctx context.Context, baseURL string, key []byte, onDel
 	if err != nil {
 		return errPrompt
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, canonical+completionPath, bytes.NewReader(body))
+	req, transport, err := newModelRequest(ctx, baseURL, key, http.MethodPost, completionPath, bytes.NewReader(body))
 	if err != nil {
-		return errAddress
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if r.Stream {
-		req.Header.Set("Accept", "text/event-stream")
+	if !r.Stream {
+		return exchange(transport, req, checkProbe)
 	}
-	if len(key) != 0 {
-		req.Header.Set("Authorization", "Bearer "+string(key))
-	}
-	return exchange(newTransport(local), req, onDelta)
+	req.Header.Set("Accept", "text/event-stream")
+	return exchange(transport, req, func(body *io.LimitedReader) error {
+		return readStream(ctx, body, onDelta)
+	})
 }
 
-func exchange(transport *http.Transport, req *http.Request, onDelta func(string)) error {
+func exchange(transport *http.Transport, req *http.Request, read func(*io.LimitedReader) error) error {
 	ctx := req.Context()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -233,14 +288,10 @@ func exchange(transport *http.Transport, req *http.Request, onDelta func(string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return statusError(resp.StatusCode)
+		return statusError(req.Method, resp.StatusCode)
 	}
 	body := &io.LimitedReader{R: resp.Body, N: maxResponseBytes + 1}
-	if onDelta == nil {
-		err = checkProbe(body)
-	} else {
-		err = readStream(ctx, body, onDelta)
-	}
+	err = read(body)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -271,12 +322,15 @@ type completion struct {
 	}
 }
 
-func checkProbe(body io.Reader) error {
+func readJSON(body *io.LimitedReader, dest any) bool {
 	data, err := io.ReadAll(body)
 	defer clear(data)
+	return err == nil && body.N > 0 && utf8.Valid(data) && json.Unmarshal(data, dest) == nil
+}
+
+func checkProbe(body *io.LimitedReader) error {
 	var response completion
-	if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &response) != nil ||
-		response.Error != nil || len(response.Choices) != 1 {
+	if !readJSON(body, &response) || response.Error != nil || len(response.Choices) != 1 {
 		return errResponse
 	}
 	choice := response.Choices[0]

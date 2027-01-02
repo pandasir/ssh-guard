@@ -3,6 +3,7 @@ package desktopui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,98 @@ func TestAISettingsDialogAndPreferences(t *testing.T) {
 	}
 }
 
+func TestAISettingsModelPicker(t *testing.T) {
+	app := newUnlockedTestApp(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Error("unexpected settings request")
+		}
+		if r.Header.Get("Authorization") != "Bearer list-key" {
+			http.Error(w, "private response", http.StatusUnauthorized)
+			return
+		}
+		io.WriteString(w, `{"data":[{"id":"chat-small"},{"id":"org/instruct"},{"id":"chat-large"}`)
+		for i := range 30 {
+			fmt.Fprintf(w, `,{"id":"team/chat-%02d"}`, i)
+		}
+		io.WriteString(w, "]}")
+	}))
+	defer server.Close()
+	app.openAISettings()
+	view := ui.NewTester(app.View, 960, 640)
+	view.Frame()
+	d := app.aiSettings
+	fetch := func(label string) {
+		t.Helper()
+		clickNavigation(t, view, label)
+		waitForDrawer(t, app, "model list", func() bool { return d.request == aiNoRequest })
+		view.Frame()
+	}
+	clickNavigation(t, view, "服务地址")
+	view.Type(server.URL + "/v1/")
+	clickNavigation(t, view, "API Key")
+	view.Type("list-key")
+	fetch("获取模型")
+	if d.err != "" || !view.HasText("org/instruct") || d.settings.Model != "" || d.tested || app.aiEnabled || calls.Load() != 1 {
+		t.Fatalf("model list did not open with a blank model: %q", d.err)
+	}
+	saveWorkspaceFrame(t, view, "ai-model-list.png")
+	view.Type("INS")
+	if !view.HasText("org/instruct") || view.HasText("chat-small") {
+		t.Fatal("typing did not filter the model list")
+	}
+	view.Key(0, ui.KeyEnter)
+	if d.settings.Model != "org/instruct" {
+		t.Fatal("keyboard selection did not fill the model field")
+	}
+	clickNavigation(t, view, "选择模型")
+	clickNavigation(t, view, "chat-small")
+	if d.settings.Model != "chat-small" || calls.Load() != 1 {
+		t.Fatal("pointer selection did not reuse the fetched list")
+	}
+	clickNavigation(t, view, "保存")
+	app.setLanguage(LangEn)
+	app.openAISettings()
+	d = app.aiSettings
+	view.Frame()
+	if d.settings.Model != "chat-small" || len(d.models) != 0 || d.key != "" {
+		t.Fatal("unexpected model or transient data after reopening settings")
+	}
+	fetch("Fetch Models")
+	if !view.HasText("org/instruct") || d.settings.Model != "chat-small" || calls.Load() != 2 {
+		t.Fatal("fetch with saved key did not preserve the existing model")
+	}
+	view.Key(0, ui.KeyEscape)
+	clickNavigation(t, view, "Model")
+	view.Command("selectAll")
+	view.Type("custom-id")
+	clickNavigation(t, view, "Choose Model")
+	first, visible := view.Find("chat-large")
+	if !visible {
+		t.Fatal("could not reopen the list after typing an unlisted model")
+	}
+	view.Scroll(first.X+5, first.Y+5, 0, 1200)
+	if last, ok := view.Find("team/chat-29"); !ok || last.Y <= first.Y || last.Y > first.Y+200 {
+		t.Fatal("last model out of reach after scrolling")
+	}
+	view.Key(0, ui.KeyEscape)
+	clickNavigation(t, view, "Clear saved key")
+	if d.settings.Model != "custom-id" || len(d.models) != 0 {
+		t.Fatal("credential change lost manual input or kept old suggestions")
+	}
+	fetch("Fetch Models")
+	if !strings.Contains(d.err, "401") || strings.Contains(d.err, "private response") || d.settings.Model != "custom-id" {
+		t.Fatal("failed fetch exposed the response or replaced the manual input")
+	}
+	clickNavigation(t, view, "Save")
+	cfg, err := app.store.AISettings(t.Context(), app.vault)
+	if err != nil || cfg.Model != "custom-id" || cfg.HasKey || calls.Load() != 3 {
+		t.Fatal("manual model did not save after a failed fetch", err)
+	}
+}
+
 func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 	app := newUnlockedTestApp(t)
 	const key = "probe-only-key"
@@ -137,8 +230,8 @@ func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 	d := app.aiSettings
 	d.settings.Policy, d.settings.Model = ai.LocalOnly, "fixture"
 	d.address, d.key = first.URL, key
-	app.testAIConnection(d)
-	waitForDrawer(t, app, "successful probe", func() bool { return d.testCancel == nil })
+	app.startAISettingsRequest(d, aiConnectionTest)
+	waitForDrawer(t, app, "successful probe", func() bool { return d.request == aiNoRequest })
 	cfg, err := app.store.AISettings(t.Context(), app.vault)
 	if err != nil || !d.tested || original.Load() != 1 || cfg.Revision != 0 || app.aiEnabled {
 		t.Fatal("test changed saved settings", err)
@@ -146,8 +239,8 @@ func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 	app.saveAISettings(d)
 	app.openAISettings()
 	d = app.aiSettings
-	app.testAIConnection(d)
-	waitForDrawer(t, app, "saved key probe", func() bool { return d.testCancel == nil })
+	app.startAISettingsRequest(d, aiConnectionTest)
+	waitForDrawer(t, app, "saved key probe", func() bool { return d.request == aiNoRequest })
 	if !d.tested || original.Load() != 2 {
 		t.Fatal("could not test the original endpoint with its saved key")
 	}
@@ -161,9 +254,11 @@ func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 	if d.address != second.URL || d.key != "" || d.tested {
 		t.Fatal("editing address retained a draft key or stale result")
 	}
-	app.testAIConnection(d)
-	if d.err == "" || d.testCancel != nil || other.Load() != 0 {
-		t.Fatal("changed endpoint probe was not blocked")
+	for _, request := range []aiSettingsRequest{aiConnectionTest, aiModelList} {
+		app.startAISettingsRequest(d, request)
+		if d.err == "" || d.request != aiNoRequest || other.Load() != 0 {
+			t.Fatal("changed endpoint request was not blocked")
+		}
 	}
 	app.saveAISettings(d)
 	if app.aiSettings != d || d.err == "" {
@@ -175,7 +270,7 @@ func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 		t.Fatal("clear saved key was not selected")
 	}
 	clickNavigation(t, view, "测试连接")
-	waitForDrawer(t, app, "failed probe", func() bool { return d.testCancel == nil })
+	waitForDrawer(t, app, "failed probe", func() bool { return d.request == aiNoRequest })
 	cfg, err = app.store.AISettings(t.Context(), app.vault)
 	if err != nil || cfg.BaseURL != first.URL || !cfg.HasKey || other.Load() != 1 ||
 		!strings.Contains(d.err, "401") || strings.Contains(d.err, "sensitive-server-body") {
@@ -189,6 +284,11 @@ func TestAISettingsConnectionAndKeyBinding(t *testing.T) {
 }
 
 func TestAISettingsCancelOnCloseAndLock(t *testing.T) {
+	t.Run("test", func(t *testing.T) { testAISettingsCancel(t, aiConnectionTest, "停止测试") })
+	t.Run("models", func(t *testing.T) { testAISettingsCancel(t, aiModelList, "停止获取") })
+}
+
+func testAISettingsCancel(t *testing.T, request aiSettingsRequest, stop string) {
 	app := newUnlockedTestApp(t)
 	started, cancelled := make(chan struct{}, 2), make(chan struct{}, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,11 +311,22 @@ func TestAISettingsCancelOnCloseAndLock(t *testing.T) {
 		}
 	}
 	app.openAISettings()
+	d := app.aiSettings
+	d.address, d.settings.Model = server.URL, "fixture"
+	app.startAISettingsRequest(d, request)
+	wait(started)
+	view := ui.NewTester(app.View, 960, 640)
+	view.Frame()
+	clickNavigation(t, view, stop)
+	wait(cancelled)
+	if d.request != aiNoRequest || d.cancel != nil || d.settings.Model != "fixture" {
+		t.Fatal("stopping a request did not restore the editable draft")
+	}
 	for _, lock := range []bool{false, true} {
 		d := app.aiSettings
 		app.runUI(func() {
 			d.address, d.settings.Model, d.key = server.URL, "fixture", "temporary-key"
-			app.testAIConnection(d)
+			app.startAISettingsRequest(d, request)
 		})
 		wait(started)
 		app.runUI(func() {
@@ -227,7 +338,7 @@ func TestAISettingsCancelOnCloseAndLock(t *testing.T) {
 			app.openAISettings()
 		})
 		wait(cancelled)
-		if d.key != "" || d.address != "" || d.testCancel != nil {
+		if d.key != "" || d.address != "" || d.cancel != nil {
 			t.Fatal("test kept credential input or pending operation")
 		}
 		if lock {

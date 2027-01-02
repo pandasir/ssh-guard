@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -51,6 +52,86 @@ func TestNormalizeBaseURL(t *testing.T) {
 		if canonical, local, err := NormalizeBaseURL(raw); err == nil || local || canonical != "" {
 			t.Error("accepted invalid address")
 		}
+	}
+}
+
+func TestListModels(t *testing.T) {
+	for _, tc := range []struct{ base, path, key, auth string }{
+		{"", "/models", "", ""},
+		{"/v1/", "/v1/models", "test-key", "Bearer test-key"},
+		{"/custom/v1/chat/completions", "/custom/v1/models", "", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.RequestURI != tc.path || r.ContentLength != 0 ||
+					r.Header.Get("Accept") != "application/json" || r.Header.Get("Authorization") != tc.auth {
+					t.Error("unexpected model list request")
+				}
+				io.WriteString(w, `{"data":[{"id":"z:latest","owned_by":"ignored"},{"id":" org/a "},
+					{"id":"z:latest"},{"id":""},{"name":"ignored"},{"id":"bad\nline"},{"id":"bad\u202e"}]}`)
+			}))
+			defer server.Close()
+			got, err := ListModels(t.Context(), server.URL+tc.base, []byte(tc.key))
+			if err != nil || !slices.Equal(got, []string{"org/a", "z:latest"}) {
+				t.Fatalf("unexpected models: %q, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestListModelsRejectsInvalidResponses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want error
+	}{
+		"empty":     {`{"data":[]}`, errNoModels},
+		"unusable":  {`{"data":[{"id":" "},{"id":"\u0000"}]}`, errNoModels},
+		"missing":   {`{"models":[{"id":"other"}]}`, errModelList},
+		"error":     {`{"error":{"message":"private"},"data":[{"id":"partial"}]}`, errModelList},
+		"trailing":  {`{"data":[{"id":"partial"}]}{}`, errModelList},
+		"oversized": {`{"data":[{"id":"partial"}]}` + strings.Repeat(" ", maxResponseBytes), errResponseLimit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			if models, err := ListModels(t.Context(), server.URL, nil); !errors.Is(err, tc.want) || len(models) != 0 {
+				t.Errorf("invalid list returned %d models, err=%v", len(models), err)
+			}
+		})
+	}
+}
+
+func TestListModelsHTTPFailures(t *testing.T) {
+	const confidential = "private-model-key"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/307/models":
+			http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+		case "/401/models":
+			http.Error(w, confidential, http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for _, code := range []string{"307", "401", "404"} {
+		models, err := ListModels(t.Context(), server.URL+"/"+code, []byte(confidential))
+		if err == nil || len(models) != 0 || strings.Contains(err.Error(), confidential) {
+			t.Fatal("missing or unsafe list failure")
+		}
+		for _, english := range []bool{false, true} {
+			msg := ErrorText(err, english)
+			if !strings.Contains(msg, code) || strings.Contains(msg, confidential) || (code == "404" && !strings.Contains(msg, "/v1")) {
+				t.Errorf("unexpected model list feedback for HTTP %s", code)
+			}
+		}
+	}
+	if requests.Load() != 3 {
+		t.Error("model list request retried or followed a redirect")
 	}
 }
 
@@ -136,14 +217,15 @@ func TestModelTransportTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := exchange(tr, req, nil); err != nil || requests.Load() != 1 {
+	if err := exchange(tr, req, checkProbe); err != nil || requests.Load() != 1 {
 		t.Fatalf("trusted probe failed: %v", err)
 	}
 }
 
 func TestProbeRejectsIncompleteResponses(t *testing.T) {
 	for _, body := range []string{"", "{}", probeResponse + "{}", `{"choices":[{}]}`, `{"error":{"message":"secret"}}`, `{"choices":[{"message":{"content":" "}}]}`} {
-		if err := checkProbe(strings.NewReader(body)); !errors.Is(err, errResponse) {
+		reader := &io.LimitedReader{R: strings.NewReader(body), N: maxResponseBytes + 1}
+		if err := checkProbe(reader); !errors.Is(err, errResponse) {
 			t.Error("invalid probe result accepted")
 		}
 	}

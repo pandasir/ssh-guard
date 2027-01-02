@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"regexp"
 	"time"
 	"unicode"
@@ -74,14 +75,37 @@ func (s *Store) AppendCommand(ctx context.Context, vault *crypto.Vault, host Hos
 
 // The caller owns the plaintext and must clear it on focus change or lock.
 func (s *Store) CommandHistory(ctx context.Context, vault *crypto.Vault, host Host) ([]HistoryEntry, error) {
+	return s.readCommandHistory(ctx, vault, host, nil)
+}
+
+// CommandHistoryByIDs returns only the selected, still eligible entries for
+// this host identity, newest first. The caller must clear the plaintext.
+func (s *Store) CommandHistoryByIDs(ctx context.Context, vault *crypto.Vault, host Host, ids []int64) ([]HistoryEntry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.readCommandHistory(ctx, vault, host, ids)
+}
+
+func (s *Store) readCommandHistory(ctx context.Context, vault *crypto.Vault, host Host, ids []int64) ([]HistoryEntry, error) {
 	revision, err := vault.Revision()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.created_at,c.enc_cmd_dek,c.enc_cmd_data
+	query := `SELECT c.id,c.created_at,c.enc_cmd_dek,c.enc_cmd_data
 		FROM command_history c JOIN hosts h ON h.id=c.host_id
-		WHERE h.id=? AND h.address=? AND h.port=? AND h.username=? ORDER BY c.id DESC LIMIT ?`,
-		host.ID, host.Address, host.Port, host.Username, HistoryLimit)
+		WHERE h.id=? AND h.address=? AND h.port=? AND h.username=?`
+	args := []any{host.ID, host.Address, host.Port, host.Username}
+	if ids != nil {
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND c.id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(encoded))
+	}
+	query += ` ORDER BY c.id DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, append(args, HistoryLimit)...)
 	if err != nil {
 		return nil, err
 	}

@@ -103,6 +103,13 @@ func (a *App) bindWorkspaceShortcuts(c *ui.Context, active *SessionTab) {
 	if active == nil || a.hasBlockingModal(active) {
 		return
 	}
+	if a.canUseTerminalAI(active) {
+		mods := ui.Ctrl | ui.Alt
+		if mac {
+			mods = ui.Super
+		}
+		c.OnWindowShortcut(mods, ui.KeyI, a.generateCommand)
+	}
 	c.OnWindowShortcut(shifted, ui.KeyH, a.toggleActiveTabHighlight)
 	c.OnWindowShortcut(shifted, prev, func() { a.cycleWorkspaceTab(-1) })
 	c.OnWindowShortcut(shifted, next, func() { a.cycleWorkspaceTab(1) })
@@ -163,6 +170,9 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 	}
 	box.Children(func() {
 		tv := terminal.View(c.Key(termViewKey{id: active.id, gen: active.localGen}), active.term).Fill()
+		if chat := a.aiChat; chat != nil && chat.pane == active {
+			chat.terminalFocused = tv.Focused() && !chat.focus
+		}
 		if tv.Focused() && active != a.activeSessionTab() && a.terminalFocus == nil && a.terminalShouldAutoFocus(a.activeSessionTab()) {
 			a.focusTerminalPane(active)
 			c.After(time.Millisecond)
@@ -180,6 +190,9 @@ func (a *App) renderTerminalPane(c *ui.Context, active *SessionTab) {
 		if active == a.activeSessionTab() {
 			a.renderSnippetDraft(c, active)
 			a.renderCompletion(c, active)
+			if a.aiTerminal != nil {
+				a.renderTerminalAI(c, tv.Bounds())
+			}
 		}
 	})
 }
@@ -193,6 +206,9 @@ func (a *App) hasOtherBlockingModal(active *SessionTab) bool {
 }
 
 func (a *App) hasBlockingDialog(active *SessionTab) bool {
+	if a.aiTerminal != nil || a.aiSettings != nil || a.aiFailure != nil || a.fleet != nil {
+		return true
+	}
 	if a.tmux != nil || a.tunnelManager != nil {
 		return true
 	}
@@ -215,7 +231,7 @@ func (a *App) hasBlockingDialog(active *SessionTab) bool {
 }
 
 func (a *App) terminalShouldAutoFocus(active *SessionTab) bool {
-	if a.hasBlockingModal(active) || a.sidebarOverlay {
+	if a.hasBlockingModal(active) || a.sidebarOverlay || a.aiChat != nil && !a.aiChat.terminalFocused && a.terminalFocus == nil {
 		return false
 	}
 	if active != nil && active.remoteFiles.hasActiveInput() {

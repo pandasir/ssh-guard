@@ -21,6 +21,8 @@ type hostLabelBatch struct {
 	tags  map[int64]int
 }
 
+var iconFleet = workspaceIcon(`<path d="M2 12h5l3-8 4 16 3-8h5"/>`)
+
 // Refresh group and tag-dependent UI for live panes. A saved profile can be
 // retargeted while its previous connection is still open.
 func (a *App) syncOpenHostLabels() {
@@ -96,6 +98,9 @@ func (a *App) renderHostSelection(c *ui.Context, hosts []store.Host) {
 		}
 		if iconToolButton(c.Key("run-selected"), iconMonitorResume, a.tr("批量执行", "Run on Hosts"), false, !canRun).Size(22, 22).Clicked() && canRun {
 			a.openScriptPanel()
+		}
+		if a.aiEnabled && iconToolButton(c.Key("diagnose-selected"), iconFleet, a.tr("AI 排障", "AI Diagnostics"), false, len(selected) == 0).Size(22, 22).Clicked() {
+			a.openInventoryFleet(selected)
 		}
 		if iconToolButton(c, iconCloseSVG, a.tr("结束多选", "End Selection"), false).Size(22, 22).Clicked() {
 			a.sidebar.selectedHosts = nil

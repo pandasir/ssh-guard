@@ -113,6 +113,12 @@ func (a *App) inventoryFilterMenu(m *ui.Menu) {
 			a.sidebar.selectedHosts = nil
 		}
 	}
+	if a.aiEnabled && a.sidebar.selectedHosts != nil {
+		ids := a.selectedInventoryHosts(a.filteredHosts())
+		if m.Item(a.tr("AI 排障", "AI Diagnostics")).Disabled(len(ids) == 0).Chosen() {
+			a.openInventoryFleet(ids)
+		}
+	}
 	if m.Item(a.tr("管理分组和标签", "Manage Groups & Tags")).Chosen() {
 		a.touchActivity()
 		a.closeSiblingModals()

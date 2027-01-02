@@ -47,6 +47,11 @@ type TabConn struct {
 	outCond   *sync.Cond
 	outBuf    bytes.Buffer
 	outClosed bool
+	// Under outMu. Keep status and older sessions in the visible scrollback,
+	// but deliver them separately from the current session's output.
+	outEpoch, readEpoch uint64
+	outSkip             int
+	outSource           *sshproxy.LiveSession
 
 	mu     sync.Mutex
 	cols   int
@@ -79,6 +84,8 @@ func (tc *TabConn) WriteLocal(text string) {
 	tc.outMu.Lock()
 	if !tc.outClosed {
 		_, _ = tc.outBuf.WriteString(text)
+		tc.outEpoch++
+		tc.outSkip = tc.outBuf.Len()
 		tc.outCond.Broadcast()
 	}
 	tc.outMu.Unlock()
@@ -109,6 +116,12 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 		return
 	}
 	old := tc.live
+	tc.outMu.Lock()
+	tc.outSource = live
+	tc.outEpoch++
+	tc.outSkip = tc.outBuf.Len()
+	tc.outCond.Broadcast()
+	tc.outMu.Unlock()
 	tc.live = live
 	cols, rows, cellW, cellH := tc.cols, tc.rows, tc.cellW, tc.cellH
 	tc.mu.Unlock()
@@ -126,10 +139,10 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 			n, err := live.Read(buf)
 			if n > 0 {
 				tc.outMu.Lock()
-				for tc.outBuf.Len() >= tabConnMaxBuf && !tc.outClosed && ctx.Err() == nil {
+				for tc.outBuf.Len() >= tabConnMaxBuf && tc.outSource == live && !tc.outClosed && ctx.Err() == nil {
 					tc.outCond.Wait()
 				}
-				if tc.outClosed || ctx.Err() != nil {
+				if tc.outClosed || tc.outSource != live || ctx.Err() != nil {
 					tc.outMu.Unlock()
 					break
 				}
@@ -149,6 +162,9 @@ func (tc *TabConn) Attach(ctx context.Context, live *sshproxy.LiveSession, onEnd
 		isCurrent := tc.live == live
 		if isCurrent {
 			tc.live = nil
+			tc.outMu.Lock()
+			tc.outSource = nil
+			tc.outMu.Unlock()
 		}
 		closed := tc.closed
 		tc.mu.Unlock()
@@ -170,11 +186,23 @@ func (tc *TabConn) detachLive() *sshproxy.LiveSession {
 	tc.mu.Lock()
 	old := tc.live
 	tc.live = nil
-	tc.mu.Unlock()
 	tc.outMu.Lock()
+	tc.outSource = nil
 	tc.outCond.Broadcast()
 	tc.outMu.Unlock()
+	tc.mu.Unlock()
 	return old
+}
+
+// TerminalOutputEpoch lets the terminal's single reader bind its last read
+// to a connection. Zero denotes application messages or an inactive source.
+func (tc *TabConn) TerminalOutputEpoch() (current, lastRead uint64) {
+	tc.outMu.Lock()
+	defer tc.outMu.Unlock()
+	if tc.outSource == nil || tc.outClosed {
+		return 0, 0
+	}
+	return tc.outEpoch, tc.readEpoch
 }
 
 func (tc *TabConn) Read(p []byte) (int, error) {
@@ -186,7 +214,13 @@ func (tc *TabConn) Read(p []byte) (int, error) {
 	if tc.outBuf.Len() == 0 && tc.outClosed {
 		return 0, io.EOF
 	}
+	tc.readEpoch = tc.outEpoch
+	if tc.outSkip > 0 {
+		tc.readEpoch = 0
+		p = p[:min(len(p), tc.outSkip)]
+	}
 	n, err := tc.outBuf.Read(p)
+	tc.outSkip = max(0, tc.outSkip-n)
 	if tc.outBuf.Len() == 0 && tc.outBuf.Cap() > tabConnShrinkThreshold {
 		tc.outBuf = bytes.Buffer{}
 	}
@@ -270,6 +304,7 @@ func (tc *TabConn) beginClose() *sshproxy.LiveSession {
 
 	tc.outMu.Lock()
 	tc.outClosed = true
+	tc.outSource = nil
 	if tc.outBuf.Len() == 0 && tc.outBuf.Cap() > tabConnShrinkThreshold {
 		tc.outBuf = bytes.Buffer{}
 	}
@@ -316,6 +351,8 @@ type SessionTab struct {
 	transfers       []*queuedTransfer
 	remoteForwardOK bool
 	snippet         *paneSnippetOperation
+	conversation    *paneConversation
+	failureClass    string
 	snippetDone    <-chan struct{}
 	ephemeral      bool
 	savedAsID      int64
@@ -429,7 +466,7 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 	}
 	tc := newTabConn(onActivity)
 	termTheme := a.terminalTheme()
-	term, err := terminal.New(terminal.Options{
+	opts := terminal.Options{
 		Conn:            tc,
 		Scrollback:      a.effectiveScrollbackBytes(),
 		ImageLimit:      -1,
@@ -447,6 +484,9 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 			return a.handleTerminalPaste(tabID, 0, d)
 		},
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			if mods == 0 && key == ui.KeyEnter && a.queueDraftInput(a.findSessionTabByID(tabID), "", true) {
+				return true
+			}
 			return mods == 0 && key == ui.KeyRight && a.acceptCompletion(tabID)
 		},
 		OpenLink: func(link string) bool {
@@ -462,7 +502,9 @@ func (a *App) newSSHPane(host store.Host) (*SessionTab, error) {
 				a.handleTerminalBellOrNotify(tabID, title, body)
 			})
 		},
-	})
+	}
+	a.addTerminalAIMenu(&opts, tabID, 0)
+	term, err := terminal.New(opts)
 	if err != nil {
 		_ = tc.Close()
 		return nil, err
@@ -485,7 +527,7 @@ func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Boo
 		dir, _ = os.UserHomeDir()
 	}
 	termTheme := a.terminalTheme()
-	return terminal.New(terminal.Options{
+	opts := terminal.Options{
 		Dir:              dir,
 		ShellIntegration: true,
 		Scrollback:       a.effectiveScrollbackBytes(),
@@ -539,7 +581,9 @@ func (a *App) newLocalTerminalInstance(tabID int, gen uint64, closed *atomic.Boo
 				a.localTerminalExited(tabID, gen, code)
 			})
 		},
-	})
+	}
+	a.addTerminalAIMenu(&opts, tabID, gen)
+	return terminal.New(opts)
 }
 
 // openLocalTerminal opens a local login shell in the same native Ghostty tab
@@ -615,6 +659,7 @@ func (a *App) restartLocalTerminal(tab *SessionTab) {
 	if tab.localClosed != nil {
 		tab.localClosed.Store(true)
 	}
+	a.closePaneAI(tab)
 	a.closeFindForTab(tab)
 	if tab.term != nil {
 		_ = tab.term.Close()
@@ -657,6 +702,7 @@ func (a *App) localTerminalExited(tabID int, gen uint64, code int) {
 	if tab == nil || tab.closing || tab.kind != tabKindLocal || tab.localGen != gen {
 		return
 	}
+	a.closePaneAI(tab)
 	tab.status = "idle"
 	switch {
 	case code < 0:
@@ -856,6 +902,7 @@ func (a *App) reconnectTab(tab *SessionTab) {
 		tab.host = *fresh
 	}
 	a.stopTabDial(tab)
+	a.closePaneAI(tab)
 	a.closeFindForTab(tab)
 	a.cancelPaneSnippet(tab)
 	a.closeRemoteTextEditor(tab.remoteFiles)
@@ -875,6 +922,8 @@ func (a *App) reconnectTab(tab *SessionTab) {
 }
 
 func (a *App) startTabDial(tab *SessionTab) {
+	if a.aiFailure!=nil && a.aiFailure.pane==tab {a.closeAIFailure()}
+	tab.failureClass=""
 	tab.hardwareWaiting = false
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.dialCancel = cancel
@@ -1033,6 +1082,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					}
 					cur.hardwareWaiting = false
 					a.cancelAutoReconnect(cur)
+					cur.failureClass = dialFailureClass(err)
 					cur.status = "error"
 					a.clearPastePreviewForTab(cur.id)
 					if item.isMismatch {
@@ -1053,6 +1103,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 					return
 				}
 				cur.hardwareWaiting = false
+				cur.failureClass = dialFailureClass(err)
 				tc.WriteLocal(fmt.Sprintf("\r\n\x1b[1;31m[%s]\x1b[0m %s\r\n", a.tr("错误", "Error"), err.Error()))
 				cur.dialCancel = nil
 				a.clearPastePreviewForTab(cur.id)
@@ -1086,6 +1137,7 @@ func (a *App) startTabDial(tab *SessionTab) {
 				a.suspendTransfers(cur)
 				a.clearPaneHistory(cur)
 				a.cancelAutoReconnect(cur)
+				a.closePaneAI(cur)
 				a.cancelPaneSnippet(cur)
 				a.closeRemoteTextEditor(cur.remoteFiles)
 				a.leaveFilePane(cur.remoteFiles)
@@ -1176,12 +1228,14 @@ func (a *App) activeSessionTab() *SessionTab {
 
 func (a *App) selectSessionTab(index int) {
 	if a.activeTab != index {
+		chatVisible := a.aiChat != nil
 		a.sidebar.selectedHost = 0
 		a.sidebar.selectedAsset = jumpAssetKey{}
 		a.stopMonitor()
 		a.history.clear()
 		a.fileFocus = false
 		if previous := a.activeSessionTab(); previous != nil {
+			a.leaveAIPane(previous)
 			a.cancelPaneSnippet(previous)
 			a.closeRemoteTextEditor(previous.remoteFiles)
 			a.leaveFilePane(previous.remoteFiles)
@@ -1191,6 +1245,9 @@ func (a *App) selectSessionTab(index int) {
 		a.terminalFocus = nil
 		a.activeTab = index
 		a.refreshHistory(a.activeSessionTab())
+		if chatVisible {
+			a.openAIChat(false)
+		}
 	}
 	if pane := a.activeSessionTab(); pane != nil {
 		pane.notifyState = ""
@@ -1263,6 +1320,7 @@ func (a *App) closePanes(panes []*SessionTab) {
 		pane.closing = true
 		a.clearPaneHistory(pane)
 		a.cancelAutoReconnect(pane)
+		a.closePaneAI(pane)
 		a.cancelPaneSnippet(pane)
 		a.closeRemoteTextEditor(pane.remoteFiles)
 		a.leaveFilePane(pane.remoteFiles)

@@ -115,6 +115,7 @@ type BridgeConfig struct {
 	OnHistoryChange     func(error)
 	HistoryDisabled     bool
 	verifiedTargetKey   *atomic.Value
+	diagnosticRoute     []store.Host
 
 	// The UI returns a zero-based index into the current JumpServer account list.
 	OnChooseJumpServerAccount func(context.Context, []string) (int, error)
@@ -162,6 +163,7 @@ type LiveSession struct {
 	snippetPolicyErr    error
 	prompt              snippetPrompt
 	snippet             *snippetInput
+	commandDraft        atomic.Pointer[snippetInput]
 	history             *shellHistory
 
 	recorder           *CastRecorder
@@ -188,6 +190,7 @@ type LiveSession struct {
 	transportDone    chan struct{}
 	cleanExit        atomic.Bool
 	transportDropped atomic.Bool
+	diagnosticTransport bool
 	keepAliveOnce     sync.Once
 	keepAliveMu       sync.Mutex
 	keepAliveCleanups []func()
@@ -294,6 +297,7 @@ func DialSession(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) {
 				ClientIP:  cfg.ClientIP,
 				FilePath:  filepath.Clean(rec.FilePath()),
 				StartedAt: time.Now(),
+				SourceTag: recordingSourceTag(key, sessionID, route, *cfg.Host),
 			}, key)
 			if recErr == nil {
 				recorder = rec
@@ -782,7 +786,12 @@ func (s *LiveSession) Write(p []byte) (int, error) {
 		}
 		return len(p), nil
 	}
-	if s.snippet != nil {
+	if s.activeSnippetLocked() != nil {
+		// Committed IME text and paste encodings can contain line breaks.
+		// Only the queued Enter event may submit a command draft.
+		if s.commandDraft.Load() != nil && bytes.ContainsAny(p, "\r\n") {
+			return len(p), nil
+		}
 		notify = s.writeSnippetEditLocked(p)
 		return len(p), nil
 	}
@@ -1099,15 +1108,19 @@ func (s *LiveSession) Close() error {
 				s.onRecordingFinished()
 			}
 		}
-		if s.store != nil && s.host != nil {
-			s.store.AddAuditLog(
-				s.host.ID, s.host.Name, "DISCONNECT", "INFO", s.clientIP,
-				fmt.Sprintf("关闭 SSH 会话 (session=%s)", s.sessionID),
-			)
+		// A dedicated diagnostic owns its disconnect audit and records it
+		// within the same bounded grace period as its final result.
+		if s.store != nil && s.host != nil && !s.diagnosticTransport {
+			_ = s.auditDisconnect(context.Background())
 		}
 		close(s.done)
 	})
 	return nil
+}
+
+func (s *LiveSession) auditDisconnect(ctx context.Context) error {
+	return s.store.AddAuditLogContext(ctx, s.host.ID, s.host.Name, "DISCONNECT", "INFO", s.clientIP,
+		fmt.Sprintf("关闭 SSH 会话 (session=%s)", s.sessionID))
 }
 
 func (s *LiveSession) closeTransport() {
@@ -1182,7 +1195,7 @@ func buildPrimaryAuth(ctx context.Context, st *store.Store, vault *crypto.Vault,
 	}
 	phrase := crypto.Envelope{EncDEK: host.EncPassDEK, EncSecret: host.EncPassData}
 	if host.AuthType == store.AuthPrivateKey && host.SSHKeyID != 0 {
-		key, err := st.GetSSHKey(host.SSHKeyID)
+		key, err := st.GetSSHKeyContext(ctx, host.SSHKeyID)
 		if err != nil {
 			return nil, cleanup, fmt.Errorf("读取共享密钥失败: %w", err)
 		}

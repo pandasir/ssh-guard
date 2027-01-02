@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -24,6 +25,7 @@ func DialTransport(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) 
 	if cfg.Host == nil || cfg.Store == nil || cfg.Host.ID == 0 || cfg.Host.RoutePending || cfg.Host.IsJumpServer || cfg.Host.RouteMode == store.RoutePTYJump {
 		return nil, errors.New("此主机无法独立建立 SSH 通道")
 	}
+	cfg.verifiedTargetKey = new(atomic.Value)
 	route, clients, keys, release, err := connectSSHRoute(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -41,7 +43,12 @@ func DialTransport(ctx context.Context, cfg BridgeConfig) (*LiveSession, error) 
 		client: client, routeClients: clients, routeHosts: route, routePoolKeys: keys,
 		releaseRoute: release, jumpPool: cfg.JumpPool, done: make(chan struct{}), transportDone: make(chan struct{}),
 	}
-	cfg.Store.AddAuditLog(cfg.Host.ID, cfg.Host.Name, "CONNECT", "INFO", cfg.ClientIP, "建立后台 SSH 连接 (session="+s.sessionID+")")
+	s.serverFingerprint, _ = cfg.verifiedTargetKey.Load().(string)
+	s.diagnosticTransport = cfg.diagnosticRoute != nil
+	if err := cfg.auditTransport(ctx, *cfg.Host, "CONNECT", "INFO", "建立后台 SSH 连接 (session="+s.sessionID+")"); err != nil {
+		release()
+		return nil, err
+	}
 	s.startKeepAlive(time.Duration(cfg.Host.KeepAliveSeconds)*time.Second, cfg.OnStatus)
 	go func() { _ = client.Wait(); _ = s.Close() }()
 	return s, nil
@@ -75,44 +82,77 @@ type CommandResult struct {
 // runCommand uses a separate SSH exec channel. It must never send a script
 // into the input stream of an interactive shell, editor or password prompt.
 func (s *LiveSession) runCommand(ctx context.Context, command string) CommandResult {
+	result, _ := s.runCheckedCommand(ctx, command, nil, nil)
+	return result
+}
+
+// runCheckedCommand gates submission after the asynchronous channel open.
+// A peer can delay that open beyond cancellation or the approval deadline.
+// The second result reports whether the exec request could have reached it.
+func (s *LiveSession) runCheckedCommand(ctx context.Context, command string, approval context.Context, beforeExec func() error) (CommandResult, bool) {
 	if s.ptyJumpMode || s.client == nil {
-		return CommandResult{Err: errors.New("目标不支持 SSH 执行通道")}
+		return CommandResult{Err: errors.New("目标不支持 SSH 执行通道")}, false
 	}
 	if err := ctx.Err(); err != nil {
-		return CommandResult{Err: err}
+		return CommandResult{Err: err}, false
 	}
 	// OpenChannel cannot be cancelled independently from the shared client.
 	// Keep at most one outstanding request if a peer stops responding.
 	if !s.execBusy.CompareAndSwap(false, true) {
-		return CommandResult{Err: errors.New("上一条 SSH 命令仍在处理中")}
+		return CommandResult{Err: errors.New("上一条 SSH 命令仍在处理中")}, false
 	}
-	result := make(chan CommandResult, 1)
-	go func() {
-		defer s.execBusy.Store(false)
+	const pending, submitting, cancelled = 0, 1, 2
+	var state atomic.Uint32
+	run := func() CommandResult {
 		channel, err := s.client.NewSession()
 		if err != nil {
-			result <- CommandResult{Err: err}
-			return
+			return CommandResult{Err: err}
 		}
 		defer channel.Close()
 		stop := context.AfterFunc(ctx, func() { _ = channel.Close() })
 		defer stop()
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() != nil || state.Load() != pending {
+			return CommandResult{Err: context.Canceled}
 		}
 		var output commandOutput
 		channel.Stdout = &output
 		channel.Stderr = &output
+		if beforeExec != nil {
+			if err := beforeExec(); err != nil {
+				return CommandResult{Err: err}
+			}
+		}
+		if ctx.Err() != nil || approval != nil && approval.Err() != nil || !state.CompareAndSwap(pending, submitting) {
+			return CommandResult{Err: context.Canceled}
+		}
 		err = channel.Run(command)
-		result <- CommandResult{Output: strings.ToValidUTF8(output.data.String(), "�"), Truncated: output.truncated, Err: err}
+		return CommandResult{Output: strings.ToValidUTF8(output.data.String(), "�"), Truncated: output.truncated, Err: err}
+	}
+	result := make(chan CommandResult, 1)
+	go func() {
+		r := run()
+		s.execBusy.Store(false)
+		result <- r
 	}()
-	select {
-	case r := <-result:
-		return r
-	case <-ctx.Done():
-		return CommandResult{Err: ctx.Err()}
-	case <-s.transportDone:
-		return CommandResult{Err: io.ErrClosedPipe}
+	var approvalDone <-chan struct{}
+	if approval != nil {
+		approvalDone = approval.Done()
+	}
+	for {
+		select {
+		case r := <-result:
+			return r, state.Load() == submitting
+		case <-approvalDone:
+			if state.CompareAndSwap(pending, cancelled) {
+				return CommandResult{Err: approval.Err()}, false
+			}
+			// Expiration limits submission, not an already running check.
+			approvalDone = nil
+		case <-ctx.Done():
+			return CommandResult{Err: ctx.Err()}, !state.CompareAndSwap(pending, cancelled)
+		case <-s.transportDone:
+			return CommandResult{Err: io.ErrClosedPipe}, !state.CompareAndSwap(pending, cancelled)
+		}
 	}
 }
 

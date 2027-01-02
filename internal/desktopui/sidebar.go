@@ -357,6 +357,9 @@ func (a *App) sidebarMenu(m *ui.Menu) {
 	if m.Item(a.tr("终端偏好设置…", "Terminal Preferences…")).Chosen() {
 		a.openTerminalPrefsModal()
 	}
+	if m.Item(a.tr("AI 设置…", "AI Settings…")).Chosen() {
+		a.openAISettings()
+	}
 	if m.Item(a.tr("SSH 密钥库", "SSH Key Library")).Chosen() {
 		a.openSSHKeyEditor()
 	}

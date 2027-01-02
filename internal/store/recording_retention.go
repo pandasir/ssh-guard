@@ -51,7 +51,7 @@ func (s *Store) RetentionCandidates(ctx context.Context, afterTime int64, afterI
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek,retention_ended_ns FROM recordings WHERE state IN ('complete','deleting') AND (retention_ended_ns > ? OR (retention_ended_ns = ? AND id > ?)) ORDER BY retention_ended_ns,id LIMIT 32`, afterTime, afterTime, afterID)
+	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek,source_tag,retention_ended_ns FROM recordings WHERE state IN ('complete','deleting') AND (retention_ended_ns > ? OR (retention_ended_ns = ? AND id > ?)) ORDER BY retention_ended_ns,id LIMIT 32`, afterTime, afterTime, afterID)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (s *Store) RetentionCandidates(ctx context.Context, afterTime int64, afterI
 	var result []RetentionCandidate
 	for rows.Next() {
 		var rec RetentionCandidate
-		if err := rows.Scan(&rec.ID, &rec.HostID, &rec.HostName, &rec.ClientIP, &rec.FilePath, &rec.StartedAt, &rec.EndedAt, &rec.SizeBytes, &rec.Format, &rec.State, &rec.EncDEK, &rec.SortTime); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.HostID, &rec.HostName, &rec.ClientIP, &rec.FilePath, &rec.StartedAt, &rec.EndedAt, &rec.SizeBytes, &rec.Format, &rec.State, &rec.EncDEK, &rec.SourceTag, &rec.SortTime); err != nil {
 			return nil, err
 		}
 		result = append(result, rec)

@@ -84,7 +84,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_1.8.0_amd64.deb` using the downloaded filename.
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_2.0.0_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 
@@ -123,6 +123,30 @@ Common commands:
 ---
 
 ## Configuration & Data Directory
+
+### Terminal AI assistant
+
+AI starts off. Unlock the vault and open **Terminal → AI Settings**. Enter the base URL, model name and API key if required. Select **Test Connection**, then **Save**.
+
+- **Local only** connects directly to a loopback service. For Ollama, use `http://127.0.0.1:11434/v1` and an installed model name. Leave the key empty if authentication is disabled.
+- **Allow** accepts an HTTPS base URL for an OpenAI Chat Completions compatible service, such as `https://api.openai.com/v1`. The strictest host, ancestor group or jump host policy applies.
+
+Press `⌘I` (`Ctrl+Alt+I` on Windows/Linux) to generate a command. Select terminal text and use the context menu or command palette to explain a command, diagnose an error or review its impact. Review the destination and redacted message before sending. At an idle SSH prompt with OSC 133 integration, insert a suggestion into a draft and press Enter to submit it through Command Guard. Other terminals support copying the suggestion.
+
+Open **Terminal → AI Chat**. Each pane keeps up to eight completed turns in memory, limited to 256 KiB in total. Use **Include Turn** and **Add Context** to select prior turns, terminal output, the working directory, command results or history for this request. Review the redacted preview before sending.
+
+- **Completion and diagnostics**. Choose **Terminal → Complete Command with AI** to enter a prefix or use a recognized prompt. If the remote shell already contains input, copy the suggested suffix. Request an explanation after a connection fails or a route test finishes.
+- **Files and recordings**. Select text in the SFTP editor and choose **AI Review**. Accept individual changes, then save explicitly. Choose **Summary** in the recordings list to review an interval in seconds and export a Markdown report.
+
+The configuration, key and policies are encrypted locally. Configure them again after restoring an offline backup.
+
+### Multi-host AI diagnostics
+
+Enable AI, select saved hosts or results from a completed batch, and open **AI Diagnostics**. Compare disk and inode usage by mount point or group hosts by kernel release. Select a measurement to see the source line. Failed and truncated results are marked separately.
+
+Enter a question, choose **Create Plan**, then review the aliases and redacted content before sending. The strictest policy across all targets and jump hosts applies. Review the commands and conditions, then authorize individual checks. The preview expires in one minute. Revised plans and retries require fresh approval.
+
+Choose **Analyze Results** for proposed changes, verification and rollback steps. Open **Report** to review and export Markdown. Closing the task or locking the vault clears the task data.
 
 ### Default Data Directory
 

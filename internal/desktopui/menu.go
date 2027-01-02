@@ -27,6 +27,10 @@ const (
 	menuIDSessionQuit       = "session.quit"
 	menuIDTerminalFind      = "terminal.find"
 	menuIDCommandPalette    = "view.command_palette"
+	menuIDGenerateCommand   = "terminal.ai_generate"
+	menuIDAIChat            = "terminal.ai_chat"
+	menuIDAIComplete        = "terminal.ai_complete"
+	menuIDAISettings        = "terminal.ai_settings"
 	menuIDSnippets          = "terminal.snippets"
 	menuIDSyncInput         = "terminal.sync_input"
 	menuIDClearScreen       = "terminal.clear_screen"
@@ -77,6 +81,8 @@ type menuState struct {
 	canClose        bool
 	canFind         bool
 	canSnippets     bool
+	canGenerate     bool
+	canCompleteAI   bool
 	canClear        bool
 	canSplit        bool
 	canCyclePane    bool
@@ -271,6 +277,22 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.runUI(a.openTerminalFind)
 			},
+		},
+		{
+			ID:          menuIDGenerateCommand,
+			Label:       a.tr("AI 生成命令…", "Generate Command with AI…"),
+			Accelerator: menuShortcut(goos, "Cmd+I", "Ctrl+Alt+I"),
+			Click:       func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.generateCommand) },
+		},
+		{
+			ID:    menuIDAIChat,
+			Label: a.tr("AI 对话", "AI Chat"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.toggleAIChat) },
+		},
+		{
+			ID:    menuIDAIComplete,
+			Label: a.tr("AI 补全命令…", "Complete Command with AI…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.completeCommand) },
 		},
 		{
 			ID:          menuIDSnippets,
@@ -510,6 +532,11 @@ func (a *App) buildAppMenu(goos string) *mygo.Menu {
 			},
 		},
 		mygo.Separator(),
+		{
+			ID:    menuIDAISettings,
+			Label: a.tr("AI 设置…", "AI Settings…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.runUI(a.openAISettings) },
+		},
 		{
 			ID:    menuIDTerminalPrefs,
 			Label: a.tr("终端偏好设置...", "Terminal Preferences..."),
@@ -792,6 +819,8 @@ func (a *App) computeMenuState() menuState {
 		canClose:        a.canCloseSessions(),
 		canFind:         a.canFindTerminal(active),
 		canSnippets:     unlocked && !a.hasSecurityPromptOpen(active),
+		canGenerate:     unlocked && !blocking && a.canUseTerminalAI(active),
+		canCompleteAI:   unlocked && !blocking && a.canCompleteCommand(active),
 		canClear:        hasTabs && !blocking,
 		canSplit:        unlocked && !blocking && a.canSplitActiveSSH(),
 		canCyclePane:    unlocked && !blocking && active != nil && active.workspace != nil && active.workspace.root.count() >= 2,
@@ -847,6 +876,10 @@ func (a *App) syncAppMenu() bool {
 	setEnabled(menuIDOpenDataDir, next.unlocked)
 
 	setEnabled(menuIDTerminalFind, next.canFind)
+	setEnabled(menuIDGenerateCommand, next.canGenerate)
+	setEnabled(menuIDAIChat, next.canGenerate)
+	setEnabled(menuIDAIComplete, next.canCompleteAI)
+	setEnabled(menuIDAISettings, next.unlocked)
 	setEnabled(menuIDSnippets, next.canSnippets)
 	setEnabled(menuIDForwardPanel, next.canForward)
 	setEnabled(menuIDSFTPDrawer, next.canSFTP)

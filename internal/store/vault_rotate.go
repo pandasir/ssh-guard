@@ -137,6 +137,14 @@ func (s *Store) RotateVaultPrepared(ctx context.Context, active *crypto.Vault, c
 	if err := rotateSecretWrappers(ctx, tx, "workspaces", "enc_layout", old, fresh); err != nil {
 		return err
 	}
+	for _, prefix := range []string{"enc_config", "enc_key"} {
+		if err := rotateSecretWrappers(ctx, tx, "ai_settings", prefix, old, fresh); err != nil {
+			return err
+		}
+	}
+	if err := rotateSecretWrappers(ctx, tx, "ai_source_policies", "enc_policy", old, fresh); err != nil {
+		return err
+	}
 	for _, table := range []string{"snippets", "command_history"} {
 		if err := rotateSecretWrappers(ctx, tx, table, "enc_cmd", old, fresh); err != nil {
 			return err

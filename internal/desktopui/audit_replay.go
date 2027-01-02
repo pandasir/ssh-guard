@@ -444,6 +444,11 @@ func (a *App) renderAuditModal(c *ui.Context) {
 
 func (a *App) renderRecordingsModal(c *ui.Context) {
 	if !a.recordingsOpen {
+		a.closeRecordingSummary()
+		return
+	}
+	if d := a.recordingSummary; d != nil {
+		a.renderRecordingSummary(c, d)
 		return
 	}
 	cols := []ui.TableColumn{
@@ -453,6 +458,9 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 		{Title: a.tr("大小", "Size"), Width: 85, Align: ui.End},
 		{Title: a.tr("状态", "Status"), Width: 148},
 		{Title: a.tr("操作", "Actions"), Width: 165},
+	}
+	if a.aiEnabled {
+		cols[0].Width, cols[1].Width, cols[4].Width, cols[5].Width = 110, 120, 128, 225
 	}
 
 	m := ui.DialogBase(c, &a.recordingsOpen, func(backdrop, panel ui.Element) {
@@ -514,6 +522,9 @@ func (a *App) renderRecordingsModal(c *ui.Context) {
 						case "", "complete":
 							glowPrimaryButton(c, a.tr("回放", "Replay"), 3, 10).OnClick(func() { a.startReplay(rec) })
 							subtleButton(c, a.tr("导出", "Export"), 3, 10).OnClick(func() { a.beginRecordingExport(rec) })
+							if a.aiEnabled && rec.SizeBytes > 0 {
+								subtleButton(c, a.tr("摘要", "Summary"), 3, 8).OnClick(func() { a.openRecordingSummary(rec) })
+							}
 						case store.RecordingStateDamaged:
 							subtleButton(c, a.tr("清理", "Clean up"), 3, 10).OnClick(func() {
 								a.recordingCleanup = &recordingCleanupDialog{recording: rec, open: true}

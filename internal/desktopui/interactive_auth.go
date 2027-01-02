@@ -207,6 +207,14 @@ func (a *App) renderSSHAuthPrompt(c *ui.Context) {
 			submitLabel = a.tr("继续", "Continue")
 		}
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if task := a.fleet; task != nil && task.running != nil && d.background && d.ctx != nil && d.ctx.Value(fleetAuthKey{}) == task.running {
+				if subtleButton(c, a.tr("停止排障", "Stop Diagnostics"), 6, 12).Clicked() {
+					a.stopFleet(task)
+					a.finishSSHAuthPrompt(tab, d, false)
+					return
+				}
+				ui.Spacer(c)
+			}
 			if subtleButton(c, a.tr("取消连接", "Cancel"), 6, 12).Clicked() {
 				a.finishSSHAuthPrompt(tab, d, false)
 			}

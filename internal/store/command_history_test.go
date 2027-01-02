@@ -1,12 +1,74 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	"ssh-guard/internal/crypto"
 )
+
+func TestCommandHistoryByIDs(t *testing.T) {
+	s, v, host := backupTestSource(t)
+	ctx := t.Context()
+	for _, cmd := range []string{"ls", "uptime", "df -h", "whoami"} {
+		if err := s.AppendCommand(ctx, v, host, []byte(cmd)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.CommandHistory(ctx, v, host)
+	if err != nil || len(all) != 4 {
+		t.Fatal("missing fixture history", err)
+	}
+	defer ClearHistoryBuffers(all)
+	// Simulate an older, now ineligible entry and a damaged, unrelated one.
+	old, err := v.EncryptSecret([]byte(" secret command"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE command_history SET enc_cmd_dek=?, enc_cmd_data=? WHERE id=?", old.EncDEK, old.EncSecret, all[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE command_history SET enc_cmd_data='invalid' WHERE id=?", all[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]int64{nil, {}, {0, -1}} {
+		if got, err := s.CommandHistoryByIDs(ctx, v, host, ids); err != nil || len(got) != 0 {
+			t.Fatal("empty selection read history", err)
+		}
+	}
+	ids := []int64{all[3].ID, all[1].ID, all[0].ID, all[3].ID}
+	got, err := s.CommandHistoryByIDs(ctx, v, host, ids)
+	defer ClearHistoryBuffers(got)
+	if err != nil || len(got) != 2 || got[0].ID != all[0].ID || string(got[0].Command) != "whoami" ||
+		got[1].ID != all[3].ID || string(got[1].Command) != "ls" {
+		t.Fatal("expected only eligible selected commands in history order", err)
+	}
+	other := host
+	other.Username = "other"
+	if got, err := s.CommandHistoryByIDs(ctx, v, other, ids); err != nil || len(got) != 0 {
+		t.Fatal("history crossed host identities", err)
+	}
+	if got, err := s.CommandHistoryByIDs(ctx, v, host, []int64{all[0].ID, all[2].ID}); !errors.Is(err, crypto.ErrCorruptedCipher) || got != nil {
+		t.Fatal("damaged selection returned partial history", err)
+	}
+	if err := s.DeleteCommandHistory(ctx, v, host, all[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CommandHistoryByIDs(ctx, v, host, []int64{all[0].ID}); err != nil || len(got) != 0 {
+		t.Fatal("deleted command returned", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := s.CommandHistoryByIDs(cancelled, v, host, ids); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatal("cancelled read returned history", err)
+	}
+	v.Lock()
+	if got, err := s.CommandHistoryByIDs(ctx, v, host, ids); !errors.Is(err, crypto.ErrVaultLocked) || got != nil {
+		t.Fatal("locked vault returned history", err)
+	}
+}
 
 func TestHistoryAndWorkspaceVaultLifecycle(t *testing.T) {
 	s, v, host := backupTestSource(t)

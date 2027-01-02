@@ -20,6 +20,28 @@ type pastePreviewDialog struct {
 	broadcast  bool
 	recipients []syncRecipient
 	preview    string
+	draft      *paneSnippetOperation
+}
+
+// Keep local edits ordered with ordinary typing. A queued event belongs only
+// to the draft that accepted it, even if the user changes panes before delivery.
+func (a *App) queueDraftInput(tab *SessionTab, text string, enter bool) bool {
+	if tab == nil || tab.snippet == nil || !tab.snippet.ai || tab.term == nil {
+		return false
+	}
+	op := tab.snippet
+	action := op.live.CommandDraftAction(text, enter)
+	if action == nil {
+		return !chanReady(op.done)
+	}
+	if tab != a.activeSessionTab() || tab.closing || tab.conn.liveSession() != op.live || a.isSyncInputActive() || a.hasSecurityPromptOpen(tab) {
+		return true
+	}
+	a.touchActivity()
+	if queue, ok := any(tab.term).(interface{ QueueInputAction(func()) }); ok {
+		queue.QueueInputAction(action)
+	}
+	return true
 }
 
 func summarizeMultilinePaste(text string) (lineCount int, preview string) {
@@ -70,12 +92,21 @@ func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) b
 		return false
 	}
 	text := string(raw)
-	if !strings.ContainsAny(text, "\r\n") {
-		return false
-	}
 	tab := a.findSessionTabByID(tabID)
 	if tab == nil || tab.closing || tab.localGen != localGen || tab.term == nil {
 		return false
+	}
+	if !strings.ContainsAny(text, "\r\n") {
+		return a.queueDraftInput(tab, text, false)
+	}
+	var draft *paneSnippetOperation
+	if tab.snippet != nil && tab.snippet.ai && (tab.snippet.live.HasCommandDraft() || !chanReady(tab.snippet.done)) {
+		draft = tab.snippet
+		text = strings.TrimRight(text, "\r\n")
+		if text == "" || strings.ContainsAny(text, "\r\n") {
+			a.pushToast(a.tr("命令草稿仅支持单行文本", "Command drafts accept one line only"), "", "warning")
+			return true
+		}
 	}
 	lineCount, preview := summarizeMultilinePaste(text)
 	a.touchActivity()
@@ -88,6 +119,7 @@ func (a *App) handleTerminalPaste(tabID int, localGen uint64, d transfer.Data) b
 		broadcast:  tab.workspace != nil && tab.workspace.syncInput.Load(),
 		recipients: a.syncRecipients(tab),
 		preview:    preview,
+		draft:      draft,
 	}
 	return true
 }
@@ -131,7 +163,13 @@ func (a *App) confirmPastePreview() {
 		return
 	}
 	a.touchActivity()
-	tab.term.Paste(text)
+	if d.draft != nil {
+		if tab.snippet == d.draft {
+			a.queueDraftInput(tab, text, false)
+		}
+	} else if !a.queueDraftInput(tab, text, false) {
+		tab.term.Paste(text)
+	}
 	a.terminalFocus = tab.term
 }
 

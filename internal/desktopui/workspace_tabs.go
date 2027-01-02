@@ -137,6 +137,13 @@ func (a *App) toggleWorkspaceSyncInput() {
 	}
 	a.touchActivity()
 	next := !active.workspace.syncInput.Load()
+	if next {
+		for _, pane := range a.tabs {
+			if pane.workspace == active.workspace && pane.snippet != nil && pane.snippet.ai {
+				a.cancelPaneSnippet(pane)
+			}
+		}
+	}
 	active.workspace.syncInput.Store(next)
 	active.workspace.refreshSyncPanes(a.tabs)
 	if active.term != nil {

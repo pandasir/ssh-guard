@@ -108,6 +108,10 @@ func (a *App) renderSessionActions(c *ui.Context, tab *SessionTab) {
 		subtleButton(c, a.tr("取消重连", "Cancel Reconnect"), 4, 8).Tooltip(tab.statusText).
 			OnClick(func() { a.cancelAutoReconnectByUser(tab) })
 	case tab.status == "idle" || tab.status == "error":
+		if a.canExplainFailure(tab) {
+			subtleButton(c, a.tr("分析连接失败", "Analyze Connection Failure"), 4, 8).
+				OnClick(func() { a.explainConnectionFailure(tab, nil) })
+		}
 		label := a.tr("重连", "Reconnect")
 		if tab.kind == tabKindLocal {
 			label = a.tr("重启终端", "Restart")

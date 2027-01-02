@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,71 @@ import (
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/store"
 )
+
+func TestRecordingRouteSurvivesRotationAndStaysOutOfCast(t *testing.T) {
+	st, vault, target, dir := newTestStoreVaultHost(t, "fixture", false)
+	writer := testCredentialWriter(t, st, vault)
+	jump := *target
+	jump.Name, jump.Address, jump.Username = "jump", "jump.example", "jump-user"
+	var err error
+	jump.ID, err = writer.CreateHost(&jump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.JumpIDs = []int64{jump.ID}
+	if err := writer.UpdateHost(target); err != nil {
+		t.Fatal(err)
+	}
+	outer, inner := newMockSSHServer(t, "fixture", ""), newMockSSHServer(t, "fixture", "")
+	trustFixtureHost(t, st, &jump, outer.hostPubKey)
+	trustFixtureHost(t, st, target, inner.hostPubKey)
+	outer.forward = func(addr string) (net.Conn, error) { return inner.dial(t.Context(), addr) }
+	live, err := DialSession(t.Context(), BridgeConfig{Store: st, Vault: vault, Host: target, RecordingsDir: dir, DialConn: outer.dial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const nextMaster = "recording-test-next-master"
+	if err := st.RotateVault(t.Context(), vault, "TestMasterPass!2026", nextMaster); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := st.GetVaultMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Unlock(nextMaster, meta); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.GetRecording(live.SessionID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := st.ReadRouteInventory(t.Context(), []int64{target.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := inv.ResolveRoute(target.ID)
+	if err != nil || len(route) != 2 || !RecordingMatchesRoute(*rec, vault, route) {
+		t.Fatal("lost recorded route or verified host key after rotation", err)
+	}
+	if RecordingMatchesRoute(*rec, vault, route[1:]) {
+		t.Fatal("accepted a missing jump")
+	}
+	route[0].Username = "other"
+	if RecordingMatchesRoute(*rec, vault, route) {
+		t.Fatal("accepted a different login at the original jump")
+	}
+	path := filepath.Join(t.TempDir(), "export.cast")
+	if err := ExportRecording(t.Context(), vault, *rec, path, false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(data, []byte(rec.SourceTag)) || bytes.Contains(data, []byte(jump.Address)) || bytes.Contains(data, []byte(jump.Username)) {
+		t.Fatal("local source metadata leaked into the exported cast", err)
+	}
+}
 
 func TestExportRecordingAuthenticatedAndPrivate(t *testing.T) {
 	vault := crypto.NewVault()

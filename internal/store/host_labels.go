@@ -114,11 +114,15 @@ func (s *Store) saveGroup(id int64, name string) error {
 }
 
 func (s *Store) ListHostLabels(kind HostLabelKind) ([]HostLabel, error) {
+	return s.ListHostLabelsContext(context.Background(), kind)
+}
+
+func (s *Store) ListHostLabelsContext(ctx context.Context, kind HostLabelKind) ([]HostLabel, error) {
 	table, err := kind.table()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query("SELECT id, name FROM " + table + " ORDER BY name, id")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name FROM " + table + " ORDER BY name, id")
 	if err != nil {
 		return nil, err
 	}

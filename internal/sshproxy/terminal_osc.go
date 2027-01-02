@@ -19,6 +19,17 @@ type oscCommandTracker struct {
 	running   bool
 	startedAt time.Time
 	now       func() time.Time
+	last      CommandCompletion
+	hasLast   bool
+}
+
+// LastCommandCompletion also includes short commands that don't trigger a
+// desktop notification. The tracker belongs to this exact SSH connection.
+func (s *LiveSession) LastCommandCompletion() (CommandCompletion, bool) {
+	t := &s.cmdTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last, t.hasLast
 }
 
 func (t *oscCommandTracker) observe(payload []byte) (CommandCompletion, bool) {
@@ -62,6 +73,7 @@ func (t *oscCommandTracker) observe(payload []byte) (CommandCompletion, bool) {
 				}
 			}
 		}
+		t.last, t.hasLast = ev, true
 		return ev, true
 	default:
 		return CommandCompletion{}, false

@@ -4,10 +4,71 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
-var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema, jumpServerSchema, tunnelStartupSchema}
+var migrations = []string{inventorySchema, localAgentSchema, interactiveAuthSchema, upstreamProxySchema, forwardRulesSchema, keepAliveSchema, bastionJumpSuiteSchema, recordingGuardSchema, auditCertificateSchema, recordingRetentionSchema, guardBuiltinActionsSchema, sftpAuditOwnerSchema, snippetsSchema, quickUnlockSchema, removeQuickUnlockSchema, highlightSchema, hostRecordingSchema, highlightDimSchema, workspaceSchema, jumpServerSchema, tunnelStartupSchema, aiSettingsSchema, inventoryRevisionSchema(), recordingSourceSchema}
+
+// Existing recordings cannot be attributed to today's route retroactively.
+const recordingSourceSchema = `
+ALTER TABLE recordings ADD COLUMN source_tag TEXT NOT NULL DEFAULT '';
+`
+
+// Inventory changes must invalidate snapshots in every open client, including
+// changes made by cascades. Audit and command history writes are independent.
+func inventoryRevisionSchema() string {
+	var schema strings.Builder
+	schema.WriteString(`
+CREATE TABLE inventory_revision (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	revision INTEGER NOT NULL CHECK (revision > 0)
+);
+INSERT INTO inventory_revision VALUES (1, 1);
+`)
+	for _, table := range []string{"hosts", "host_groups", "host_jumps", "known_hosts", "ssh_keys"} {
+		for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
+			fmt.Fprintf(&schema, `CREATE TRIGGER inventory_%s_%s AFTER %s ON %s
+BEGIN
+	UPDATE inventory_revision SET revision = revision + 1 WHERE id = 1;
+END;
+`, table, event, event, table)
+		}
+	}
+	return schema.String()
+}
+
+const aiSettingsSchema = `
+CREATE TABLE ai_settings (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+	enc_config_dek TEXT NOT NULL DEFAULT '',
+	enc_config_data TEXT NOT NULL DEFAULT '',
+	enc_key_dek TEXT NOT NULL DEFAULT '',
+	enc_key_data TEXT NOT NULL DEFAULT '',
+	CHECK ((enc_config_dek = '') = (enc_config_data = '')),
+	CHECK ((enc_key_dek = '') = (enc_key_data = ''))
+);
+INSERT INTO ai_settings (id) VALUES (1);
+CREATE TABLE ai_source_policies (
+	id INTEGER PRIMARY KEY,
+	host_id INTEGER UNIQUE REFERENCES hosts(id) ON DELETE CASCADE,
+	group_id INTEGER UNIQUE REFERENCES host_groups(id) ON DELETE CASCADE,
+	enc_policy_dek TEXT NOT NULL CHECK (enc_policy_dek <> ''),
+	enc_policy_data TEXT NOT NULL CHECK (enc_policy_data <> ''),
+	CHECK ((host_id IS NULL) <> (group_id IS NULL))
+);
+CREATE TRIGGER ai_host_policy_removed BEFORE DELETE ON hosts
+WHEN EXISTS (SELECT 1 FROM ai_source_policies WHERE host_id = OLD.id)
+BEGIN
+	UPDATE ai_settings SET revision = revision + 1;
+END;
+CREATE TRIGGER ai_group_policy_removed BEFORE DELETE ON host_groups
+WHEN EXISTS (SELECT 1 FROM ai_source_policies WHERE group_id = OLD.id)
+BEGIN
+	UPDATE ai_settings SET revision = revision + 1;
+END;
+`
 
 const tunnelStartupSchema = `
 ALTER TABLE forward_rules ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0 CHECK (auto_start IN (0, 1));

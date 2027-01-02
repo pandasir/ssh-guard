@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"ssh-guard/internal/ai"
 	"ssh-guard/internal/crypto"
 	"ssh-guard/internal/sshproxy"
 	"ssh-guard/internal/store"
@@ -36,6 +37,7 @@ type paneSnippetOperation struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	live   *sshproxy.LiveSession
+	ai     bool
 }
 
 func (a *App) hasSecurityPromptOpen(pane *SessionTab) bool {
@@ -84,6 +86,9 @@ func (p *snippetPanel) closeForm() {
 
 func (a *App) closeSnippetPanel() {
 	if p := a.snippets; p != nil {
+		if a.fleet != nil && a.fleet.script == p.script {
+			a.closeFleet()
+		}
 		p.closeScript()
 		p.closeForm()
 		p.clearPreview()
@@ -120,41 +125,91 @@ func (a *App) startPaneSnippet(p *snippetPanel, item store.Snippet, execute bool
 		!item.AppliesTo(pane.host) || !live.SnippetReady() {
 		return
 	}
-	a.cancelPaneSnippet(pane)
-	if pane.snippetDone != nil {
-		select {
-		case <-pane.snippetDone:
-			pane.snippetDone = nil
-		default:
-			p.err = "上一条命令片段正在取消，请稍后重试。"
-			return
+	host := pane.host
+	started := a.runPaneSnippet(pane, live, false, func(ctx context.Context) error {
+		saved, command, err := a.store.ReadSnippet(ctx, a.vault, item.ID)
+		defer crypto.Zeroize(command)
+		if err != nil {
+			return err
 		}
+		if !saved.AppliesTo(host) {
+			return store.ErrInvalidSnippet
+		}
+		return live.ApplySnippet(ctx, command, execute)
+	})
+	if !started {
+		p.err = a.tr("上一条命令片段正在取消，请稍后重试。", "The previous snippet is being cancelled. Try again shortly.")
+		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	op := &paneSnippetOperation{cancel: cancel, done: make(chan struct{}), live: live}
-	pane.snippet = op
 	a.closeSnippetPanel()
+}
+
+func (a *App) canStartAICommandDraft(pane *SessionTab, live *sshproxy.LiveSession) bool {
+	if !a.unlocked || pane == nil || pane != a.activeSessionTab() || pane.kind != tabKindSSH ||
+		pane.closing || pane.status != "connected" || pane.conn == nil || live == nil ||
+		pane.conn.liveSession() != live || a.hasSecurityPromptOpen(pane) {
+		return false
+	}
+	if pane.workspace != nil && pane.workspace.syncInput.Load() {
+		return false
+	}
+	if pane.snippet != nil && !chanReady(pane.snippet.done) || pane.snippetDone != nil && !chanReady(pane.snippetDone) {
+		return false
+	}
+	return live.SnippetReady()
+}
+
+// An AI candidate can only enter the local draft editor. Enter and any guard
+// confirmation are handled by the original SSH session, like a saved snippet.
+func (a *App) startAICommandDraft(pane *SessionTab, live *sshproxy.LiveSession, command string) bool {
+	if !a.canStartAICommandDraft(pane, live) || !ai.ValidCommand(command) {
+		return false
+	}
+	revision, primary, ok := live.CompletionContext()
+	if !ok || !primary {
+		return false
+	}
+	if d := a.aiTerminal; d != nil && d.completion != nil && d.completion.revision != revision {
+		return false
+	}
+	return a.runPaneSnippet(pane, live, true, func(ctx context.Context) error {
+		candidate := []byte(command)
+		defer crypto.Zeroize(candidate)
+		return live.ApplyCommandDraft(ctx, candidate, revision)
+	})
+}
+
+func (a *App) runPaneSnippet(pane *SessionTab, live *sshproxy.LiveSession, fromAI bool, apply func(context.Context) error) bool {
+	a.cancelPaneSnippet(pane)
+	if pane.snippetDone != nil && !chanReady(pane.snippetDone) {
+		return false
+	}
+	pane.snippetDone = nil
+	epoch, attempt := a.unlockEpoch.Load(), pane.dialAttempt
+	ctx, cancel := context.WithCancel(context.Background())
+	op := &paneSnippetOperation{cancel: cancel, done: make(chan struct{}), live: live, ai: fromAI}
+	pane.snippet = op
 	a.terminalFocus = pane.term
 	a.touchActivity()
-	host := pane.host
 	go func() {
-		saved, command, err := a.store.ReadSnippet(ctx, a.vault, item.ID)
-		if err == nil {
-			if saved.AppliesTo(host) {
-				err = live.ApplySnippet(ctx, command, execute)
-			} else {
-				err = store.ErrInvalidSnippet
-			}
-		}
-		crypto.Zeroize(command)
+		err := apply(ctx)
 		close(op.done)
-		a.runUI(func() {
-			if ctx.Err() == nil && pane.snippet == op && a.activeSessionTab() == pane && err != nil {
+		a.runUIEpoch(epoch, func() {
+			if ctx.Err() != nil || pane.snippet != op {
+				return
+			}
+			if a.activeSessionTab() != pane || pane.dialAttempt != attempt || pane.conn.liveSession() != live ||
+				fromAI && pane.workspace != nil && pane.workspace.syncInput.Load() {
 				a.cancelPaneSnippet(pane)
-				a.pushToast("无法应用命令片段", err.Error(), "error")
+				return
+			}
+			if err != nil {
+				a.cancelPaneSnippet(pane)
+				a.pushToast(a.tr("无法应用命令片段", "Cannot apply command snippet"), err.Error(), "error")
 			}
 		})
 	}()
+	return true
 }
 
 func (a *App) renderSnippetDraft(c *ui.Context, pane *SessionTab) {
@@ -166,9 +221,9 @@ func (a *App) renderSnippetDraft(c *ui.Context, pane *SessionTab) {
 		ui.Row(c.Key("snippet-command-draft")).Absolute().ZIndex(1).Bottom(8).Left(12).Right(12).
 			Padding(7, 10).Gap(10).AlignItems(ui.Center).Radius(6).Background(palette.TopBarBg).Border(1, palette.Border).
 			Children(func() {
-				ui.Text(c, "命令草稿").TextColor(palette.TextSecondary).FontSize(12)
+				ui.Text(c, a.tr("命令草稿", "Command draft")).TextColor(palette.TextSecondary).FontSize(12).
+					Tooltip(a.tr("Enter 提交 · Esc 取消", "Enter to submit · Esc to cancel"))
 				ui.Text(c, text).SingleLine().Grow(1).TextColor(palette.TextPrimary)
-				ui.Text(c, "Enter 提交 · Esc 取消").TextColor(palette.TextDim).FontSize(11)
 			})
 		c.OnWindowShortcut(0, ui.KeyEscape, func() { a.cancelPaneSnippet(pane) })
 	}
@@ -229,6 +284,9 @@ func (a *App) saveSnippetForm(p *snippetPanel) {
 func (a *App) renderSnippetPanel(c *ui.Context) {
 	p := a.snippets
 	if p == nil {
+		return
+	}
+	if a.fleet != nil && a.fleet.script == p.script {
 		return
 	}
 	if !a.unlocked || p.pane != a.activeSessionTab() {

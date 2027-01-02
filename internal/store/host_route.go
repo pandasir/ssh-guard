@@ -34,6 +34,19 @@ func (s *Store) ResolveRoute(ctx context.Context, target Host) ([]Host, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	route, err := resolveJumps(target, func(id int64) (*Host, error) {
+		return scanHost(tx.QueryRowContext(ctx, hostFullQuery+" WHERE h.id = ?", id))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return route, nil
+}
+
+func resolveJumps(target Host, lookup func(int64) (*Host, error)) ([]Host, error) {
 	var route []Host
 	ids := make(map[int64]bool)
 	endpoints := make(map[string]bool)
@@ -58,7 +71,7 @@ func (s *Store) ResolveRoute(ctx context.Context, target Host) ([]Host, error) {
 			if ids[id] {
 				return fmt.Errorf("%s (%s)：跳板链包含重复主机 #%d", h.Name, endpoint, id)
 			}
-			jump, err := readHost(tx, id)
+			jump, err := lookup(id)
 			if err != nil {
 				return fmt.Errorf("%s：读取跳板 #%d 失败：%w", h.Name, id, err)
 			}
@@ -70,9 +83,6 @@ func (s *Store) ResolveRoute(ctx context.Context, target Host) ([]Host, error) {
 		return nil
 	}
 	if err := add(target); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return route, nil

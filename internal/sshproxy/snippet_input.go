@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
@@ -16,9 +17,26 @@ import (
 var ErrSnippetPrompt = errors.New("等待远端 shell 的 OSC 133 主提示符就绪")
 var ErrSnippetBlocked = errors.New("命令片段已被命令守卫拦截")
 
+// CompleteCommandLine checks the single-line limit and the guard lexer's
+// continuation markers. The session still checks the actual submission.
+func CompleteCommandLine(command string) bool {
+	line := []byte(command)
+	if store.ValidateSnippetCommand(line) != nil {
+		return false
+	}
+	// The input editor skips decoding errors. Refuse lossy suggestions that
+	// would silently change when read back from its rune buffer.
+	if bytes.ContainsRune(line, utf8.RuneError) {
+		return false
+	}
+	tokens, incomplete := lexShell(command)
+	return !incomplete && len(tokens) != 0
+}
+
 type snippetPrompt struct {
 	mu         sync.Mutex
 	generation uint64
+	revision   uint64 // also changes on edits within the same prompt
 	primary    bool
 	ready      bool
 	dirty      bool
@@ -37,6 +55,7 @@ func (p *snippetPrompt) observe(payload []byte) {
 	switch command[0] {
 	case 'A':
 		p.generation++
+		p.revision++
 		p.primary, p.ready, p.dirty = true, false, false
 	case 'P':
 		// P can also mark a redraw of the edit line. Such redraws must
@@ -44,6 +63,7 @@ func (p *snippetPrompt) observe(payload []byte) {
 		for option := range bytes.SplitSeq(options, []byte(";")) {
 			switch string(option) {
 			case "k=s":
+				p.revision++
 				p.primary, p.ready = false, false
 				return
 			case "k=i":
@@ -54,17 +74,20 @@ func (p *snippetPrompt) observe(payload []byte) {
 		}
 	case 'B':
 		if p.primary && !p.dirty {
+			p.revision++
 			p.ready = true
 		}
 		p.primary = false
 	case 'C', 'D':
 		p.generation++
+		p.revision++
 		p.primary, p.ready, p.dirty = false, false, false
 	}
 }
 
 func (p *snippetPrompt) markInput() {
 	p.mu.Lock()
+	p.revision++
 	p.dirty = true
 	p.mu.Unlock()
 }
@@ -75,12 +98,13 @@ func (p *snippetPrompt) current() (uint64, bool, bool) {
 	return p.generation, p.ready, p.dirty
 }
 
-func (p *snippetPrompt) reserve(generation uint64) bool {
+func (p *snippetPrompt) reserve(generation uint64, revision *uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.generation != generation || !p.ready || p.dirty {
+	if p.generation != generation || !p.ready || p.dirty || revision != nil && p.revision != *revision {
 		return false
 	}
+	p.revision++
 	p.dirty = true
 	return true
 }
@@ -116,15 +140,8 @@ func (s *LiveSession) observeTerminalOSC(payload []byte) {
 }
 
 func (s *LiveSession) snippetInShell() bool {
-	if !s.guardActive.Load() || s.guard == nil || s.ptyJumpMode && (!s.ptyTargetReady.Load() || s.ptyManualTakeover.Load()) {
+	if !s.TerminalContextReady() || s.guard == nil {
 		return false
-	}
-	select {
-	case <-s.done:
-		return false
-	case <-s.transportDone:
-		return false
-	default:
 	}
 	s.guard.mu.Lock()
 	defer s.guard.mu.Unlock()
@@ -132,8 +149,33 @@ func (s *LiveSession) snippetInShell() bool {
 }
 
 func (s *LiveSession) SnippetReady() bool {
+	// A prompt redraw can arrive while a submission is still awaiting a
+	// decision. Check the same pending state as ApplySnippet without making
+	// the UI wait for a network write or an audit transaction.
+	if !s.writeMu.TryLock() {
+		return false
+	}
+	defer s.writeMu.Unlock()
+	if s.activeSnippetLocked() != nil || s.guardPending != nil {
+		return false
+	}
 	_, ready, dirty := s.prompt.current()
 	return ready && !dirty && s.snippetInShell()
+}
+
+// CompletionContext identifies a stable input target without reading any
+// keystrokes. Only primary prompts may also supply a command prefix.
+func (s *LiveSession) CompletionContext() (revision uint64, primary, ok bool) {
+	if !s.writeMu.TryLock() {
+		return 0, false, false
+	}
+	defer s.writeMu.Unlock()
+	if s.activeSnippetLocked() != nil || s.guardPending != nil || !s.snippetInShell() {
+		return 0, false, false
+	}
+	s.prompt.mu.Lock()
+	defer s.prompt.mu.Unlock()
+	return s.prompt.revision, s.prompt.ready, true
 }
 
 func (s *LiveSession) snippetCurrent(input *snippetInput) bool {
@@ -145,6 +187,15 @@ func (s *LiveSession) snippetPromptCurrent(input *snippetInput) bool {
 	return ready && generation == input.generation && s.snippetInShell()
 }
 
+// Reap stale edits on the input side so the output pump never waits for
+// writeMu. A pending guard decision owns its payload until resolved or cancelled.
+func (s *LiveSession) activeSnippetLocked() *snippetInput {
+	if s.snippet != nil && s.guardPending == nil && !s.snippetCurrent(s.snippet) {
+		s.finishSnippetLocked(s.snippet, true)
+	}
+	return s.snippet
+}
+
 func (s *LiveSession) newSnippetEditor() *CommandGuard {
 	editor := NewCommandGuard(true)
 	editor.policy = s.guard.policy
@@ -154,6 +205,16 @@ func (s *LiveSession) newSnippetEditor() *CommandGuard {
 // ApplySnippet inserts a single tracked line or submits it through the session
 // guard. Cancelling ctx invalidates pending edits and confirmations.
 func (s *LiveSession) ApplySnippet(ctx context.Context, command []byte, execute bool) error {
+	return s.applySnippet(ctx, command, execute, nil)
+}
+
+// ApplyCommandDraft pins the prompt observed when the user chose Insert. The
+// worker must never rebind an older suggestion to a newer primary prompt.
+func (s *LiveSession) ApplyCommandDraft(ctx context.Context, command []byte, revision uint64) error {
+	return s.applySnippet(ctx, command, false, &revision)
+}
+
+func (s *LiveSession) applySnippet(ctx context.Context, command []byte, execute bool, revision *uint64) error {
 	if err := store.ValidateSnippetCommand(command); err != nil {
 		return err
 	}
@@ -165,8 +226,11 @@ func (s *LiveSession) ApplySnippet(ctx context.Context, command []byte, execute 
 			s.onGuardConfirm(*notification)
 		}
 	}()
+	if ctx.Err() != nil || s.activeSnippetLocked() != nil || s.guardPending != nil {
+		return ErrSnippetPrompt
+	}
 	generation, ready, dirty := s.prompt.current()
-	if ctx.Err() != nil || !ready || dirty || !s.snippetInShell() || s.snippet != nil || s.guardPending != nil {
+	if !ready || dirty || !s.snippetInShell() {
 		return ErrSnippetPrompt
 	}
 	if s.snippetPolicyErr != nil {
@@ -183,7 +247,7 @@ func (s *LiveSession) ApplySnippet(ctx context.Context, command []byte, execute 
 		s.reportBlockedCommand(result.Rule, "命令片段")
 		return fmt.Errorf("%w：%s", ErrSnippetBlocked, result.Rule)
 	}
-	if ctx.Err() != nil || !s.prompt.reserve(generation) {
+	if ctx.Err() != nil || !s.prompt.reserve(generation, revision) {
 		return ErrSnippetPrompt
 	}
 	input := &snippetInput{ctx: ctx, generation: generation}
@@ -191,24 +255,71 @@ func (s *LiveSession) ApplySnippet(ctx context.Context, command []byte, execute 
 		payload := make([]byte, len(command)+1)
 		copy(payload, command)
 		payload[len(command)] = '\r'
+		if !s.snippetCurrent(input) {
+			clear(payload)
+			s.prompt.release(generation)
+			return ErrSnippetPrompt
+		}
 		if result.Confirm {
 			s.armSnippetLocked(input)
 			notification = s.queueGuardConfirmationLocked(result, input, payload)
 			return nil
 		}
 		defer clear(payload)
-		if !s.snippetCurrent(input) {
-			return ErrSnippetPrompt
-		}
 		return writeSnippetBytes(s.stdin, payload)
 	}
 	input.editor = s.newSnippetEditor()
+	input.editor.Feed(command)
 	if !s.snippetCurrent(input) {
+		input.editor.resetLocked()
+		s.prompt.release(generation)
 		return ErrSnippetPrompt
 	}
-	input.editor.Feed(command)
 	s.armSnippetLocked(input)
+	if revision != nil {
+		s.commandDraft.Store(input)
+	}
 	return nil
+}
+
+// The UI routes Enter and paste before the queued write takes writeMu.
+func (s *LiveSession) currentCommandDraft() *snippetInput {
+	input := s.commandDraft.Load()
+	if input != nil && !s.snippetCurrent(input) {
+		return nil
+	}
+	return input
+}
+
+func (s *LiveSession) HasCommandDraft() bool { return s.currentCommandDraft() != nil }
+
+// CommandDraftAction captures this exact draft for the terminal input queue.
+// A stale queued edit is discarded, never forwarded to a subsequent shell.
+func (s *LiveSession) CommandDraftAction(text string, enter bool) func() {
+	input := s.currentCommandDraft()
+	if input == nil {
+		return nil
+	}
+	return func() {
+		s.writeMu.Lock()
+		if s.activeSnippetLocked() != input || s.guardPending != nil {
+			s.writeMu.Unlock()
+			return
+		}
+		var notify *GuardConfirmation
+		if enter {
+			notify = s.writeSnippetEditLocked([]byte{'\r'})
+		} else if text != "" && utf8.ValidString(text) && len(text) <= store.MaxSnippetCommandBytes &&
+			!strings.ContainsFunc(text, func(r rune) bool {
+				return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' || r == utf8.RuneError
+			}) && len(string(input.editor.line))+len(text) <= store.MaxSnippetCommandBytes {
+			input.editor.Feed([]byte(text))
+		}
+		s.writeMu.Unlock()
+		if notify != nil {
+			s.onGuardConfirm(*notify)
+		}
+	}
 }
 
 func (s *LiveSession) armSnippetLocked(input *snippetInput) {
@@ -229,6 +340,7 @@ func (s *LiveSession) finishSnippetLocked(input *snippetInput, cancel bool) {
 		return
 	}
 	s.snippet = nil
+	s.commandDraft.Store(nil)
 	input.stop()
 	if input.editor != nil {
 		input.editor.resetLocked()
@@ -291,10 +403,11 @@ func (s *LiveSession) SnippetDraft() (string, bool) {
 		return "", false
 	}
 	defer s.writeMu.Unlock()
-	if s.snippet == nil || s.snippet.editor == nil || s.guardPending != nil || !s.snippetCurrent(s.snippet) {
+	input := s.activeSnippetLocked()
+	if input == nil || input.editor == nil || s.guardPending != nil {
 		return "", false
 	}
-	editor := s.snippet.editor
+	editor := input.editor
 	return string(editor.line[:editor.cur]) + "│" + string(editor.line[editor.cur:]), true
 }
 

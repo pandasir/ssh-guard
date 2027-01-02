@@ -58,7 +58,7 @@ new file mode 100644
 +import "testing"
 +
 +func TestSSHGuardShiftedMenuKeys(t *testing.T) {
-+	for _, key := range []string{"K", "W", "D", "R"} {
++	for _, key := range []string{"K", "W", "D", "R", "I"} {
 +		plain, cmd := keyEquivalent("Cmd+" + key)
 +		shifted, mods := keyEquivalent("Cmd+Shift+" + key)
 +		if plain == shifted || shifted != key || mods != cmd | (1 << 17) {
@@ -66,6 +66,161 @@ new file mode 100644
 +		}
 +	}
 +}
+diff --git a/internal/linux/ssh_guard_altgr_test.go b/internal/linux/ssh_guard_altgr_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/linux/ssh_guard_altgr_test.go
+@@ -0,0 +1,19 @@
++//go:build linux && !android && (amd64 || arm64)
++
++package linux
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++func TestSSHGuardAltGr(t *testing.T) {
++	const control, mod1, mod5 = 1 << 2, 1 << 3, 1 << 7
++	if gdkMods(mod5) != 0 || modifierKeyval(0xfe03) != 0 { // ISO_Level3_Shift
++		t.Fatal("AltGr was mapped to a shortcut modifier")
++	}
++	if gdkMods(control|mod1) != platform.ModCtrl|platform.ModAlt {
++		t.Fatal("Ctrl+Alt no longer matches shortcuts")
++	}
++}
+diff --git a/internal/windows/menu.go b/internal/windows/menu.go
+--- a/internal/windows/menu.go
++++ b/internal/windows/menu.go
+@@ -592,20 +592,32 @@
++// Windows represents AltGr as Ctrl plus the right Alt key. Let WM_CHAR
++// deliver its text before either native menu or UI shortcuts can claim it.
++func ctrlAltModifiers(down func(uintptr) bool) (ctrl, alt bool) {
++	const leftAlt, rightAlt = 0xA4, 0xA5
++	ctrl, alt = down(vkControl), down(vkMenu)
++	if ctrl && alt && down(rightAlt) && !down(leftAlt) {
++		return false, false
++	}
++	return ctrl, alt
++}
++
+ func currentModifiers() accelerator.Modifiers {
+-	down := func(vk uintptr) bool {
+-		r, _, _ := procGetKeyState.Call(vk)
+-		return int16(r) < 0
+-	}
+-	var m accelerator.Modifiers
+-	if down(vkControl) {
+-		m |= accelerator.Ctrl
+-	}
+-	if down(vkMenu) {
+-		m |= accelerator.Alt
+-	}
+-	if down(vkShift) {
+-		m |= accelerator.Shift
+-	}
+-	if down(vkLWin) || down(vkRWin) {
+-		m |= accelerator.Super
+-	}
+-	return m
++	down := func(vk uintptr) bool {
++		r, _, _ := procGetKeyState.Call(vk)
++		return int16(r) < 0
++	}
++	var m accelerator.Modifiers
++	ctrl, alt := ctrlAltModifiers(down)
++	if ctrl {
++		m |= accelerator.Ctrl
++	}
++	if alt {
++		m |= accelerator.Alt
++	}
++	if down(vkShift) {
++		m |= accelerator.Shift
++	}
++	if down(vkLWin) || down(vkRWin) {
++		m |= accelerator.Super
++	}
++	return m
+ }
+diff --git a/internal/windows/ssh_guard_altgr_test.go b/internal/windows/ssh_guard_altgr_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/windows/ssh_guard_altgr_test.go
+@@ -0,0 +1,29 @@
++//go:build windows && (amd64 || arm64)
++
++package windows
++
++import "testing"
++
++func TestSSHGuardAltGr(t *testing.T) {
++	for _, test := range []struct {
++		name                    string
++		ctrl, leftAlt, rightAlt bool
++		wantCtrl, wantAlt       bool
++	}{
++		{"AltGr", true, false, true, false, false},
++		{"Ctrl+Alt", true, true, false, true, true},
++		{"Ctrl", true, false, false, true, false},
++		{"Alt", false, false, true, false, true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			keys := map[uintptr]bool{
++				vkControl: test.ctrl, vkMenu: test.leftAlt || test.rightAlt,
++				0xA4: test.leftAlt, 0xA5: test.rightAlt,
++			}
++			ctrl, alt := ctrlAltModifiers(func(vk uintptr) bool { return keys[vk] })
++			if ctrl != test.wantCtrl || alt != test.wantAlt {
++				t.Fatalf("Ctrl=%v Alt=%v", ctrl, alt)
++			}
++		})
++	}
++}
+diff --git a/internal/windows/surface.go b/internal/windows/surface.go
+--- a/internal/windows/surface.go
++++ b/internal/windows/surface.go
+@@ -716,20 +716,21 @@
+ func mods() platform.Modifiers {
+-	var m platform.Modifiers
+-	down := func(vk uintptr) bool {
+-		r, _, _ := procGetKeyState.Call(vk)
+-		return r&0x8000 != 0
+-	}
+-	if down(vkShift) {
+-		m |= platform.ModShift
+-	}
+-	if down(vkControl) {
+-		m |= platform.ModCtrl
+-	}
+-	if down(vkMenu) {
+-		m |= platform.ModAlt
+-	}
+-	if down(vkLWin) || down(vkRWin) {
+-		m |= platform.ModSuper
+-	}
+-	return m
++	var m platform.Modifiers
++	down := func(vk uintptr) bool {
++		r, _, _ := procGetKeyState.Call(vk)
++		return r&0x8000 != 0
++	}
++	if down(vkShift) {
++		m |= platform.ModShift
++	}
++	ctrl, alt := ctrlAltModifiers(down)
++	if ctrl {
++		m |= platform.ModCtrl
++	}
++	if alt {
++		m |= platform.ModAlt
++	}
++	if down(vkLWin) || down(vkRWin) {
++		m |= platform.ModSuper
++	}
++	return m
+ }
 diff --git a/plugins/terminal/highlight.go b/plugins/terminal/highlight.go
 new file mode 100644
 index 0000000..7442c3d
@@ -1302,11 +1457,1082 @@ index 0000000..519225c
 +		})
 +	}
 +}
+diff --git a/plugins/terminal/internal/vt/lib.go b/plugins/terminal/internal/vt/lib.go
+--- a/plugins/terminal/internal/vt/lib.go
++++ b/plugins/terminal/internal/vt/lib.go
+@@ -165,2 +165,5 @@
+-	{"ghostty_terminal_point_from_grid_ref", &fnPointFromGridRef},
++	{"ghostty_terminal_point_from_grid_ref", &fnPointFromGridRef},
++	{"ghostty_terminal_grid_ref_track", &fnTerminalGridRefTrack},
++	{"ghostty_tracked_grid_ref_point", &fnTrackedGridRefPoint},
++	{"ghostty_tracked_grid_ref_free", &fnTrackedGridRefFree},
+ }
+@@ -199,4 +202,5 @@
+-	makeCallbacks()
+-	decodePNG()
+-	return nil
++	registerFunc(&terminalGridRefTrack, fnTerminalGridRefTrack)
++	makeCallbacks()
++	decodePNG()
++	return nil
+ }
+diff --git a/plugins/terminal/internal/vt/output.go b/plugins/terminal/internal/vt/output.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/internal/vt/output.go
+@@ -0,0 +1,134 @@
++package vt
++
++import (
++	"runtime"
++	"unsafe"
++)
++
++// TrackedCell is an owned reference. Unlike a GridRef, it follows its cell
++// across writes, scrollback pruning and reflow. The owner must call Free.
++type TrackedCell uintptr
++
++var fnTerminalGridRefTrack, fnTrackedGridRefPoint, fnTrackedGridRefFree uintptr
++var terminalGridRefTrack func(t uintptr, p point, out *TrackedCell) int32
++
++func (t *Terminal) TrackScreenCell(x, y int) TrackedCell {
++	var cell TrackedCell
++	p := point{tag: pointScreen, x: uint16(x), y: uint32(y)}
++	if terminalGridRefTrack(t.h, p, &cell) != 0 {
++		return 0
++	}
++	return cell
++}
++
++func (cell TrackedCell) Free() {
++	if cell != 0 {
++		call(fnTrackedGridRefFree, uintptr(cell))
++	}
++}
++
++func (cell TrackedCell) ScreenPoint() (int, int, error) {
++	var p struct {
++		x uint16
++		_ uint16
++		y uint32
++	}
++	err := result(call(fnTrackedGridRefPoint, uintptr(cell), pointScreen, uintptr(unsafe.Pointer(&p))))
++	return int(p.x), int(p.y), err
++}
++
++// Screen coordinates include scrollback, independently of viewport position.
++func (t *Terminal) screenCell(x, y int) (GridRef, bool) {
++	ref := GridRef{size: unsafe.Sizeof(GridRef{})}
++	p := point{tag: pointScreen, x: uint16(x), y: uint32(y)}
++	return ref, terminalGridRef(t.h, p, &ref) == 0
++}
++
++func (t *Terminal) ScreenWrap(y int) (bool, bool) {
++	ref, found := t.screenCell(0, y)
++	if !found {
++		return false, false
++	}
++	var row uint64
++	if !ok(call(fnGridRefRow, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&row)))) {
++		return false, false
++	}
++	var wrap bool
++	valid := ok(call(fnRowData, uintptr(row), rowDataWrap, uintptr(unsafe.Pointer(&wrap))))
++	return wrap, valid
++}
++
++// CopyScreenRow formats one physical row without changing the viewport or
++// active selection. Check its byte length before copying into the tail of dst.
++func (t *Terminal) CopyScreenRow(dst []byte, y, cols int, trim bool) (int, bool) {
++	return t.CopyScreenRange(dst, 0, y, cols-1, y, trim)
++}
++
++// CopyScreenRange uses inclusive screen coordinates, joining soft wraps.
++func (t *Terminal) CopyScreenRange(dst []byte, x0, y0, x1, y1 int, trim bool) (int, bool) {
++	s := Selection{size: unsafe.Sizeof(Selection{})}
++	var found bool
++	if s.start, found = t.screenCell(x0, y0); !found {
++		return 0, false
++	}
++	if s.end, found = t.screenCell(x1, y1); !found {
++		return 0, false
++	}
++	// A wide character pushed to the next row leaves a head spacer here.
++	// Ghostty extends a selection ending on it to include that character.
++	var raw uint64
++	if !ok(call(fnGridRefCell, uintptr(unsafe.Pointer(&s.end)), uintptr(unsafe.Pointer(&raw)))) {
++		return 0, false
++	}
++	if Wide(cell.wide.of(raw)) == SpacerHead {
++		if x0 == x1 && y0 == y1 {
++			return 0, true
++		}
++		if x1 == 0 {
++			x1, _ = t.Size()
++			y1--
++		}
++		if s.end, found = t.screenCell(x1-1, y1); !found {
++			return 0, false
++		}
++	}
++	// selection is an integer field of the C ABI struct, so the call itself
++	// cannot keep this reference on a stable Go stack.
++	var pin runtime.Pinner
++	pin.Pin(&s)
++	opts := selectionFormatOptions{
++		size: unsafe.Sizeof(selectionFormatOptions{}), unwrap: true, trim: trim,
++		selection: uintptr(unsafe.Pointer(&s)),
++	}
++	var p, n uintptr
++	rc := selectionFormatAlloc(t.h, 0, opts, &p, &n)
++	pin.Unpin()
++	if rc != 0 {
++		return 0, false
++	}
++	if p != 0 {
++		defer call(fnFree, 0, p, n)
++	}
++	if n > uintptr(len(dst)) {
++		return 0, false
++	}
++	if n > 0 {
++		copy(dst[len(dst)-int(n):], unsafe.Slice((*byte)(mem(p)), n))
++	}
++	return int(n), true
++}
++
++// SelectionBounds orders inclusive endpoints in screen order without moving
++// the viewport. A multi-row rectangle is not a continuous text interval.
++func (t *Terminal) SelectionBounds() (x0, y0, x1, y1 int, continuous, ok bool) {
++	s := Selection{size: unsafe.Sizeof(Selection{})}
++	if t.get(31, unsafe.Pointer(&s)) != nil {
++		return 0, 0, 0, 0, false, false
++	}
++	x0, y0, startOK := t.pointOf(&s.start, pointScreen)
++	x1, y1, endOK := t.pointOf(&s.end, pointScreen)
++	if y0 > y1 || y0 == y1 && x0 > x1 {
++		x0, y0, x1, y1 = x1, y1, x0, y0
++	}
++	return x0, y0, x1, y1, !s.rectangle || y0 == y1, startOK && endOK
++}
+diff --git a/plugins/terminal/recent_lines.go b/plugins/terminal/recent_lines.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/recent_lines.go
+@@ -0,0 +1,356 @@
++package terminal
++
++import (
++	"bytes"
++	"errors"
++
++	"github.com/egoist/mygo/plugins/terminal/internal/vt"
++)
++
++var errOutputUnavailable = errors.New("terminal output unavailable or over limit")
++
++// A connection can change while the terminal and scrollback stay visible.
++// Epoch zero marks status messages and data queued before the latest attach.
++type outputSource interface {
++	TerminalOutputEpoch() (current, lastRead uint64)
++}
++
++type outputBoundary struct {
++	epoch     uint64
++	anchor    vt.TrackedCell // first eligible cell, zero once all older rows are gone
++	after     bool           // anchor is the last excluded row on a full screen
++	uncertain bool           // wait for a verified clear
++	control   outputControl
++}
++
++// Only classify commands which can move old rows down or reset the boundary.
++// Parsing and rendering stay with the terminal. No payload is accumulated.
++// Keep the introducer and UTF-8 continuation count across reads and epochs.
++type outputControl struct {
++	escape        byte
++	continuations int
++}
++
++const (
++	outputMove = iota + 1
++	outputErase
++)
++
++func (s *outputControl) feed(b byte) int {
++	if b&0xc0 == 0x80 && s.continuations > 0 {
++		s.continuations--
++		return 0
++	}
++	s.continuations = 0
++	switch {
++	case b >= 0xf0:
++		s.continuations = 3
++	case b >= 0xe0:
++		s.continuations = 2
++	case b >= 0xc2:
++		s.continuations = 1
++	case b == 0x1b || b == 0x9b:
++		s.escape = b
++	case b == 0x8d: // C1 reverse index
++		return outputMove
++	case b == 0x18 || b == 0x1a: // CAN / SUB
++		s.escape = 0
++	case b < 0x20 || b >= 0x7f:
++		return 0
++	case s.escape == 0x1b:
++		s.escape = 0
++		switch b {
++		case '[':
++			s.escape = 0x9b
++		case 'M': // RI
++			return outputMove
++		case 'c': // RIS
++			return outputErase
++		}
++	case s.escape == 0x9b && b >= 0x40:
++		s.escape = 0
++		switch b {
++		case 'L', 'T', '^', 'v': // IL, SD (both forms), DECCRA
++			return outputMove
++		case 'J': // ED, including erase-scrollback
++			return outputErase
++		}
++	}
++	return 0
++}
++
++// writeOutput runs under t.mu. Split only at a possible change of ownership
++// so the emulator tells us the active screen and the effect of an erase,
++// even if fresh output follows it in the same read.
++func (t *Terminal) writeOutput(p []byte) {
++	source, ok := t.src.(outputSource)
++	if !ok {
++		t.term.Write(p)
++		return
++	}
++	current, read := source.TerminalOutputEpoch()
++	if current != 0 && read == current && read != t.output.epoch {
++		t.markOutput(read)
++	}
++	start := 0
++	for i, b := range p {
++		if b < 0x80 && b != 0x1b && t.output.control.escape == 0 {
++			t.output.control.continuations = 0
++			continue
++		}
++		event := t.output.control.feed(b)
++		if event == 0 || current == 0 || read != current || t.output.anchor == 0 && !t.output.uncertain {
++			continue
++		}
++		if event == outputMove {
++			if t.output.uncertain {
++				continue
++			}
++			t.term.Write(p[start:i])
++			start = i
++			if !t.term.AltScreen() {
++				if first, valid := t.outputStart(); !valid || first > 0 {
++					t.setOutputBoundary(-1)
++				}
++			}
++			continue
++		}
++		t.term.Write(p[start : i+1])
++		start = i + 1
++		if !t.term.AltScreen() {
++			t.afterOutputErase()
++		}
++	}
++	t.term.Write(p[start:])
++}
++
++// A reported clear alone is insufficient: a partial erase or an escape
++// inside another control string must never authorize pre-existing cells.
++func (t *Terminal) afterOutputErase() {
++	cols, rows := t.term.Size()
++	base := t.term.ScrollbackRows()
++	if first, valid := t.outputStart(); valid && first == base {
++		return // already bounded to the active screen
++	}
++	for y := base; y < base+rows; y++ {
++		if _, empty := t.term.CopyScreenRow(nil, y, cols, true); !empty {
++			return
++		}
++	}
++	// A verified blank main screen begins after all retained scrollback.
++	t.setOutputBoundary(base)
++}
++
++func (t *Terminal) markOutput(epoch uint64) {
++	t.output.epoch = epoch
++	if t.term.AltScreen() {
++		t.setOutputBoundary(-1)
++		return
++	}
++	cols, rows := t.term.Size()
++	_, cursor := t.term.Cursor()
++	base := t.term.ScrollbackRows()
++	first := base + cursor
++	// Exclude even partially occupied rows from the previous connection.
++	for y := base + rows - 1; y >= first; y-- {
++		if _, empty := t.term.CopyScreenRow(nil, y, cols, true); !empty {
++			first = y + 1
++			break
++		}
++	}
++	t.setOutputBoundary(first)
++}
++
++// Track one cell in the emulator instead of counting logical lines. Redrawing
++// part of an old wrapped line can change its hard breaks before the next resize.
++func (t *Terminal) setOutputBoundary(first int) {
++	b := &t.output
++	b.anchor.Free()
++	b.anchor, b.after, b.uncertain = 0, false, first < 0
++	if first <= 0 {
++		return
++	}
++	_, rows := t.term.Size()
++	if first == t.term.ScrollbackRows()+rows {
++		first--
++		b.after = true
++	}
++	b.anchor = t.term.TrackScreenCell(0, first)
++	b.uncertain = b.anchor == 0
++}
++
++func (t *Terminal) outputStart() (int, bool) {
++	b := &t.output
++	if b.anchor == 0 {
++		return 0, !b.uncertain
++	}
++	x, y, err := b.anchor.ScreenPoint()
++	if err == vt.NoValue || err == nil && x == 0 && y == 0 && !b.after {
++		// Ordinary scrolling evicts the oldest rows first. Once it evicts
++		// our anchor there can be no older content left on this screen.
++		t.setOutputBoundary(0)
++		return 0, true
++	}
++	if err != nil {
++		return 0, false
++	}
++	if b.after || x != 0 {
++		y++ // exclude a row shared with an older session after reflow
++	}
++	return y, true
++}
++
++// Resolve ordinary scrollback eviction before resizing. If the resize itself
++// loses the tracked cell, the part of the old grid that survived is unknown.
++func (t *Terminal) resizeOutput(s gridSize) {
++	if t.output.anchor != 0 {
++		t.outputStart()
++	}
++	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
++	if t.output.anchor != 0 {
++		if _, _, err := t.output.anchor.ScreenPoint(); err != nil {
++			t.markOutput(t.output.epoch)
++		}
++	}
++}
++
++// ClearScreen deletes rows in place. Ghostty moves their contents, but a
++// tracked cell on the active screen can stay at its old row. Re-establish
++// the boundary and keep a previously eligible prompt only if it survived.
++func (t *Terminal) clearScreenOutput(seq []byte, cursor int) {
++	if t.output.anchor == 0 && !t.output.uncertain {
++		t.term.Write(seq)
++		return
++	}
++	first, valid := t.firstOutputRow()
++	base := t.term.ScrollbackRows()
++	if valid && first <= base {
++		// The whole main screen already belongs to this connection.
++		t.term.Write(seq)
++		if t.term.ScrollbackRows() == 0 {
++			t.setOutputBoundary(0)
++		}
++		return
++	}
++	cols, _ := t.term.Size()
++	var prompt []byte
++	if valid && first <= base+cursor {
++		buf := make([]byte, 64<<10)
++		defer clear(buf)
++		if n, ok := t.term.CopyScreenRow(buf, base+cursor, cols, true); ok && n > 0 {
++			prompt = buf[len(buf)-n:]
++		}
++	}
++	t.term.Write(seq)
++	t.markOutput(t.output.epoch)
++	if len(prompt) == 0 || t.term.ScrollbackRows() != 0 {
++		return
++	}
++	if start, ok := t.outputStart(); !ok || start != 1 {
++		return
++	}
++	row := make([]byte, len(prompt))
++	defer clear(row)
++	if n, copied := t.term.CopyScreenRow(row, 0, cols, true); copied && n == len(prompt) && bytes.Equal(row, prompt) {
++		t.setOutputBoundary(0)
++	}
++}
++
++// AltScreen reports whether a full-screen application owns the terminal.
++func (t *Terminal) AltScreen() bool {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	return t.term == nil || t.closed || t.term.AltScreen()
++}
++
++func (t *Terminal) OutputReady() bool {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	return t.outputReady()
++}
++
++func (t *Terminal) outputReady() bool {
++	if t.term == nil || t.closed || t.term.AltScreen() {
++		return false
++	}
++	if source, ok := t.src.(outputSource); ok {
++		current, _ := source.TerminalOutputEpoch()
++		return current != 0 && current == t.output.epoch && !t.output.uncertain
++	}
++	return true
++}
++
++func (t *Terminal) firstOutputRow() (int, bool) {
++	if !t.outputReady() {
++		return 0, false
++	}
++	first, valid := t.outputStart()
++	if !valid || first == 0 {
++		return first, valid
++	}
++	_, rows := t.term.Size()
++	limit := t.term.ScrollbackRows() + rows
++	// Never include the continuation of a line shared with a prior session.
++	for first < limit {
++		wrap, valid := t.term.ScreenWrap(first - 1)
++		if !valid {
++			return 0, false
++		}
++		if !wrap {
++			return first, true
++		}
++		first++
++	}
++	return 0, false
++}
++
++// RecentLines reads at most the requested logical lines from the live grid,
++// backwards from its last content. No full scrollback copy or viewport move.
++func (t *Terminal) RecentLines(lines, maxBytes int) (string, error) {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	first, ok := t.firstOutputRow()
++	if !ok || lines <= 0 || maxBytes <= 0 {
++		return "", errOutputUnavailable
++	}
++	text, _, err := t.recentLines(first, lines, maxBytes)
++	return text, err
++}
++
++// Return the first selected screen row along with the text. This binds any
++// subsequent boundary check to the same snapshot, even for repeated lines.
++func (t *Terminal) recentLines(first, lines, maxBytes int) (string, int, error) {
++	buf := make([]byte, min(maxBytes, 64<<10))
++	defer clear(buf)
++	cols, rows := t.term.Size()
++	base := t.term.ScrollbackRows()
++	_, cursor := t.term.Cursor()
++	offset := len(buf)
++	started := false
++	for y := base + rows - 1; y >= first; y-- {
++		wrap, valid := t.term.ScreenWrap(y)
++		if !valid {
++			return "", 0, errOutputUnavailable
++		}
++		if started && !wrap {
++			lines--
++			if lines == 0 {
++				return string(buf[offset:]), y + 1, nil
++			}
++			if offset == 0 {
++				return "", 0, errOutputUnavailable
++			}
++			offset--
++			buf[offset] = '\n'
++		}
++		n, valid := t.term.CopyScreenRow(buf[:offset], y, cols, !wrap)
++		if !valid {
++			return "", 0, errOutputUnavailable
++		}
++		if n > 0 || y < base+cursor {
++			started = true
++		}
++		offset -= n
++	}
++	return string(buf[offset:]), first, nil
++}
+diff --git a/plugins/terminal/recent_lines_test.go b/plugins/terminal/recent_lines_test.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/recent_lines_test.go
+@@ -0,0 +1,300 @@
++package terminal
++
++import (
++	"runtime"
++	"strings"
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestSSHGuardRecentLines(t *testing.T) {
++	loadLib(t)
++	term, err := New(Options{Conn: newPipe(), Scrollback: 4 << 20})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	term.Resize(8, 4)
++	if got, err := term.RecentLines(2, 64); err != nil || got != "" {
++		t.Fatalf("blank screen: %q %v", got, err)
++	}
++	const wrapped = "前缀abc中文e\u0301-12345"
++	term.Feed([]byte("older\r\n" + wrapped + "\r\nlast\r\n"))
++	term.mu.Lock()
++	term.term.ScrollToTop()
++	before := term.term.Scrollbar()
++	term.mu.Unlock()
++	want := wrapped + "\nlast"
++	if got, err := term.RecentLines(2, len(want)); err != nil || got != want {
++		t.Fatalf("wrapped rows: got %q %v, want %q", got, err, want)
++	}
++	term.mu.Lock()
++	after := term.term.Scrollbar()
++	term.mu.Unlock()
++	if before != after {
++		t.Fatal("read changed the viewport")
++	}
++	for _, bounds := range [][2]int{{0, 20}, {2, 0}, {2, len(want) - 1}} {
++		if got, err := term.RecentLines(bounds[0], bounds[1]); err == nil || got != "" {
++			t.Fatalf("returned partial output at %v", bounds)
++		}
++	}
++	term.Feed([]byte("\x1b[?1049hprivate"))
++	if got, err := term.RecentLines(2, 100); err == nil || got != "" || !term.AltScreen() || term.OutputReady() {
++		t.Fatal("alternate screen was available")
++	}
++	term.Feed([]byte("\x1b[?1049l" + strings.Repeat("z", 70000)))
++	if got, err := term.RecentLines(1, 64<<10); err == nil || got != "" {
++		t.Fatal("overlong logical row was silently truncated")
++	}
++	term.Feed([]byte("\r\nnewest"))
++	var start, end runtime.MemStats
++	runtime.ReadMemStats(&start)
++	for range 5 {
++		if got, err := term.RecentLines(1, 128); err != nil || got != "newest" {
++			t.Fatalf("latest row: %q %v", got, err)
++		}
++	}
++	runtime.ReadMemStats(&end)
++	if used := end.TotalAlloc - start.TotalAlloc; used > 256<<10 {
++		t.Fatalf("copied scrollback while reading one line: %d bytes for five reads", used)
++	}
++}
++
++type sshGuardEpochConn struct {
++	*pipe
++	epoch, read uint64
++}
++
++func (c *sshGuardEpochConn) TerminalOutputEpoch() (uint64, uint64) { return c.epoch, c.read }
++
++func TestSSHGuardOutputConnectionBoundary(t *testing.T) {
++	loadLib(t)
++	conn := &sshGuardEpochConn{pipe: newPipe()}
++	term, err := New(Options{Conn: conn})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	view := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
++	term.Feed([]byte("login-status\r\n"))
++	conn.epoch, conn.read = 1, 1
++	term.Feed([]byte("first-session\r\n"))
++	if got, err := term.RecentLines(30, 1024); err != nil || got != "first-session" {
++		t.Fatalf("first connection: %q %v", got, err)
++	}
++	conn.epoch, conn.read = 2, 0
++	term.Feed([]byte("auth-status\r\n"))
++	if term.OutputReady() {
++		t.Fatal("previous session available before first remote frame")
++	}
++	conn.read = conn.epoch
++	term.Feed([]byte("new"))
++	if got, err := term.RecentLines(30, 1024); err != nil || got != "new" {
++		t.Fatalf("reconnected: %q %v", got, err)
++	}
++	view.Frame()
++	view.Command("selectAll")
++	if got, ok := term.SelectionText(); ok || got != "" {
++		t.Fatal("cross-session selection accepted")
++	}
++	view.Command("copy")
++	if !strings.Contains(view.Clipboard(), "first-session") {
++		t.Fatal("built-in Copy lost the earlier scrollback")
++	}
++	x1, y := cellCenter(term, 0, 3)
++	x2, _ := cellCenter(term, 2, 3)
++	view.Press(x1-2, y)
++	view.Move(x2+2, y)
++	view.Release(x2+2, y)
++	if got, ok := term.SelectionText(); !ok || got != "new" {
++		t.Fatalf("current selection: %q %v", got, ok)
++	}
++	term.Resize(6, 4)
++	if got, err := term.RecentLines(100, 1000); err != nil || got != "new" {
++		t.Fatalf("after reflow: %q %v", got, err)
++	}
++}
++
++func TestSSHGuardOutputReflowAfterRedraw(t *testing.T) {
++	loadLib(t)
++	conn := &sshGuardEpochConn{pipe: newPipe(), epoch: 1, read: 1}
++	term, err := New(Options{Conn: conn, Scrollback: 256 << 10})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	term.Resize(12, 14)
++	term.Feed([]byte(strings.Repeat("older", 10) + "\r\npreceding\r\n"))
++	conn.epoch, conn.read = 2, 0
++	term.Feed([]byte("status\r\n"))
++	conn.read = 2
++	term.Feed([]byte("new\r\n"))
++	// Erasing individual rows turns soft wraps into hard breaks, without
++	// clearing the old output further down the primary screen.
++	term.Feed([]byte("\x1b[H\x1b[2Knew\r\n\x1b[2Knew\r\n"))
++	for _, width := range []int{24, 4, 28, 12} {
++		term.Resize(width, 14)
++		if got, err := term.RecentLines(20, 4096); err != nil || got != "new" {
++			t.Fatalf("width %d: expected only current output, got %q, %v", width, got, err)
++		}
++		if width == 24 {
++			// At this width the old "preceding" row is at y=4.
++			selection, ok := term.term.SelectAll()
++			if !ok {
++				t.Fatal("missing grid selection")
++			}
++			start, end := selection.Ends()
++			*start, _ = term.term.CellAt(0, 4)
++			*end, _ = term.term.CellAt(8, 4)
++			term.term.SetSelection(&selection)
++			if text, ok := term.term.SelectionText(); !ok || text != "preceding" {
++				t.Fatalf("ordinary selection changed: %q", text)
++			}
++			if text, ok := term.SelectionText(); ok || text != "" {
++				t.Fatalf("old selection became available after reflow: %q", text)
++			}
++		}
++	}
++	if text := term.Text(); !strings.Contains(text, "preceding") || !strings.Contains(text, "status") {
++		t.Fatalf("ordinary terminal output was lost: %q", text)
++	}
++}
++
++func TestSSHGuardOutputPruningAndClearScreen(t *testing.T) {
++	loadLib(t)
++	for _, action := range []string{"prune", "clear", "clear-with-prompt"} {
++		t.Run(action, func(t *testing.T) {
++			conn := &sshGuardEpochConn{pipe: newPipe(), epoch: 1, read: 1}
++			term, err := New(Options{Conn: conn, Scrollback: 256 << 10})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer term.Close()
++			term.Resize(100, 20)
++			term.Feed([]byte(strings.Repeat("older\r\n", 700)))
++			conn.epoch, conn.read = 2, 0
++			term.Feed([]byte("status\r\n"))
++			conn.read = 2
++			term.Feed([]byte("new\r\n"))
++			switch action {
++			case "prune":
++				term.Feed([]byte(strings.Repeat("new\r\n", 1200)))
++				if got, err := term.RecentLines(20, 4096); err != nil || got != strings.Repeat("new\n", 19)+"new" {
++					t.Fatalf("current output after pruning: %q, %v", got, err)
++				}
++			case "clear", "clear-with-prompt":
++				want := "fresh"
++				if action == "clear-with-prompt" {
++					term.Feed([]byte("$ "))
++					want = "$ fresh"
++				}
++				if !term.ClearScreen() {
++					t.Fatal("main screen was not cleared")
++				}
++				term.Feed([]byte("fresh\r\n"))
++				if got, err := term.RecentLines(20, 4096); err != nil || got != want {
++					t.Fatalf("output after built-in clear: %q, %v", got, err)
++				}
++			}
++		})
++	}
++}
++
++func TestSSHGuardOutputGridMutations(t *testing.T) {
++	loadLib(t)
++	for _, tc := range []struct {
++		name, control string
++	}{
++		{"insert-lines", "\x1b[H\x1b[2L"},
++		{"scroll-down", "\x1b[2T"},
++		{"reverse-index", "\x1b[H\x1bM\x1bM"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			conn := &sshGuardEpochConn{pipe: newPipe(), epoch: 1, read: 1}
++			term, err := New(Options{Conn: conn})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer term.Close()
++			view := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 500, 260)
++			term.Feed([]byte("first-private\r\n"))
++			conn.epoch, conn.read = 2, 0
++			term.Feed([]byte("status\r\n"))
++			conn.read = 2
++			term.Feed([]byte("second-session\r\n"))
++			if got, err := term.RecentLines(100, 4096); err != nil || got != "second-session" {
++				t.Fatalf("before change: %q, %v", got, err)
++			}
++			for _, b := range []byte(tc.control) {
++				term.Feed([]byte{b})
++			}
++			if got, err := term.RecentLines(100, 4096); err == nil || got != "" || term.OutputReady() {
++				t.Fatalf("uncertain origin was readable: %q, %v", got, err)
++			}
++			view.Frame()
++			x1, y := cellCenter(term, 0, 2)
++			x2, _ := cellCenter(term, 12, 2)
++			view.Press(x1-2, y)
++			view.Move(x2+2, y)
++			view.Release(x2+2, y)
++			if text, ok := term.SelectionText(); ok || text != "" {
++				t.Fatal("moved selection crossed the source boundary")
++			}
++			view.Command("copy")
++			if !strings.Contains(view.Clipboard(), "first-private") {
++				t.Fatalf("ordinary Copy lost the moved row: %q", view.Clipboard())
++			}
++			term.Feed([]byte("\x1b[?1049h\x1b[2J\x1b[?1049l"))
++			if term.OutputReady() {
++				t.Fatal("clearing the alternate screen authorized the main screen")
++			}
++			term.Feed([]byte("\x1b[H\x1b[2"))
++			term.Feed([]byte("Jfresh\r\n"))
++			if got, err := term.RecentLines(100, 4096); err != nil || got != "fresh" {
++				t.Fatalf("clear did not establish a fresh boundary: %q, %v", got, err)
++			}
++			term.ClearScrollback()
++			if got, err := term.RecentLines(100, 4096); err != nil || got != "fresh" {
++				t.Fatalf("after clearing scrollback: %q, %v", got, err)
++			}
++		})
++	}
++}
++
++func TestSSHGuardOutputClearWithScrollback(t *testing.T) {
++	loadLib(t)
++	conn := &sshGuardEpochConn{pipe: newPipe(), epoch: 1, read: 1}
++	term, err := New(Options{Conn: conn, Scrollback: 4 << 20})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	term.Resize(60, 14)
++	term.Feed([]byte(strings.Repeat("first-private\r\n", 12000)))
++	conn.epoch, conn.read = 2, 0
++	term.Feed([]byte("status\r\n"))
++	conn.read = 2
++	var before, after runtime.MemStats
++	runtime.ReadMemStats(&before)
++	term.Feed([]byte("second-session\r\n\x1b[H\x1b[2Jfresh\r\n"))
++	for range 4 {
++		term.Feed([]byte("\x1b[H\x1b[2Jfresh\r\n"))
++		if got, err := term.RecentLines(100, 4096); err != nil || got != "fresh" {
++			t.Fatalf("after ED2: %q, %v", got, err)
++		}
++	}
++	runtime.ReadMemStats(&after)
++	if used := after.TotalAlloc - before.TotalAlloc; used > 1<<20 {
++		t.Fatalf("allocated %d bytes tracking an erase with scrollback", used)
++	}
++	term.Feed([]byte("\x1b[?1049h\x1b[2T\x1b[?1049l"))
++	if got, err := term.RecentLines(100, 4096); err != nil || got != "fresh" {
++		t.Fatalf("alternate screen changed primary boundary: %q, %v", got, err)
++	}
++	term.ClearScrollback()
++	if got, err := term.RecentLines(100, 4096); err != nil || got != "fresh" {
++		t.Fatalf("after ED3: %q, %v", got, err)
++	}
++}
+diff --git a/plugins/terminal/selection.go b/plugins/terminal/selection.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/selection.go
+@@ -0,0 +1,116 @@
++package terminal
++
++import "github.com/egoist/mygo/ui"
++
++// SelectionText returns just the current selection with soft wraps joined,
++// using the same formatting as Copy, without changing the clipboard.
++func (t *Terminal) SelectionText() (string, bool) {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	first, ok := t.firstOutputRow()
++	if !ok {
++		return "", false
++	}
++	_, start, _, _, _, valid := t.term.SelectionBounds()
++	if !valid || start < first {
++		return "", false
++	}
++	text, selected := t.term.SelectionText()
++	return text, selected && text != ""
++}
++
++// SetContextMenuExtension appends items after the built-in terminal commands.
++// As with Element.ContextMenu, fn runs when opening and choosing. It receives
++// the current selection each time, or "" for none, outside the terminal lock.
++func (o *Options) SetContextMenuExtension(fn func(*ui.Menu, string)) {
++	o.extendContextMenu = fn
++}
++
++// OutputContext reads the current selection (lines == 0) or the last N
++// logical lines. Only text is selected. The caller can inspect preceding
++// lines and the two partial lines locally to detect a cut through a value.
++// beforeLine runs under the terminal lock and must not re-enter the terminal.
++func (t *Terminal) OutputContext(lines, maxBytes int, beforeLine func(string)) (prefix, text, suffix string, err error) {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	first, ok := t.firstOutputRow()
++	if !ok || lines < 0 || maxBytes <= 0 || beforeLine == nil {
++		return "", "", "", errOutputUnavailable
++	}
++	var x0, y0, x1, y1 int
++	if lines > 0 {
++		text, y0, err = t.recentLines(first, lines, maxBytes)
++		if err != nil {
++			return "", "", "", err
++		}
++	} else {
++		var continuous bool
++		x0, y0, x1, y1, continuous, ok = t.term.SelectionBounds()
++		if !ok || !continuous || y0 < first {
++			return "", "", "", errOutputUnavailable
++		}
++		text, ok = t.term.SelectionText()
++		if !ok || text == "" {
++			return "", "", "", errOutputUnavailable
++		}
++	}
++
++	// Keep only one logical line of context at a time. A line that cannot
++	// be checked in full must not be mistaken for a safe boundary.
++	buf := make([]byte, 64<<10)
++	defer clear(buf)
++	cols, rows := t.term.Size()
++	start := first
++	for y := first; y < y0; y++ {
++		wrap, valid := t.term.ScreenWrap(y)
++		if !valid {
++			return "", "", "", errOutputUnavailable
++		}
++		if wrap {
++			continue
++		}
++		n, valid := t.term.CopyScreenRange(buf, 0, start, cols-1, y, true)
++		if !valid {
++			return "", "", "", errOutputUnavailable
++		}
++		beforeLine(string(buf[len(buf)-n:]))
++		start = y + 1
++	}
++	if lines > 0 {
++		return "", text, "", nil
++	}
++	if start < y0 || x0 > 0 {
++		if x0 == 0 {
++			y0--
++			x0 = cols
++		}
++		n, valid := t.term.CopyScreenRange(buf, 0, start, x0-1, y0, false)
++		if !valid {
++			return "", "", "", errOutputUnavailable
++		}
++		prefix = string(buf[len(buf)-n:])
++	}
++	last := y1
++	for last < t.term.ScrollbackRows()+rows-1 {
++		wrap, valid := t.term.ScreenWrap(last)
++		if !valid {
++			return "", "", "", errOutputUnavailable
++		}
++		if !wrap {
++			break
++		}
++		last++
++	}
++	if last > y1 || x1 < cols-1 {
++		if x1 == cols-1 {
++			y1++
++			x1 = -1
++		}
++		n, valid := t.term.CopyScreenRange(buf, x1+1, y1, cols-1, last, true)
++		if !valid {
++			return "", "", "", errOutputUnavailable
++		}
++		suffix = string(buf[len(buf)-n:])
++	}
++	return prefix, text, suffix, nil
++}
+diff --git a/plugins/terminal/selection_menu_test.go b/plugins/terminal/selection_menu_test.go
+new file mode 100644
+--- /dev/null
++++ b/plugins/terminal/selection_menu_test.go
+@@ -0,0 +1,116 @@
++package terminal
++
++import (
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestSSHGuardOutputContext(t *testing.T) {
++	loadLib(t)
++	conn := &sshGuardEpochConn{pipe: newPipe()}
++	term, err := New(Options{Conn: conn})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	term.Resize(12, 10)
++	term.Feed([]byte("prior-login\r\n"))
++	conn.epoch, conn.read = 1, 1
++	term.Feed([]byte("duplicate\r\n中文token:  duplicate tail\r\nlast\r\n"))
++	var before []string
++	visit := func(line string) { before = append(before, line) }
++	prefix, text, suffix, err := term.OutputContext(1, 32, visit)
++	if err != nil || prefix != "" || text != "last" || suffix != "" || !slices.Equal(before, []string{"duplicate", "中文token:  duplicate tail"}) {
++		t.Fatalf("wrong recent boundary: %q %q %q %q %v", before, prefix, text, suffix, err)
++	}
++	// Select the second occurrence backwards. The two spaces before the
++	// selected text fall on the previous soft-wrapped physical row.
++	selection, ok := term.term.SelectAll()
++	if !ok {
++		t.Fatal("missing selection")
++	}
++	start, end := selection.Ends()
++	*start, _ = term.term.CellAt(8, 3)
++	*end, _ = term.term.CellAt(0, 3)
++	term.term.SetSelection(&selection)
++	before = nil
++	prefix, text, suffix, err = term.OutputContext(0, 32, visit)
++	if err != nil || prefix != "中文token:  " || text != "duplicate" || suffix != " tail" || !slices.Equal(before, []string{"duplicate"}) {
++		t.Fatalf("wrong selection boundary: %q %q %q %q %v", before, prefix, text, suffix, err)
++	}
++	conn.epoch++
++	if _, text, _, err := term.OutputContext(0, 32, visit); err == nil || text != "" {
++		t.Fatal("old selection survived a connection change")
++	}
++}
++
++func TestSSHGuardSelectionMenu(t *testing.T) {
++	loadLib(t)
++	var term *Terminal
++	var chosen []string
++	opts := Options{Conn: newPipe()}
++	opts.SetContextMenuExtension(func(m *ui.Menu, selection string) {
++		// Re-entering SelectionText must be safe during both menu passes.
++		if got, ok := term.SelectionText(); got != selection || ok != (selection != "") {
++			t.Fatalf("menu got %q, selection is %q (%v)", selection, got, ok)
++		}
++		if selection == "" {
++			return
++		}
++		m.Separator()
++		if m.Item("Explain").Chosen() {
++			chosen = append(chosen, selection)
++		}
++	})
++	var err error
++	term, err = New(opts)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer term.Close()
++	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
++	tt.Frame()
++	cols, _ := term.Size()
++	line := strings.Repeat("x", cols-2) + "中文"
++	term.Feed([]byte("outside\r\n" + line + "\r\nend\r\noutside"))
++	tt.Frame()
++	tt.SetClipboard("private")
++	x, y := cellCenter(term, 0, 1)
++	tt.RightClickAt(x, y)
++	if slices.Contains(tt.Menu(), "Explain") {
++		t.Fatal("action available without a selection")
++	}
++	tt.CloseMenu()
++	tt.Press(x-2, y)
++	x2, y2 := cellCenter(term, 2, 3)
++	tt.Move(x2+2, y2)
++	tt.Release(x2+2, y2)
++	want := line + "\nend"
++	if got, ok := term.SelectionText(); !ok || got != want {
++		t.Fatalf("logical selection = %q (%v), want %q", got, ok, want)
++	}
++	tt.RightClickAt(x, y)
++	if got := strings.Join(tt.Menu(), ","); !strings.HasSuffix(got, "Copy,Paste,Select All,-,Clear,-,Explain") {
++		t.Fatalf("extended menu = %q", got)
++	}
++	if err := tt.ChooseMenuItem("Explain"); err != nil {
++		t.Fatal(err)
++	}
++	tt.RightClickAt(x, y)
++	term.mu.Lock()
++	term.term.SetSelection(nil)
++	term.mu.Unlock()
++	if err := tt.ChooseMenuItem("Explain"); err != nil {
++		t.Fatal(err)
++	}
++	if !slices.Equal(chosen, []string{want}) || tt.Clipboard() != "private" {
++		t.Fatalf("unexpected actions %q or clipboard change", chosen)
++	}
++	term.Close()
++	if text, ok := term.SelectionText(); ok || text != "" {
++		t.Fatal("closed terminal returned a selection")
++	}
++}
 diff --git a/plugins/terminal/terminal.go b/plugins/terminal/terminal.go
-index 2153893..9f55b82 100644
 --- a/plugins/terminal/terminal.go
 +++ b/plugins/terminal/terminal.go
-@@ -551,8 +551,10 @@ type Terminal struct {
+@@ -306,2 +306,4 @@ type Options struct {
+-	OnClear func(c Clear) bool
++	OnClear func(c Clear) bool
++
++	extendContextMenu func(*ui.Menu, string)
+ }
+@@ -551,8 +553,11 @@ type Terminal struct {
  	replying bool
  	// binds are the keys bound to actions; fontSize is the size zooms
  	// set, 0 for the font's.
@@ -1316,11 +2542,123 @@ index 2153893..9f55b82 100644
 +	fontSize  float32
 +	hl        RowHighlighter
 +	hlRepaint bool
++	output    outputBoundary
  	// src is the program's pseudo-terminal, or Conn: nil until the
  	// program starts, from launch, its options.
  	src    io.ReadWriteCloser
+@@ -850,19 +855,19 @@
+ func (t *Terminal) write(p []byte) {
+-	t.mu.Lock()
+-	var ev events
+-	var title string
+-	if t.term != nil {
+-		if t.opts.ShellIntegration {
+-			t.prompt.feed(p)
+-		}
+-		t.resetLeftModes()
+-		t.term.Write(p)
+-		ev, t.events = t.events, events{}
+-		if ev.title {
+-			title = t.term.Title()
+-		}
+-	}
+-	t.mu.Unlock()
+-	t.fire(ev, title)
+-	t.redraw()
++	t.mu.Lock()
++	var ev events
++	var title string
++	if t.term != nil {
++		if t.opts.ShellIntegration {
++			t.prompt.feed(p)
++		}
++		t.resetLeftModes()
++		t.writeOutput(p)
++		ev, t.events = t.events, events{}
++		if ev.title {
++			title = t.term.Title()
++		}
++	}
++	t.mu.Unlock()
++	t.fire(ev, title)
++	t.redraw()
+ }
+@@ -1138,4 +1143,10 @@
+ }
+-
++
++// QueueInputAction orders a local editor action after earlier keystrokes.
++// The callback runs on the input worker and is discarded on queue close.
++func (t *Terminal) QueueInputAction(action func()) {
++	t.in.pushDone(nil, action)
++}
++
+ // Feed shows data as if the program wrote it: text and escape sequences.
+ func (t *Terminal) Feed(data []byte) { t.write(data) }
+@@ -1167,11 +1178,11 @@
+-	t.term.Write([]byte(seq))
+-	proc := t.proc
+-	t.mu.Unlock()
+-	if proc != nil {
+-		// ConPTY's console clears its own screen too, else it draws its
+-		// next frames with the prompt where it was.
+-		proc.ClearScreen()
+-	}
+-	t.redraw()
+-	return true
++	t.clearScreenOutput([]byte(seq), y)
++	proc := t.proc
++	t.mu.Unlock()
++	if proc != nil {
++		// ConPTY's console clears its own screen too, else it draws its
++		// next frames with the prompt where it was.
++		proc.ClearScreen()
++	}
++	t.redraw()
++	return true
+ }
+@@ -1224,10 +1229,11 @@
+-	t.endSearch()
+-	t.term.Free()
+-	t.term = nil
+-	t.rs.Free()
+-	t.rs = nil
+-	t.rmu.Unlock()
+-	t.mu.Unlock()
+-	t.redraw()
+-	return err
++	t.endSearch()
++	t.output.anchor.Free()
++	t.term.Free()
++	t.term = nil
++	t.rs.Free()
++	t.rs = nil
++	t.rmu.Unlock()
++	t.mu.Unlock()
++	t.redraw()
++	return err
+ }
+@@ -1340,10 +1346,10 @@
+-	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
+-	switch src := t.src.(type) {
+-	case *pty.PTY:
+-		src.Resize(s.cols, s.rows, s.cols*s.cellW, s.rows*s.cellH)
+-	default:
+-		if !t.opts.ResizeByConn && sizedConn(src) { // else the size came from the Conn's reader
+-			t.resizeConn(src, s)
+-		}
+-	}
++	t.resizeOutput(s)
++	switch src := t.src.(type) {
++	case *pty.PTY:
++		src.Resize(s.cols, s.rows, s.cols*s.cellW, s.rows*s.cellH)
++	default:
++		if !t.opts.ResizeByConn && sizedConn(src) { // else the size came from the Conn's reader
++			t.resizeConn(src, s)
++		}
++	}
+ }
 diff --git a/plugins/terminal/view.go b/plugins/terminal/view.go
-index 967e1a7..2fd853e 100644
 --- a/plugins/terminal/view.go
 +++ b/plugins/terminal/view.go
 @@ -171,6 +171,16 @@ type view struct {
@@ -1340,3 +2678,13 @@ index 967e1a7..2fd853e 100644
  	// spare holds the rows of the frame before, whose slices the next
  	// frame's rows take (updateRows); taken marks the rows of the last
  	// frame the next has taken, and key, keyStyles and graphemes hold a
+@@ -593,3 +603,7 @@ func (v *view) menu(m *ui.Menu) {
+-		v.clearScreen()
+-	}
++		v.clearScreen()
++	}
++	if extend := t.opts.extendContextMenu; extend != nil {
++		selection, _ := t.SelectionText()
++		extend(m, selection)
++	}
+ }

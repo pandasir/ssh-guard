@@ -240,7 +240,7 @@ func TestRotationBlockedOnDatabaseDoesNotSurviveLockAndUnlock(t *testing.T) {
 }
 
 func TestProtectedWritesRejectStaleVaultRevision(t *testing.T) {
-	for _, kind := range []string{"recording", "rule"} {
+	for _, kind := range []string{"recording", "rule", "ai"} {
 		t.Run(kind, func(t *testing.T) {
 			s, v, host := backupTestSource(t)
 			meta, err := s.GetVaultMeta()
@@ -257,10 +257,13 @@ func TestProtectedWritesRejectStaleVaultRevision(t *testing.T) {
 			signal := &signalVaultRead{ctx, make(chan struct{})}
 			result := make(chan error, 1)
 			go func() {
-				if kind == "recording" {
+				switch kind {
+				case "recording":
 					result <- s.CreateEncryptedRecording(signal, v, &Recording{ID: "stale", HostID: host.ID, HostName: host.Name, FilePath: "stale", StartedAt: time.Now()}, bytes.Repeat([]byte{1}, 32))
-				} else {
+				case "rule":
 					result <- s.SaveGuardRule(signal, v, GuardRule{Name: "rule", Action: "block", Pattern: "pattern"})
+				case "ai":
+					result <- s.SaveAISettings(signal, v, AISettings{Policy: "allow", BaseURL: aiTestURL, Model: aiTestModel}, []byte(aiTestKey), false)
 				}
 			}()
 			select {
@@ -277,10 +280,11 @@ func TestProtectedWritesRejectStaleVaultRevision(t *testing.T) {
 				t.Fatalf("stale write: %v", err)
 			}
 			var count int
-			query := "SELECT count(*) FROM recordings WHERE id='stale'"
-			if kind == "rule" {
-				query = "SELECT count(*) FROM guard_rules"
-			}
+			query := map[string]string{
+				"recording": "SELECT count(*) FROM recordings WHERE id='stale'",
+				"rule":      "SELECT count(*) FROM guard_rules",
+				"ai":        "SELECT count(*) FROM ai_settings WHERE revision > 0",
+			}[kind]
 			if err := s.db.QueryRow(query).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("stale row: %d %v", count, err)
 			}
@@ -338,6 +342,9 @@ func TestProtectedWritesRejectKeyRotatedByAnotherStore(t *testing.T) {
 	}
 	if err := other.SaveGuardRule(ctx, stale, GuardRule{Name: "new", Action: "confirm", Pattern: "fixture"}); !errors.Is(err, ErrVaultChanged) {
 		t.Fatalf("stale rule insert: %v", err)
+	}
+	if err := other.SaveAISettings(ctx, stale, AISettings{Policy: "disabled"}, nil, false); !errors.Is(err, ErrVaultChanged) {
+		t.Fatalf("stale AI settings: %v", err)
 	}
 	if _, err := other.SaveSnippet(ctx, stale, Snippet{Title: "stale", Scope: SnippetGlobal}, []byte("echo fixture")); !errors.Is(err, ErrVaultChanged) {
 		t.Fatalf("stale snippet insert: %v", err)

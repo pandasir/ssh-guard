@@ -61,6 +61,7 @@ func (a *App) submitUnlock() {
 
 	a.unlocked = true
 	epoch := a.unlockEpoch.Add(1)
+	a.reloadAIEnabled()
 	a.startRecordingRecovery()
 	for _, message := range a.sftpNotices {
 		a.pushToast(a.tr("SFTP 文件传输", "SFTP File Transfer"), message, "error")

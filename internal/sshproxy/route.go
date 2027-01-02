@@ -2,6 +2,7 @@ package sshproxy
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,9 @@ type transportDialer func(context.Context, string) (net.Conn, error)
 var ErrAuthenticationSetup = errors.New("准备认证失败")
 
 func connectSSHRoute(ctx context.Context, cfg BridgeConfig) ([]HostEndpoint, []*ssh.Client, []JumpPoolKey, func(), error) {
+	if cfg.diagnosticRoute != nil {
+		return connectSSHHosts(ctx, cfg, cfg.diagnosticRoute, false, false)
+	}
 	hosts, err := cfg.Store.ResolveRoute(ctx, *cfg.Host)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -71,7 +75,18 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 			return nil, nil, nil, nil, err
 		}
 	}
+	identities := sha256.New()
 	for i, host := range hosts {
+		ep := hostEndpoint(host)
+		ep.identity, err = diagnosticIdentity(ctx, cfg.Store, host, nil)
+		if err != nil {
+			releaseAll()
+			return nil, nil, nil, nil, fmt.Errorf("%w: %w", ErrAuthenticationSetup, err)
+		}
+		ep.fingerprint = host.KnownHostFP
+		// A pooled outer hop must not retain a tunnel through a different
+		// credential or host key anywhere along its upstream route.
+		fmt.Fprintf(identities, "%x:%q\n", ep.identity, ep.fingerprint)
 		isJump := i < len(hosts)-1
 		shouldPool := (isJump && poolIntermediate) || (!isJump && poolLast)
 		var (
@@ -83,7 +98,7 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 		if shouldPool && cfg.JumpPool != nil && host.ID != 0 {
 			poolKey = JumpPoolKey{
 				HostID:    host.ID,
-				RouteHash: BuildJumpRouteHashWithProxy(hosts[:i+1], cfg.Host.ProxyKind, cfg.Host.ProxyAddress),
+				RouteHash: BuildJumpRouteHashWithProxy(hosts[:i+1], cfg.Host.ProxyKind, cfg.Host.ProxyAddress) + fmt.Sprintf(":%x", identities.Sum(nil)),
 			}
 			curHost := host
 			curDial := dial
@@ -105,7 +120,13 @@ func connectSSHHosts(ctx context.Context, cfg BridgeConfig, hosts []store.Host, 
 			return nil, nil, nil, nil, err
 		}
 		clients = append(clients, client)
-		endpoints = append(endpoints, hostEndpoint(host))
+		if host.ID == cfg.Host.ID && cfg.verifiedTargetKey != nil {
+			ep.fingerprint, _ = cfg.verifiedTargetKey.Load().(string)
+		}
+		if cfg.RecordingsDir != "" {
+			ep.recordingID = recordingHostIdentity(host, ep.fingerprint)
+		}
+		endpoints = append(endpoints, ep)
 		poolKeys = append(poolKeys, poolKey)
 		releases = append(releases, release)
 		hopClient := client
@@ -149,16 +170,30 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 	sshConfig := &ssh.ClientConfig{
 		User:            host.Username,
 		Auth:            methods,
-		HostKeyCallback: newStrictHostKeyCallbackWithEphemeral(cfg.Store, host, cfg.EphemeralTrust),
+		HostKeyCallback: strictHostKeyCallback(handshakeCtx, cfg.Store, host, cfg.EphemeralTrust),
 		Timeout:         sshDialTimeout,
 	}
-	if targetKey := cfg.verifiedTargetKey; targetKey != nil && host.ID == cfg.Host.ID {
+	targetKey := cfg.verifiedTargetKey
+	if host.ID != cfg.Host.ID {
+		targetKey = nil
+	}
+	pinned := host.KnownHostFP
+	if host.ID == cfg.Host.ID && cfg.diagnosticRoute == nil {
+		pinned = ""
+	}
+	if targetKey != nil || pinned != "" {
 		verify := sshConfig.HostKeyCallback
 		sshConfig.HostKeyCallback = func(name string, addr net.Addr, key ssh.PublicKey) error {
 			if err := verify(name, addr, key); err != nil {
 				return err
 			}
-			targetKey.Store(ssh.FingerprintSHA256(key))
+			actual := ssh.FingerprintSHA256(key)
+			if pinned != "" && pinned != actual {
+				return ErrDiagnosticInvalid
+			}
+			if targetKey != nil {
+				targetKey.Store(actual)
+			}
 			return nil
 		}
 	}
@@ -176,12 +211,26 @@ func connectSSHEndpoint(ctx context.Context, cfg BridgeConfig, host store.Host, 
 	if err != nil {
 		var mismatch *HostKeyMismatchError
 		if errors.As(err, &mismatch) {
-			cfg.Store.AddAuditLog(host.ID, host.Name, "MITM_ALERT", "CRITICAL", cfg.ClientIP,
+			auditErr := cfg.auditTransport(ctx, host, "MITM_ALERT", "CRITICAL",
 				fmt.Sprintf("主机指纹变更！预期: %s，实际: %s", mismatch.ExpectedFP, mismatch.ActualFP))
+			if auditErr != nil {
+				err = errors.Join(err, auditErr)
+			}
 		}
 		return nil, fmt.Errorf("%s (%s)：SSH 握手失败：%w", endpoint.Name, endpoint, err)
 	}
 	return client, nil
+}
+
+func (cfg BridgeConfig) auditTransport(ctx context.Context, host store.Host, event, severity, detail string) error {
+	if cfg.diagnosticRoute == nil {
+		cfg.Store.AddAuditLog(host.ID, host.Name, event, severity, cfg.ClientIP, detail)
+		return nil
+	}
+	if err := cfg.Store.AddAuditLogContext(ctx, host.ID, host.Name, event, severity, cfg.ClientIP, detail); err != nil {
+		return errors.Join(errDiagnosticAudit, err)
+	}
+	return nil
 }
 
 func closeSSHRoute(clients []*ssh.Client) {

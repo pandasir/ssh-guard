@@ -19,6 +19,7 @@ type commandPaletteState struct {
 	source         *SessionTab
 	fromHostSearch bool
 	fromFiles      *remoteFilePanel
+	aiSelection    string
 }
 
 type paletteItem struct {
@@ -48,6 +49,9 @@ func (a *App) openCommandPalette() {
 		focusInput:     true,
 		source:         active,
 		fromHostSearch: a.hostSearchFocused(),
+	}
+	if a.canAttachTerminal(active) {
+		p.aiSelection = selectionID(active, terminalSelection(active.term))
 	}
 	if active != nil && active.remoteFiles.keyboardFocused() {
 		p.fromFiles = active.remoteFiles
@@ -388,6 +392,10 @@ func (a *App) collectPaletteItems() []paletteItem {
 		})
 	}
 
+	items = a.appendAIPaletteItems(items, active)
+	if a.canUseTerminalAI(active) {
+		items = append(items, paletteItem{id: "action:ai_chat", category: actionCat, title: a.tr("AI 对话", "AI Chat"), keywords: "ai chat conversation 上下文 追问", run: a.toggleAIChat})
+	}
 	nextLang, langTitle := LangEn, a.tr("切换界面语言为 English", "Switch Language to English")
 	if a.isEnglish() {
 		nextLang, langTitle = LangZhCN, "Switch Language to 简体中文"
@@ -560,6 +568,12 @@ func (a *App) executePaletteItem(item paletteItem) {
 	a.commandPalette = nil
 	a.touchActivity()
 	item.run()
+	if d := a.aiTerminal; d != nil && d.pane == p.source {
+		d.fromHostSearch, d.fromFiles = p.fromHostSearch, p.fromFiles
+	}
+	if d := a.aiChat; d != nil && d.pane == p.source && item.id == "action:ai_chat" {
+		d.fromHostSearch, d.fromFiles = p.fromHostSearch, p.fromFiles
+	}
 	if active := a.activeSessionTab(); active != nil && a.terminalShouldAutoFocus(active) {
 		a.terminalFocus = active.term
 	}

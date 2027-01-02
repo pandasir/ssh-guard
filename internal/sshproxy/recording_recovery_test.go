@@ -69,7 +69,7 @@ func TestRecordingRecoveryRespectsActiveLockAndAuthenticates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recorder.abort()
-	rec := store.Recording{ID: "recover", HostID: host.ID, HostName: host.Name, FilePath: recorder.FilePath(), StartedAt: time.Now()}
+	rec := store.Recording{ID: "recover", HostID: host.ID, HostName: host.Name, FilePath: recorder.FilePath(), StartedAt: time.Now(), SourceTag: "fixture-binding"}
 	if err := st.CreateEncryptedRecording(t.Context(), vault, &rec, key); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestRecordingRecoveryRespectsActiveLockAndAuthenticates(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err = st.GetRecording(rec.ID)
-	if err != nil || saved.State != "complete" || saved.SizeBytes == 0 {
+	if err != nil || saved.State != "complete" || saved.SizeBytes == 0 || saved.SourceTag != rec.SourceTag {
 		t.Fatalf("recovery failed: %+v %v", saved, err)
 	}
 	if _, err := os.Stat(filepath.Clean(rec.FilePath)); err != nil {

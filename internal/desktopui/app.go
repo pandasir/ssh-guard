@@ -149,6 +149,13 @@ type App struct {
 	pastePreview    *pastePreviewDialog
 	openURLModal   *openURLDialog
 	terminalFind   *terminalFind
+	aiEnabled      bool
+	aiSettings     *aiSettingsDialog
+	aiTerminal     *terminalAI
+	aiChat         *aiChatPanel
+	aiFailure      *aiFailureReview
+	fleet          *fleetDialog
+	recordingSummary *recordingSummaryDialog
 	terminalFocus *terminal.Terminal
 	snippets      *snippetPanel
 	sidebar         sidebarState
@@ -631,6 +638,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderHistoryDialog(c)
 	a.renderTransferQueue(c)
 	a.renderRouteDiagModal(c)
+	a.renderAIFailure(c)
 	a.renderHostLabels(c)
 	a.renderHostImport(c)
 	a.renderSSHKeyEditor(c)
@@ -640,6 +648,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderGuardConfirmation(c)
 	a.renderGuardRules(c)
 	a.renderSnippetPanel(c)
+	a.renderFleetDialog(c)
 	a.renderForwardPanel(c)
 	a.renderTmuxDialog(c)
 	a.renderTunnelManager(c)
@@ -653,6 +662,7 @@ func (a *App) View(c *ui.Context) {
 	a.renderRecordingRetention(c)
 	a.renderReplayModal(c)
 	a.renderTerminalPrefsModal(c)
+	a.renderAISettings(c)
 	a.renderHighlightRulesModal(c)
 	a.renderPastePreviewModal(c)
 	a.renderOpenURLModal(c)
@@ -661,6 +671,12 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) closeSiblingModals() {
+	a.closeFleet()
+	a.closeAIFailure()
+	a.closeAIChat()
+	a.closeRecordingSummary()
+	a.closeTerminalAI()
+	a.closeAISettings()
 	a.closeTmuxDialog()
 	a.tunnelManager = nil
 	a.jumpEditor = nil
@@ -881,6 +897,11 @@ func (a *App) loadHosts() error {
 	a.hostTags = tags
 	a.sshKeys = keys
 	a.syncOpenHostLabels()
+	if d:=a.fleet; d!=nil {a.checkFleet(d)}
+	a.recheckConversations()
+	if d := a.aiTerminal; d != nil {
+		a.checkAIReview(d)
+	}
 	a.reloadHighlightConfig()
 	return nil
 }

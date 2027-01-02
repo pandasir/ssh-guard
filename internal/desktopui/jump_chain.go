@@ -14,6 +14,8 @@ import (
 )
 
 type routeDiagState struct {
+	form    *hostFormState
+	target  store.Host
 	open    bool
 	running bool
 	cancel  context.CancelFunc
@@ -98,6 +100,9 @@ func (a *App) buildDiagCandidateHost(f *hostFormState) (*store.Host, error) {
 		}
 	}
 	h.Name = name
+	if h.ID == 0 {
+		h.GroupID = f.groupID
+	}
 	h.Address = addr
 	h.Port = port
 	h.Username = user
@@ -128,6 +133,7 @@ func (a *App) startRouteDiagnostics(f *hostFormState) {
 	a.cancelRouteDiagnostics()
 	ctx, cancel := context.WithCancel(context.Background())
 	state := &routeDiagState{
+		form: f, target: *candidate,
 		open:    true,
 		running: true,
 		cancel:  cancel,
@@ -161,6 +167,9 @@ func (a *App) startRouteDiagnostics(f *hostFormState) {
 
 func (a *App) cancelRouteDiagnostics() {
 	if a.routeDiag != nil {
+		if a.aiFailure != nil && a.aiFailure.diag == a.routeDiag {
+			a.closeAIFailure()
+		}
 		if a.routeDiag.cancel != nil {
 			a.routeDiag.cancel()
 		}
@@ -230,6 +239,11 @@ func (a *App) renderRouteDiagModal(c *ui.Context) {
 		}
 
 		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if a.aiEnabled && !st.running && st.form != nil && (len(st.result.Hops) > 0 || st.result.Err != nil) {
+				if subtleButton(c, a.tr("AI 分析", "Analyze with AI"), 6, 14).Clicked() {
+					a.explainConnectionFailure(nil, st)
+				}
+			}
 			closeLabel := a.tr("关闭", "Close")
 			if st.running {
 				closeLabel = a.tr("取消诊断", "Cancel Test")

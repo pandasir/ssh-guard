@@ -152,6 +152,7 @@ type Recording struct {
 	Format    string    `json:"format"`
 	State     string    `json:"state"`
 	EncDEK    string    `json:"-"`
+	SourceTag string    `json:"-"`
 }
 
 type Store struct {
@@ -235,6 +236,10 @@ func (t *immediateTx) Rollback() error {
 	return err
 }
 
+const storeBusyTimeout = 5 * time.Second
+
+var restoreBusyTimeout = fmt.Sprintf("PRAGMA busy_timeout=%d", storeBusyTimeout.Milliseconds())
+
 func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		var err error
@@ -247,7 +252,7 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
 
-	const connectionPragmas = "_pragma=busy_timeout(5000)&_pragma=cache_size(-256)&_pragma=mmap_size(0)&_pragma=temp_store(FILE)"
+	connectionPragmas := fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=cache_size(-256)&_pragma=mmap_size(0)&_pragma=temp_store(FILE)", storeBusyTimeout.Milliseconds())
 	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&" + connectionPragmas
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -465,7 +470,11 @@ func (s *Store) ListHosts() ([]Host, error) {
 }
 
 func (s *Store) GetHost(id int64) (*Host, error) {
-	return readHost(s.db, id)
+	return s.GetHostContext(context.Background(), id)
+}
+
+func (s *Store) GetHostContext(ctx context.Context, id int64) (*Host, error) {
+	return scanHost(s.db.QueryRowContext(ctx, hostFullQuery+" WHERE h.id = ?", id))
 }
 
 func readHost(db interface{ QueryRow(string, ...any) *sql.Row }, id int64) (*Host, error) {
@@ -672,8 +681,12 @@ func (s *Store) DeleteHost(id int64) error {
 // --- Known Hosts (Anti-MITM TOFU) ---
 
 func (s *Store) GetKnownHost(hostID int64) (*KnownHost, error) {
+	return s.GetKnownHostContext(context.Background(), hostID)
+}
+
+func (s *Store) GetKnownHostContext(ctx context.Context, hostID int64) (*KnownHost, error) {
 	var kh KnownHost
-	err := s.db.QueryRow(`
+	err := s.db.QueryRowContext(ctx, `
 		SELECT host_id, address, port, key_type, fingerprint, public_key_b64, trusted_at
 		FROM known_hosts WHERE host_id = ?
 	`, hostID).Scan(&kh.HostID, &kh.Address, &kh.Port, &kh.KeyType, &kh.Fingerprint, &kh.PublicKeyBase64, &kh.TrustedAt)
@@ -718,10 +731,15 @@ func (s *Store) DeleteKnownHost(hostID int64) error {
 // --- Audit Logs ---
 
 func (s *Store) AddAuditLog(hostID int64, hostName, eventType, severity, clientIP, detail string) {
-	_, _ = s.db.Exec(`
+	_ = s.AddAuditLogContext(context.Background(), hostID, hostName, eventType, severity, clientIP, detail)
+}
+
+func (s *Store) AddAuditLogContext(ctx context.Context, hostID int64, hostName, eventType, severity, clientIP, detail string) error {
+	_, err := s.execAudit(ctx, `
 		INSERT INTO audit_logs (host_id, host_name, event_type, severity, client_ip, detail)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, hostID, hostName, eventType, severity, clientIP, detail)
+	return err
 }
 
 func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
@@ -773,7 +791,7 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek
+		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek, source_tag
 		FROM recordings ORDER BY started_at DESC LIMIT ?
 	`, limit)
 	if err != nil {
@@ -784,7 +802,7 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 	var recs []Recording
 	for rows.Next() {
 		var r Recording
-		if err := rows.Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK); err != nil {
+		if err := rows.Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK, &r.SourceTag); err != nil {
 			return nil, err
 		}
 		recs = append(recs, r)
@@ -798,9 +816,9 @@ func (s *Store) ListRecordings(limit int) ([]Recording, error) {
 func (s *Store) GetRecording(id string) (*Recording, error) {
 	var r Recording
 	err := s.db.QueryRow(`
-		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek
+		SELECT id, host_id, host_name, client_ip, file_path, started_at, ended_at, size_bytes, format, state, enc_dek, source_tag
 		FROM recordings WHERE id = ?
-	`, id).Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK)
+	`, id).Scan(&r.ID, &r.HostID, &r.HostName, &r.ClientIP, &r.FilePath, &r.StartedAt, &r.EndedAt, &r.SizeBytes, &r.Format, &r.State, &r.EncDEK, &r.SourceTag)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

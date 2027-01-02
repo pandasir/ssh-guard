@@ -22,6 +22,7 @@ type remoteTextEditor struct {
 	revision                                           *sshproxy.RemoteTextRevision
 	content                                            *codeeditor.Buffer
 	view                                               codeeditor.State
+	review                                             *sftpAIReview
 	initialVersion                                     uint64
 	sizeVersion                                        uint64
 	bytes                                              int
@@ -145,6 +146,11 @@ func (a *App) closeRemoteTextEditor(panel *remoteFilePanel) {
 
 func (editor *remoteTextEditor) release() {
 	editor.cancel()
+	if editor.review != nil {
+		// The file view already unmounted when the review took its place.
+		editor.closeAIReview()
+		editor.view = codeeditor.State{}
+	}
 	if editor.content != nil {
 		editor.content.Reset("")
 	}
@@ -156,7 +162,7 @@ func (editor *remoteTextEditor) release() {
 }
 
 func (a *App) saveRemoteTextEditor(tab *SessionTab, panel *remoteFilePanel, editor *remoteTextEditor) {
-	if !a.remoteEditorCurrent(tab, panel, editor) || editor.loading || editor.saving || editor.revision == nil ||
+	if !a.remoteEditorCurrent(tab, panel, editor) || editor.loading || editor.saving || editor.review != nil || editor.revision == nil ||
 		editor.needsReopen || editor.size() > sshproxy.MaxRemoteTextBytes {
 		return
 	}
@@ -212,6 +218,10 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 		a.closeRemoteTextEditor(panel)
 		return
 	}
+	if editor.review != nil {
+		a.renderSFTPAIReview(c, tab, panel, editor)
+		return
+	}
 	palette := colors(c)
 	saveMod := ui.Ctrl
 	if a.isDarwin() {
@@ -257,7 +267,17 @@ func (a *App) renderRemoteTextEditor(c *ui.Context, tab *SessionTab, panel *remo
 			if curSize > sshproxy.MaxRemoteTextBytes {
 				sizeCol = palette.Danger
 			}
-			ui.Text(c, formatByteSize(int64(curSize))+" / "+formatByteSize(sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(sizeCol)
+			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, formatByteSize(int64(curSize))+" / "+formatByteSize(sshproxy.MaxRemoteTextBytes)).FontSize(12).TextColor(sizeCol)
+				if a.aiEnabled && !editor.saving && !editor.needsReopen && !editor.confirmDiscard {
+					ready := !editor.view.Selection().Empty() && curSize <= sshproxy.MaxRemoteTextBytes
+					button := subtleButton(c, a.tr("AI 审阅", "AI Review"), 4, 10).KeepFocus().
+						Tooltip(a.tr("解释、检查或修订选中的配置", "Explain, check or revise the selected configuration"))
+					if applyDisabledButton(button, !ready).Clicked() && ready {
+						a.openSFTPAIReview(tab, panel, editor)
+					}
+				}
+			})
 		}
 		if editor.confirmDiscard && editor.dirty() {
 			ui.Row(c).Padding(8, 10).Radius(7).Background(palette.WarnBg).Border(1, palette.WarnBorder).

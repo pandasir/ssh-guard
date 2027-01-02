@@ -53,6 +53,12 @@ func (a *App) backgroundConfig(host *store.Host) sshproxy.BridgeConfig {
 }
 
 func (a *App) stopBackgroundWork() {
+	a.closeFleet()
+	a.closeAIFailure()
+	a.forgetAllConversations()
+	a.closeRecordingSummary()
+	a.closeTerminalAI()
+	a.closeAISettings()
 	a.closeTmuxDialog()
 	a.tunnelManager = nil
 	for _, t := range a.tunnels {

@@ -11,6 +11,7 @@ const (
 )
 
 func (a *App) resetWorkspaceView() {
+	a.aiEnabled = false
 	a.stopMonitor()
 	a.history.clear()
 	a.transfersOpen = false
@@ -146,6 +147,12 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		}
 	}
 	active := a.activeSessionTab()
+	if d := a.aiChat; d != nil && (!a.chatCurrent(d) || a.hasBlockingDialog(active) || a.terminalFind != nil) {
+		a.closeAIChat()
+	}
+	if d := a.aiTerminal; d != nil && !a.currentAI(d) {
+		a.closeTerminalAI()
+	}
 	if a.terminalFind != nil && (active != a.terminalFind.tab || active.term != a.terminalFind.term) {
 		a.closeTerminalFind()
 	}
@@ -155,6 +162,9 @@ func (a *App) renderWorkspace(c *ui.Context) {
 		ui.Row(c.Key("workspace-main")).Grow(1).Basis(0).MinHeight(0).FillWidth().Children(func() {
 			a.renderWorkspaceRail(c, active)
 			a.renderWorkspacePanels(c)
+			if a.aiChat != nil {
+				a.renderAIChat(c)
+			}
 		})
 	})
 }

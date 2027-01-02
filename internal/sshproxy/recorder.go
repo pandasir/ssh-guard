@@ -3,6 +3,11 @@ package sshproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +77,59 @@ type CastRecorder struct {
 	encrypted   *crypto.RecordingWriter
 	writeErr    error
 	lock        *os.File
+}
+
+// Bind the actual login and routing choices, independently of credentials that
+// can be rewrapped during vault rotation. Quoting keeps field boundaries intact.
+func recordingHostIdentity(host store.Host, fingerprint string) [sha256.Size]byte {
+	mode := host.RouteMode
+	if mode == "" {
+		mode = store.RouteTCPJump
+	}
+	return sha256.Sum256(fmt.Appendf(nil, "%d %q %d %q %q %d %q %v %t %q %q %q %q %q",
+		host.ID, host.Address, host.Port, host.Username, fingerprint, host.GroupID, mode, host.JumpIDs,
+		host.IsJumpServer, host.PTYJumpConfig, host.ProxyKind, host.ProxyAddress, host.ProxyCmdBin, host.ProxyCmdArgs))
+}
+
+// Keep the binding in the database. The decrypted cast can be exported verbatim
+// without disclosing the route, and recovery or rewrapping preserves the tag.
+func recordingSourceTag(key []byte, id string, route []HostEndpoint, target store.Host) string {
+	macKey, err := hkdf.Key(sha256.New, key, []byte(id), "ssh-guard recording source v1", sha256.Size)
+	if err != nil {
+		return "" // An unbound recording is eligible only for local processing.
+	}
+	defer crypto.Zeroize(macKey)
+	mac := hmac.New(sha256.New, macKey)
+	for i := range route {
+		mac.Write(route[i].recordingID[:])
+	}
+	if target.RouteMode == store.RoutePTYJump {
+		// The final SSH transport ends at the bastion in interactive mode.
+		logicalTarget := recordingHostIdentity(target, "")
+		mac.Write(logicalTarget[:])
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// RecordingMatchesRoute checks the ordered route resolved from the saved host.
+func RecordingMatchesRoute(rec store.Recording, vault *crypto.Vault, hosts []store.Host) bool {
+	if vault == nil || rec.Format != "encrypted" || rec.SourceTag == "" || rec.HostID <= 0 || len(hosts) == 0 || hosts[len(hosts)-1].ID != rec.HostID {
+		return false
+	}
+	key, err := vault.UnwrapRecordingKey(rec.ID, rec.EncDEK)
+	if err != nil {
+		return false
+	}
+	defer crypto.Zeroize(key)
+	target := hosts[len(hosts)-1]
+	if target.RouteMode == store.RoutePTYJump {
+		hosts = hosts[:len(hosts)-1]
+	}
+	route := make([]HostEndpoint, len(hosts))
+	for i, host := range hosts {
+		route[i].recordingID = recordingHostIdentity(host, host.KnownHostFP)
+	}
+	return hmac.Equal([]byte(rec.SourceTag), []byte(recordingSourceTag(key, rec.ID, route, target)))
 }
 
 // NewEncryptedCastRecorder writes only authenticated ciphertext to a private staging file.
@@ -517,30 +575,42 @@ func (r *CastReader) Header() CastHeader {
 
 // Next returns the next output ("o") event from the recording stream, or io.EOF.
 func (r *CastReader) Next() (CastEvent, error) {
+	return r.next(nil)
+}
+
+// NextChecked is for evidence extraction. Unlike interactive replay it must
+// fail on a broken event and allow cancellation even in a run of input events.
+func (r *CastReader) NextChecked(ctx context.Context) (CastEvent, error) {
+	if ctx == nil || r.header.Version != 2 {
+		return CastEvent{}, crypto.ErrInvalidRecording
+	}
+	return r.next(ctx)
+}
+
+func (r *CastReader) next(ctx context.Context) (CastEvent, error) {
 	for r.scanner.Scan() {
-		line := strings.TrimSpace(r.scanner.Text())
-		if line == "" {
+		if ctx != nil && ctx.Err() != nil {
+			return CastEvent{}, ctx.Err()
+		}
+		line := bytes.TrimSpace(r.scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		var raw []json.RawMessage
-		if err := json.Unmarshal([]byte(line), &raw); err != nil || len(raw) < 3 {
+		var raw [4]json.RawMessage
+		var event CastEvent
+		if json.Unmarshal(line, &raw) != nil || json.Unmarshal(raw[0], &event.Time) != nil ||
+			json.Unmarshal(raw[1], &event.Kind) != nil || json.Unmarshal(raw[2], &event.Data) != nil {
+			if ctx != nil {
+				return CastEvent{}, crypto.ErrInvalidRecording
+			}
 			continue
 		}
-		var t float64
-		var kind, data string
-		if err := json.Unmarshal(raw[0], &t); err != nil {
-			continue
+		if ctx != nil && (raw[3] != nil || !utf8.Valid(line) || event.Time < 0 || bytes.Equal(raw[0], []byte("null")) || event.Kind == "" || raw[2][0] != '"') {
+			return CastEvent{}, crypto.ErrInvalidRecording
 		}
-		if err := json.Unmarshal(raw[1], &kind); err != nil {
-			continue
+		if event.Kind == "o" {
+			return event, nil
 		}
-		if err := json.Unmarshal(raw[2], &data); err != nil {
-			continue
-		}
-		if kind != "o" {
-			continue
-		}
-		return CastEvent{Time: t, Kind: kind, Data: data}, nil
 	}
 	if err := r.scanner.Err(); err != nil {
 		return CastEvent{}, err

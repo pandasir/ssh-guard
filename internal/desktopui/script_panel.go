@@ -23,12 +23,14 @@ func scriptNeedsPreview(command string) bool {
 }
 
 type scriptTarget struct {
-	host     store.Host
-	live     *sshproxy.LiveSession
-	selected bool
-	plan     *sshproxy.ScriptPlan
-	result   sshproxy.CommandResult
-	done     bool
+	host        store.Host
+	live        *sshproxy.LiveSession
+	selected    bool
+	plan        *sshproxy.ScriptPlan
+	result      sshproxy.CommandResult
+	done        bool
+	finished    time.Time
+	fleetOrigin *fleetTarget
 }
 
 type scriptPanel struct {
@@ -73,18 +75,23 @@ func (a *App) openSnippetScript(p *snippetPanel, item store.Snippet) {
 	a.beginScript(p, saved, string(cmd))
 }
 
-func (a *App) beginScript(p *snippetPanel, item store.Snippet, command string) {
-	p.closeScript()
-	d := &scriptPanel{command: command, params: make(map[string]*string)}
-	p.script = d
+func (a *App) scriptConnections(preferred *SessionTab) map[int64]*SessionTab {
 	// A host can have several tabs. Execute once per host and prefer the
 	// active tab's transport if it still points at the saved endpoint.
 	online := make(map[int64]*SessionTab)
 	for _, tab := range a.tabs {
-		if tab.conn != nil && !tab.closing && tab.conn.liveSession() != nil && (online[tab.host.ID] == nil || tab == p.pane) {
+		if tab.conn != nil && !tab.closing && tab.conn.liveSession() != nil && (online[tab.host.ID] == nil || tab == preferred) {
 			online[tab.host.ID] = tab
 		}
 	}
+	return online
+}
+
+func (a *App) beginScript(p *snippetPanel, item store.Snippet, command string) {
+	p.closeScript()
+	d := &scriptPanel{command: command, params: make(map[string]*string)}
+	p.script = d
+	online := a.scriptConnections(p.pane)
 	for _, h := range a.hosts {
 		if !supportsBackground(h) || !item.AppliesTo(h) {
 			continue
@@ -148,10 +155,21 @@ func (a *App) previewScript(p *snippetPanel, d *scriptPanel) {
 		p.err = a.tr("请检查脚本和必填参数，展开后最多 16 KiB。", "Check the script and required values. Maximum expanded size is 16 KiB.")
 		return
 	}
+	var inventory *store.RouteInventory
+	if a.aiEnabled {
+		// Failure to bind diagnostic sources never blocks an ordinary batch.
+		inventory, _ = a.fleetInventory(d.targets)
+	}
 	var targets []*scriptTarget
 	for _, t := range d.targets {
 		if t.selected {
-			targets = append(targets, &scriptTarget{host: t.host, live: t.live})
+			target := &scriptTarget{host: t.host, live: t.live}
+			if inventory != nil {
+				if bound, err := a.bindFleetSource(inventory, "batch", t.host, t.live); err == nil {
+					target.fleetOrigin = &bound
+				}
+			}
+			targets = append(targets, target)
 		}
 	}
 	if len(targets) == 0 {
@@ -219,6 +237,7 @@ func (a *App) startScript(p *snippetPanel, d *scriptPanel) {
 					a.runUIEpoch(epoch, func() {
 						if p.script == d {
 							t.done = true
+							t.finished = time.Now()
 							t.result = result
 						}
 					})
@@ -236,6 +255,10 @@ func (a *App) startScript(p *snippetPanel, d *scriptPanel) {
 					t.done = true
 					t.result.Err = context.Canceled
 				}
+				if t.finished.IsZero() {
+					t.finished = time.Now()
+				}
+				t.selected = true
 			}
 		})
 	})
@@ -327,6 +350,7 @@ func (a *App) renderScriptPanel(c *ui.Context, p *snippetPanel, d *scriptPanel) 
 }
 
 func (a *App) renderScriptPreview(c *ui.Context, p *snippetPanel, d *scriptPanel) {
+	canAnalyze := a.aiEnabled && d.started && !d.running
 	ui.TextArea(c.Key("script-preview"), &d.preview).Label(a.tr("执行预览", "Preview")).ReadOnly(true).Height(105).FillWidth()
 	confirm := false
 	ready := 0
@@ -353,19 +377,24 @@ func (a *App) renderScriptPreview(c *ui.Context, p *snippetPanel, d *scriptPanel
 				fg = colors(c).Warn
 				confirm = true
 			}
-			btn := ui.ButtonBase(c.Key(t.host.ID)).FillWidth().Padding(5, 7).Radius(5).Cursor(ui.CursorPointer)
-			if d.selected == t {
-				btn.Background(colors(c).Selection)
-			}
-			btn.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t.host.Name+" · "+formatHostEndpoint(t.host)).FontSize(12).Grow(1).SingleLine().TruncateMiddle()
-					ui.Text(c, status).SingleLine().TruncateMiddle().Shrink(1).FontSize(12).TextColor(fg).Tooltip(status)
+			ui.Row(c.Key(t.host.ID)).AlignItems(ui.Center).Gap(6).Children(func() {
+				if canAnalyze {
+					ui.Checkbox(c.Key("include"), &t.selected, "").Label(a.tr("纳入排障 ", "Include in diagnostics ") + t.host.Name).Tooltip(a.tr("纳入排障", "Include in diagnostics"))
+				}
+				btn := ui.ButtonBase(c.Key("output")).Grow(1).MinWidth(0).Padding(5, 7).Radius(5).Cursor(ui.CursorPointer)
+				if d.selected == t {
+					btn.Background(colors(c).Selection)
+				}
+				btn.Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, t.host.Name+" · "+formatHostEndpoint(t.host)).FontSize(12).Grow(1).SingleLine().TruncateMiddle()
+						ui.Text(c, status).SingleLine().TruncateMiddle().Shrink(1).FontSize(12).TextColor(fg).Tooltip(status)
+					})
 				})
+				if btn.Clicked() {
+					d.selected = t
+				}
 			})
-			if btn.Clicked() {
-				d.selected = t
-			}
 		}
 	})
 	if d.started {
@@ -391,6 +420,12 @@ func (a *App) renderScriptPreview(c *ui.Context, p *snippetPanel, d *scriptPanel
 			return
 		}
 		if d.started {
+			if canAnalyze {
+				empty := !slices.ContainsFunc(d.chosen, func(t *scriptTarget) bool { return t.selected })
+				if applyDisabledButton(subtleButton(c, a.tr("AI 排障", "AI Diagnostics"), 5, 10), empty).Clicked() {
+					a.openScriptFleet(d)
+				}
+			}
 			if glowPrimaryButton(c, a.tr("完成", "Done"), 5, 10).Clicked() {
 				p.open = false
 			}

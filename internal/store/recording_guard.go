@@ -14,7 +14,7 @@ func (s *Store) PendingRecordings(ctx context.Context, after string) ([]Recordin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek FROM recordings WHERE format = 'encrypted' AND state IN ('writing','failed') AND id > ? ORDER BY id LIMIT 32`, after)
+	rows, err := s.db.Query(`SELECT id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,state,enc_dek,source_tag FROM recordings WHERE format = 'encrypted' AND state IN ('writing','failed') AND id > ? ORDER BY id LIMIT 32`, after)
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +22,7 @@ func (s *Store) PendingRecordings(ctx context.Context, after string) ([]Recordin
 	var out []Recording
 	for rows.Next() {
 		var rec Recording
-		if err := rows.Scan(&rec.ID, &rec.HostID, &rec.HostName, &rec.ClientIP, &rec.FilePath, &rec.StartedAt, &rec.EndedAt, &rec.SizeBytes, &rec.Format, &rec.State, &rec.EncDEK); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.HostID, &rec.HostName, &rec.ClientIP, &rec.FilePath, &rec.StartedAt, &rec.EndedAt, &rec.SizeBytes, &rec.Format, &rec.State, &rec.EncDEK, &rec.SourceTag); err != nil {
 			return nil, err
 		}
 		out = append(out, rec)
@@ -144,7 +144,8 @@ func (s *Store) CreateEncryptedRecording(ctx context.Context, vault *crypto.Vaul
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO recordings (id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,enc_dek,state,retention_ended_ns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, rec.ID, rec.HostID, rec.HostName, rec.ClientIP, rec.FilePath, rec.StartedAt, rec.StartedAt, 0, "encrypted", wrapped, "writing", rec.StartedAt.UnixNano())
+	_, err = tx.ExecContext(ctx, `INSERT INTO recordings (id,host_id,host_name,client_ip,file_path,started_at,ended_at,size_bytes,format,enc_dek,state,retention_ended_ns,source_tag)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, rec.ID, rec.HostID, rec.HostName, rec.ClientIP, rec.FilePath, rec.StartedAt, rec.StartedAt, 0, "encrypted", wrapped, "writing", rec.StartedAt.UnixNano(), rec.SourceTag)
 	if err != nil {
 		return err
 	}

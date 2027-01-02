@@ -39,11 +39,18 @@ func (s *Store) ListSSHKeys() ([]HostLabel, error) {
 }
 
 func (s *Store) GetSSHKey(id int64) (*SSHKey, error) {
+	return s.GetSSHKeyContext(context.Background(), id)
+}
+
+func (s *Store) GetSSHKeyContext(ctx context.Context, id int64) (*SSHKey, error) {
+	return scanSSHKey(s.db.QueryRowContext(ctx, sshKeyQuery+" WHERE id = ?", id))
+}
+
+const sshKeyQuery = `SELECT id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data, certificate FROM ssh_keys`
+
+func scanSSHKey(row interface{ Scan(...any) error }) (*SSHKey, error) {
 	var key SSHKey
-	err := s.db.QueryRow(`
-		SELECT id, name, enc_secret_dek, enc_secret_data, enc_pass_dek, enc_pass_data, certificate
-		FROM ssh_keys WHERE id = ?
-	`, id).Scan(&key.ID, &key.Name, &key.Secret.EncDEK, &key.Secret.EncSecret, &key.Pass.EncDEK, &key.Pass.EncSecret, &key.Certificate)
+	err := row.Scan(&key.ID, &key.Name, &key.Secret.EncDEK, &key.Secret.EncSecret, &key.Pass.EncDEK, &key.Pass.EncSecret, &key.Certificate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

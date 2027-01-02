@@ -84,7 +84,7 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** 릴리스에 `.deb`가 있으면 `dpkg --print-architecture`로 아키텍처를 확인하고 해당 파일을 다운로드한 뒤 검증하세요. 다운로드 폴더에서 `sudo apt install ./ssh-guard_2.0.0_amd64.deb`의 파일명을 실제 파일명으로 바꿔 실행하세요.
+- **Ubuntu (DEB)** 릴리스에 `.deb`가 있으면 `dpkg --print-architecture`로 아키텍처를 확인하고 해당 파일을 다운로드한 뒤 검증하세요. 다운로드 폴더에서 `sudo apt install ./ssh-guard_2.0.1_amd64.deb`의 파일명을 실제 파일명으로 바꿔 실행하세요.
 
 ### 첫 실행 안내
 
@@ -126,7 +126,7 @@ make dev-desktop
 
 ### 터미널 AI 도우미
 
-AI는 기본적으로 꺼져 있습니다. 보관함을 잠금 해제한 뒤 **Terminal → AI Settings**에서 서비스 주소와 모델 이름을 입력합니다. 인증이 필요하면 API 키를 입력하고 연결을 테스트한 뒤 저장합니다.
+AI는 기본적으로 꺼져 있습니다. 보관함을 잠금 해제한 뒤 **Terminal → AI Settings**에서 서비스 주소를 입력하고 인증이 필요하면 API 키도 입력합니다. **Fetch Models**를 눌러 목록에서 모델을 검색해 선택하거나 모델 이름을 직접 입력합니다. **Test Connection**으로 연결을 확인한 뒤 **Save**를 눌러 저장합니다.
 
 - **Local only**는 루프백 주소에 직접 연결합니다. Ollama는 `http://127.0.0.1:11434/v1`과 설치된 모델 이름을 입력합니다. 인증이 필요 없으면 키를 비워 둡니다.
 - **Allow**는 OpenAI Chat Completions 호환 서비스의 HTTPS 기본 주소(예 `https://api.openai.com/v1`)를 사용합니다. 호스트, 상위 그룹 및 점프 호스트 중 가장 엄격한 제한이 적용됩니다.

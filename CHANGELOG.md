@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and each release heading (`## <version>`) is automatically extracted into the
 signed in-app update manifest (`update-<target>.json`) during `go tool mygo build`.
 
+## 2.0.1
+
+- 「终端 → AI 设置」新增「获取模型」按钮。填写服务地址和所需的 API Key 后，即可从列表中筛选并选择模型，也可以手动输入模型名称。
+
 ## 2.0.0
 
 - **多主机排障**。从主机多选或已完成的批量执行结果进入「AI 排障」。本地按挂载点比较磁盘、inode 使用率，按内核版本分组，并可从指标查看对应的输出行。

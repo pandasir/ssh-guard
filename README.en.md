@@ -84,7 +84,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_2.0.0_amd64.deb` using the downloaded filename.
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_2.0.1_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 
@@ -126,7 +126,7 @@ Common commands:
 
 ### Terminal AI assistant
 
-AI starts off. Unlock the vault and open **Terminal → AI Settings**. Enter the base URL, model name and API key if required. Select **Test Connection**, then **Save**.
+AI starts off. Unlock the vault and open **Terminal → AI Settings**. Enter the base URL and an API key if required. Select **Fetch Models** to filter and choose a model, or enter its name manually. Select **Test Connection**, then **Save**.
 
 - **Local only** connects directly to a loopback service. For Ollama, use `http://127.0.0.1:11434/v1` and an installed model name. Leave the key empty if authentication is disabled.
 - **Allow** accepts an HTTPS base URL for an OpenAI Chat Completions compatible service, such as `https://api.openai.com/v1`. The strictest host, ancestor group or jump host policy applies.

@@ -84,7 +84,7 @@
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)**　リリースに `.deb` がある場合は、`dpkg --print-architecture` でアーキテクチャを確認し、対応するファイルをダウンロードして検証します。保存先で `sudo apt install ./ssh-guard_2.0.1_amd64.deb` を実行してください。ファイル名は実際のものに置き換えてください。
+- **Ubuntu (DEB)**　リリースに `.deb` がある場合は、`dpkg --print-architecture` でアーキテクチャを確認し、対応するファイルをダウンロードして検証します。保存先で `sudo apt install ./ssh-guard_2.1.0_amd64.deb` を実行してください。ファイル名は実際のものに置き換えてください。
 
 ### 初回起動時の注意
 

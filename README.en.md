@@ -84,7 +84,7 @@ Download the installer for your platform and verify it against `SHA256SUMS.txt` 
   scoop bucket add pandasir https://github.com/pandasir/scoop-bucket
   scoop install pandasir/ssh-guard
   ```
-- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_2.0.1_amd64.deb` using the downloaded filename.
+- **Ubuntu (DEB)** When a release includes a `.deb`, check `dpkg --print-architecture` and verify the matching download. In its directory, run `sudo apt install ./ssh-guard_2.1.0_amd64.deb` using the downloaded filename.
 
 ### First Run Notes
 

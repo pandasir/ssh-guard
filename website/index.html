@@ -108,7 +108,7 @@
     <main id="main">
       <section class="hero" id="top" aria-labelledby="hero-title">
         <a class="version-link" href="https://github.com/pandasir/ssh-guard/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">
-          <span data-version>v2.0.1</span>
+          <span data-version>v2.1.0</span>
           <span data-i18n="hero.changelog">更新日志</span>
           <svg aria-hidden="true"><use href="#chevron" /></svg>
         </a>
@@ -219,7 +219,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2" /><path d="M8 21h8m-4-5v5M6 10h3l2-4 3 7 2-3h2" /></svg>
               <span data-i18n="ai.fleetTitle">多主机排障</span>
             </summary>
-            <p data-i18n="ai.fleetBody">按挂载点比较多台主机的磁盘和 inode 使用率，或按内核版本分组。AI 生成只读检查计划，你逐项授权后再执行。可随时停止、重试失败项并导出 Markdown 运维报告。</p>
+            <p data-i18n="ai.fleetBody">比较磁盘、inode 和内核版本，逐项授权只读检查。发布时可限时观察多台主机，对照错误率、服务版本和上游端口，定位首次异常并导出 Markdown 报告。</p>
             <div class="showcase-media">
               <a class="dialog-preview" href="assets/zh/ai-fleet.webp" data-preview aria-label="放大多主机排障截图" data-i18n-aria-label="ai.fleetZoom">
                 <img src="assets/zh/ai-fleet.webp" width="2560" height="1640" alt="多台主机的根分区使用率对比" data-i18n-alt="ai.fleetAlt" loading="lazy" />
@@ -245,7 +245,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 9h3m-3 5h8m-4-2v4" /></svg>
               <span data-i18n="ai.reviewTitle">SFTP 配置审阅</span>
             </summary>
-            <p data-i18n="ai.reviewBody">在 SFTP 编辑器里选中配置片段，查看解释或逐块采纳修改建议。先核对本地编辑结果，手动保存后才会更新远程文件。</p>
+            <p data-i18n="ai.reviewBody">在 SFTP 编辑器中逐块审阅配置差异。可以手动保存，或交给 Agent，分别批准备份、保存和服务操作，再用实际请求验证修复效果。</p>
             <div class="showcase-media">
               <a class="dialog-preview" href="assets/zh/ai-review.webp" data-preview aria-label="放大配置审阅截图" data-i18n-aria-label="ai.reviewZoom">
                 <img src="assets/zh/ai-review.webp" width="2560" height="1640" alt="SFTP 编辑器中可逐块采纳的配置差异" data-i18n-alt="ai.reviewAlt" loading="lazy" />
@@ -399,7 +399,7 @@
             <div class="release-meta" data-release-meta>
               <a href="https://github.com/pandasir/ssh-guard/releases/latest" target="_blank" rel="noreferrer">
                 <span data-i18n="download.releaseLatest">最新版</span>
-                <span data-release-version>v2.0.1</span>
+                <span data-release-version>v2.1.0</span>
                 <svg class="external" aria-hidden="true"><use href="#arrow" /></svg>
               </a>
               <button type="button" data-release-retry data-i18n="download.retry" hidden>重试</button>
@@ -571,11 +571,11 @@ scoop install pandasir/ssh-guard</code></pre>
             </details>
             <details>
               <summary data-i18n="faq.aiQuestion">哪些内容会发送给 AI？</summary>
-              <p data-i18n="faq.aiAnswer">只有确认发送后，所选模型才会收到预览中的问题和上下文。你可以选择要引用的对话、输出或历史命令。支持本机模型和兼容 OpenAI 的 HTTPS 服务。可按主机或分组关闭 AI 或限制为仅本机，涉及跳板时按整条路由中最严格的策略执行。</p>
+              <p data-i18n="faq.aiAnswer">你可以核对脱敏后的问题和所选上下文，再确认发送。单机排查和观察可另行授权，在本次任务的额度内自动发送选定的指标。多机解读需逐次确认，按所有主机和跳板中最严格的策略执行。</p>
             </details>
             <details>
-              <summary data-i18n="faq.upgradeQuestion">升级到 2.0 前需要备份什么？</summary>
-              <p data-i18n="faq.upgradeAnswer">请先退出应用，备份整个数据目录。首次启动会升级数据库，降级时需使用升级前的副本。从离线备份恢复后，需重新配置模型、API Key 和访问策略。</p>
+              <summary data-i18n="faq.upgradeQuestion">升级到 2.1 前需要备份什么？</summary>
+              <p data-i18n="faq.upgradeAnswer">请先退出应用并备份整个数据目录。首次启动会升级数据库，回退时需使用升级前的副本。离线保险库备份不包含主机记忆、历史任务和运维流程，恢复后需重新配置模型、API Key 和访问策略。</p>
             </details>
             <details>
               <summary data-i18n="faq.q2">换电脑时如何迁移保险库？</summary>
